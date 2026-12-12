@@ -1,1 +1,47 @@
-# pennykeel
+# PennyKeel
+
+PennyKeel gives each household a read-only cash-flow plan. Customers choose a checking account, identify savings, confirm their next payday and enter or confirm bills. The plan recommends what to pay, protects essentials and a checking cushion, and shows how much the household can spend, save or set aside for investing. Customers make payments in their usual bank or biller app. PennyKeel compares subsequent bank activity with the corresponding bill occurrence.
+
+## Run the application
+
+Use Node.js 24 or later. The standalone service uses the built-in SQLite driver and has no npm dependencies.
+
+```sh
+npm start
+```
+
+Open the local address printed by the server. Choose the sample household to explore a fictional account, or create an account to start with an empty household. The demo works without credentials or a paid AI account. Use a loopback address or HTTPS for the secure session cookie.
+
+```sh
+npm test
+```
+
+The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an existing `data/daybook.sqlite` when the new path does not exist. The server accepts `PENNYKEEL_DB`, `PENNYKEEL_ORIGIN`, `PORT` and `HOST`, and recognizes the earlier database and origin variables. Supply secrets only in the server environment.
+
+## What to try
+
+1. Open a sample household and review the cash that must stay in checking through payday. Change a bill, cushion or payday and recalculate.
+2. Inspect a suggested recurring bill and confirm the payee, due date and amount. Use a fictional bank event to observe a pending debit, a posted payment or a return. Check the monthly bill and activity views after each change.
+3. Open Credit and consent to the fictional monitor. Review the report date, then load a sample update to see a reported delinquency and collection. Verify, dispute or leave a collection for review. Disconnect to remove the sample projection.
+4. For an integration test, configure the Plaid Sandbox secrets and connect test accounts. Select a checking account, approve the planning inputs and refresh the feed. The sample and Plaid connections have separate sources.
+
+## Integrations
+
+| Area | Included in this release |
+| --- | --- |
+| Bank data | Optional Plaid Sandbox Link, balance reads, transaction sync, pending-to-posted updates, returns, monthly matches and recurring-bill suggestions. See [Plaid setup](docs/plaid.md). |
+| Planning | Integer-cent calculations, separate payday and monthly views, a cash cushion and variable suggestions. See [Planning rules](docs/decision-engine.md). |
+| Credit | Fictional opt-in enrollment and reports with periodic refresh, account alerts and revocation. A typed data boundary supports development of the approved bureau integration. See [Credit provider selection and requirements](docs/credit-partner.md). |
+| AI | Optional server-side configuration for additional advisory review. The default engine runs locally and is labeled in the app. |
+| Subscriptions | Optional Stripe test-mode billing infrastructure. See [Test configuration](docs/billing.md). |
+| Deployment | Local SQLite server and a Cloudflare Worker entry point with D1. See [Pilot and deployment](docs/production.md). |
+
+The packaged app has read access only. The private preview uses fictional data until test providers are configured. Handling real customer records requires the bank and credit onboarding described in the pilot notes.
+
+## Run on Vercel
+
+The repository's `main` branch is the production source. Run `npm ci` and `npm test` using Node 24. Vercel serves `public/` and routes `/api/*` to a Node function. The function uses a separate persistent SQL database across deployments. Personal financial data, database files and secrets do not belong in Git.
+
+The hosted pilot uses a dedicated D1 database. The Vercel project stores the database service credentials and a cron secret in its production environment. Customers sign into PennyKeel to open their own workspace. The sample household works without third-party credentials. The optional Plaid connection uses its Sandbox environment, and credit monitoring uses fictional records pending partner approval.
+
+See [Vercel deployment and storage](docs/vercel.md) to rebuild this setup, rotate credentials or choose an independent SQL provider.

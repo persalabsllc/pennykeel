@@ -1,0 +1,26 @@
+export const pages = {
+  '/': {file:'index.html', type:'text/html; charset=utf-8'},
+  '/index.html': {file:'index.html', type:'text/html; charset=utf-8'},
+  '/app.js': {file:'app.js', type:'text/javascript; charset=utf-8'},
+  '/styles.css': {file:'styles.css', type:'text/css; charset=utf-8'},
+};
+
+export function protect(response) {
+  const result = new Response(response.body, response);
+  const headers = result.headers;
+  headers.set('X-Content-Type-Options','nosniff');
+  headers.set('Referrer-Policy','same-origin');
+  headers.set('Cache-Control','no-store');
+  headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');
+  headers.set('Content-Security-Policy', [
+    "default-src 'self'", "base-uri 'self'", "object-src 'none'", "form-action 'self'",
+    "script-src 'self' https://cdn.plaid.com", "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: https://cdn.plaid.com", "font-src 'self'", "frame-src https://cdn.plaid.com https://*.plaid.com",
+    "connect-src 'self' https://sandbox.plaid.com https://*.plaid.com",
+  ].join('; '));
+  return result;
+}
+
+export function serverFailure() {
+  return Response.json({error:'The request could not be completed. Please refresh and try again.'}, {status:500});
+}

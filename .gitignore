@@ -1,0 +1,11 @@
+data/
+.env
+.dev.vars
+.wrangler/
+node_modules/
+*.sqlite*
+wrangler.jsonc
+.vercel/
+.env.*
+*.db
+*.db-*

@@ -1,0 +1,337 @@
+import { buildAdvice } from './advisory.mjs';
+import { materializeRecurring, householdDay } from './recurring.mjs';
+import { connectSandbox, refreshSandbox } from './providers.mjs';
+import { handlePlaid, readLinkedBalances } from './plaid.mjs';
+import { getBankFeed, syncBankFeed, simulateBankActivity, setBankMatch } from './transactions.mjs';
+import { handleCredit, creditPlanContext } from './credit.mjs';
+import { handleBilling, handleBillingWebhook, paidAccessRequired, canUseFinance } from './billing.mjs';
+import { RequestError, addEvent, assertThat, authenticate, currentUser, expireCookie, getSnapshot,
+  limitRequests, memberDb, saveSnapshot, signOut } from './store.mjs';
+
+const centsMax = 100000000000;
+const json = (body, status=200, headers={}) => Response.json(body, {status, headers:{
+  'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff', ...headers
+}});
+function money(value, label, positive=false) {
+  assertThat(Number.isSafeInteger(value) && value >= (positive ? 1 : 0) && value <= centsMax, 400, 'Check '+label+' in whole cents.');
+  return value;
+}
+function choice(value, choices, label) {
+  assertThat(choices.includes(value), 400, 'Choose a valid '+label+'.');
+  return value;
+}
+function flag(value, label) {
+  assertThat(typeof value === 'boolean', 400, 'Check the '+label+' setting.');
+  return value;
+}
+function label(value, field, optional=false) {
+  assertThat(typeof value === 'string' && (optional || value.trim()) && value.trim().length<=120
+    && !/[\x00-\x1F]/.test(value), 400, 'Check '+field+'.');
+  return value.trim();
+}
+function calendar(value) {
+  const day = typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(value+'T00:00:00Z');
+  assertThat(day && Number.isFinite(day.valueOf()) && day.toISOString().slice(0,10)===value, 400, 'Enter the bill date as YYYY-MM-DD.');
+  return value;
+}
+function verifyPost(request) {
+  const origin = request.headers.get('origin');
+  assertThat(origin ? origin === new URL(request.url).origin : request.headers.get('sec-fetch-site')==='same-origin',
+    403, 'Submit changes from the signed-in application.');
+  assertThat(request.headers.get('content-type')?.split(';')[0].trim()==='application/json', 415, 'Send a JSON request.');
+  assertThat(Number(request.headers.get('content-length') || 0)<=32768, 413, 'This request is too large.');
+}
+async function payload(request) {
+  const reader=request.body?.getReader();
+  assertThat(reader,400,'Send a JSON object.');
+  const chunks=[]; let length=0;
+  for (;;) {
+    const {done,value}=await reader.read();
+    if(done) break;
+    length+=value.byteLength;
+    if(length>32768) { await reader.cancel(); throw new RequestError(413,'This request is too large.'); }
+    chunks.push(value);
+  }
+  let data;
+  try { data=JSON.parse(await new Blob(chunks).text()); }
+  catch { throw new RequestError(400,'Send a valid JSON object.'); }
+  assertThat(data && typeof data==='object' && !Array.isArray(data),400,'Send a JSON object.');
+  return data;
+}
+function saveProfile(state, f) {
+  const horizon=f.horizonDays??state.profile.horizonDays;
+  assertThat(Number.isInteger(horizon)&&horizon>=1&&horizon<=365,400,'Set a planning horizon of 1 to 365 days.');
+  const zone=f.timeZone ?? state.profile.timeZone ?? 'UTC';
+  assertThat(typeof zone==='string' && zone.length>0 && zone.length<=64,400,'Check your household time zone.');
+  let timeZone;
+  try { timeZone=new Intl.DateTimeFormat('en-US',{timeZone:zone}).resolvedOptions().timeZone; }
+  catch { throw new RequestError(400,'Choose a supported IANA time zone.'); }
+  state.profile={nextPayday:f.nextPayday===undefined?state.profile.nextPayday??null:(f.nextPayday?calendar(f.nextPayday):null),timeZone,name:label(f.name,'household name',true),essentialsCents:f.essentialsCents===null?null:money(f.essentialsCents,'essential expenses'),
+    cushionCents:money(f.cushionCents,'checking cushion'),horizonDays:horizon,goal:choice(f.goal,['stability','balanced','growth'],'goal')};
+}
+function populate(state,now) {
+  try { materializeRecurring(state,now); }
+  catch(error) {
+    if(error instanceof RangeError) throw new RequestError(409,error.message);
+    throw error;
+  }
+}
+function updateTemplate(state,f,now,create) {
+  const previous=create?null:state.billTemplates.find(t=>t.id===f.id);
+  if(!create) assertThat(previous,404,'Monthly bill not found.');
+  if(create) {
+    assertThat(f.id===undefined && f.status==='open' && f.reflected===false,400,'Start a monthly bill as open. Reconcile an existing payment on its occurrence.');
+    assertThat(state.billTemplates.length<100,400,'This workspace supports up to 100 monthly bills.');
+  }
+  const disable=previous && f.enabled===false;
+  const template=disable ? {...previous,enabled:false,revision:previous.revision+1} : {
+    ...billSource(state,f,previous),id:previous?.id||crypto.randomUUID(),label:label(f.label,'monthly bill name'),
+    amountCents:money(f.amountCents,'monthly bill amount',true),firstDueDate:calendar(create?f.dueDate:f.firstDueDate),
+    priority:choice(f.priority,['essential','normal'],'bill priority'),provider:'portal',
+    amountMode:choice(f.amountMode,['fixed','variable'],'amount type'),verified:flag(f.verified,'bill verification'),
+    enabled:create?true:flag(f.enabled,'schedule'),revision:(previous?.revision||0)+1
+  };
+  assertThat(!state.billTemplates.some(t=>t.id!==template.id && t.label.trim().toLowerCase()===template.label.toLowerCase()),
+    409,'A monthly bill already has this name.');
+  if(previous) {
+    // Preserve evidence of an earlier occurrence. Regenerate only untouched future estimates.
+    state.bills=state.bills.filter(b=>b.templateId!==template.id || b.status!=='open' || b.reflected ||
+      b.manualOverride===true || b.dueDate<=householdDay(now,state.profile.timeZone) || state.evidenceBillIds?.includes(b.id));
+    state.billTemplates=state.billTemplates.map(t=>t.id===template.id?template:t);
+  } else state.billTemplates.push(template);
+  populate(state,now);
+  if(disable) return 'Monthly schedule paused.';
+  return create?'Monthly bill created.':
+    'Monthly bill terms updated.';
+}
+function updateBill(state,f) {
+  const previous=f.id===undefined ? null : state.bills.find(b=>b.id===f.id);
+  if(f.id!==undefined) assertThat(previous,404,'Bill not found.');
+  assertThat(!previous || !state.receipts?.some(r=>r.billId===previous.id),409,'A historical receipt is attached to this bill.');
+  if(f.remove===true) {
+    assertThat(previous,400,'Select a bill to remove.');
+    if(previous.templateId) {
+      state.skippedRecurringIds ||= [];
+      state.skippedRecurringIds.push(previous.id);
+    }
+    state.bills=state.bills.filter(b=>b.id!==previous.id);
+    return 'Bill removed.';
+  }
+  assertThat(!!previous||state.bills.length<500,400,'This workspace supports up to 500 bill occurrences.');
+  const b={...billSource(state,f,previous),id:previous?.id||crypto.randomUUID(),label:label(f.label,'bill name'),amountCents:money(f.amountCents,'bill amount',true),
+    dueDate:calendar(f.dueDate),priority:choice(f.priority,['essential','normal'],'bill priority'),
+    status:choice(f.status,['open','scheduled','issued','submitted','paid'],'payment status'),
+    reflected:flag(f.reflected,'balance reconciliation'),provider:'portal',
+    verified:flag(f.verified,'bill verification')};
+  assertThat(!state.bills.some(x=>x.id!==b.id && x.label.trim().toLowerCase()===b.label.toLowerCase()&&x.dueDate===b.dueDate),
+    409,'A bill with this name and due date already exists.');
+  if(previous?.templateId) Object.assign(b,{
+    templateId:previous.templateId,templateRevision:previous.templateRevision,occurrenceMonth:previous.occurrenceMonth,
+    manualOverride:true,requiresReview:!b.verified
+  });
+  if(previous) state.bills=state.bills.map(x=>x.id===previous.id?b:x);
+  else state.bills.push(b);
+  return previous?'Bill updated.':'Bill added.';
+}
+
+function billSource(state,f,previous) {
+  const source=choice(f.bankSource??previous?.bankSource??state.planning.source,['sample','plaid'],'bill funding source');
+  const accountId=f.bankAccountId??previous?.bankAccountId??(state.planning.source===source?state.planning.primaryAccountId:null);
+  if(accountId!==null) label(accountId,'funding account');
+  const alias=f.bankMerchant??previous?.bankMerchant;
+  return {bankSource:source,bankAccountId:accountId,
+    ...(alias?{bankMerchant:label(alias,'statement merchant')}:{}),
+    ...(f.creditAccountId||previous?.creditAccountId?{creditAccountId:label(f.creditAccountId??previous.creditAccountId,'credit account')}: {})};
+}
+function publicState(state,accounts) {
+  const {profile,bills,billTemplates,planning,connection,decision,activity}=state;
+  return {profile,bills,billTemplates,planning,connection,decision,activity,accounts};
+}
+function scopedAccounts(raw,planning) {
+  return raw.filter(a=>a.kind==='checking' && a.id===planning.primaryAccountId ||
+    a.kind==='savings' && planning.savingsAccountIds.includes(a.id));
+}
+async function planningInputs(env,id,state,{refresh=false,now}) {
+  const {planning}=state;
+  const source=planning.source;
+  if(!source || source==='sample'&&!state.connection.enabled) return {accounts:[],feed:null};
+  const accountRows=source==='sample'?state.accounts:await readLinkedBalances(env,id,refresh);
+  if(!accountRows.length || !accountRows.some(a=>a.id===planning.primaryAccountId)) return {accounts:[],feed:null};
+  const feed=await (refresh?syncBankFeed:getBankFeed)(env,id,state,{source,nowISO:now});
+  const accounts=scopedAccounts(accountRows,planning).map(a=>source==='sample'?{...a,
+    availableCents:a.availableCents+(feed.sampleBalanceAdjustments?.[a.id]||0)}:a);
+  return {accounts,feed};
+}
+function projectBills(state,now) {
+  // Generate all obligations through both month-end and the pay window even on short planning horizons.
+  const original=state.profile.horizonDays, today=householdDay(now,state.profile.timeZone);
+  const paydayDays=state.profile.nextPayday?Math.ceil((Date.parse(state.profile.nextPayday)-Date.parse(today))/86400000):0;
+  state.profile.horizonDays=Math.max(original,31,Math.min(365,paydayDays));
+  try {populate(state,now);} finally {state.profile.horizonDays=original;}
+}
+async function planSnapshot(env,id,state,now,{refresh=false,model=false}={}) {
+  projectBills(state,now);
+  const {accounts,feed}=await planningInputs(env,id,state,{refresh,now});
+  const credit=await creditPlanContext(env,id,now);
+  const facts={state,accounts,feed,credit,now};
+  const base=await buildAdvice(facts);
+  if(!env.OPENAI_MODEL && !env.OPENAI_API_KEY) return {accounts,plan:base};
+  // Keep only an opaque fingerprint and local bill IDs of validated deferrals across page reloads.
+  const {asOf,observedAt,transactionsSyncedAt,...terms}=base;
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(terms)));
+  const key=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+  if(model) {
+    const plan=await buildAdvice({...facts,env});
+    state.advisoryReview={key,engine:plan.engine,modelStatus:plan.modelStatus??null,
+      deferredBillIds:base.actions.filter((a,i)=>a.decision==='pay' && plan.actions[i]?.decision==='wait').map(a=>a.billId)};
+    return {accounts,plan};
+  }
+  if(state.advisoryReview?.key===key) {
+    const review=state.advisoryReview;
+    base.engine=review.engine;base.modelStatus=review.modelStatus;
+    for(const action of base.actions) if(review.deferredBillIds.includes(action.billId)&&action.decision==='pay') {
+      action.decision='wait';action.reason='The additional advisory review deferred this payment.';
+    }
+  }
+  return {accounts,plan:base};
+}
+export async function runForTenant(env, memberId, {automatic=false, nowISO}={}) {
+  const db=memberDb(env);
+  if(paidAccessRequired(env) && !await canUseFinance(env,memberId)) {
+    if(automatic) return null;
+    throw new RequestError(402,'An active test subscription is required.');
+  }
+  const {revision,state}=await getSnapshot(db,memberId), now=nowISO||new Date().toISOString();
+  if(!state.planning.source || state.planning.source==='sample'&&!state.connection.enabled) {
+    if(automatic) return null;
+    throw new RequestError(409,'Select a connected funding source.');
+  }
+  if(!automatic) await limitRequests(db,'review/'+memberId,3600,60);
+  if(state.planning.source==='sample') state.accounts=refreshSandbox(state.accounts,now);
+  const {accounts,plan}=await planSnapshot(env,memberId,state,now,{refresh:true,model:true});
+  state.decision=null;
+  addEvent(state,now,automatic?'Scheduled cash-flow review completed.':'Cash-flow review completed.');
+  await saveSnapshot(db,memberId,revision,state);
+  return publicState({...state,decision:plan},accounts);
+}
+async function selectPlan(env,id,state,f) {
+  assertThat(f.confirmed===true,400,'Confirm that the bills, funding accounts and expenses for this source have been reviewed.');
+  const source=choice(f.source,['sample','plaid'],'planning source');
+  const rows=source==='plaid'?await readLinkedBalances(env,id,false):state.connection.enabled?state.accounts:[];
+  const checking=rows.find(a=>a.id===f.primaryAccountId && a.kind==='checking');
+  const savings=f.savingsAccountIds??[];
+  assertThat(checking && Array.isArray(savings) && new Set(savings).size===savings.length &&
+    savings.every(id=>rows.some(a=>a.kind==='savings' && a.id===id)),400,'Select linked USD checking and savings accounts.');
+  state.planning={source,primaryAccountId:checking.id,savingsAccountIds:savings,confirmed:true};
+}
+async function dispatch(request,env) {
+  const url=new URL(request.url), path=url.pathname, db=memberDb(env);
+  assertThat(['GET','POST'].includes(request.method),405,'Method unavailable.');
+  if(path==='/api/billing/webhook' && request.method==='POST') return handleBillingWebhook(request,env);
+  if(request.method==='POST') verifyPost(request);
+  if(path==='/api/session' && request.method==='GET') return json({user:await currentUser(db,request),mode:'advisory'});
+  if(path.startsWith('/api/auth/') && request.method==='POST') {
+    if(path==='/api/auth/signout') {
+      await signOut(db,request);
+      return json({user:null,mode:'advisory'},200,{'Set-Cookie':expireCookie()});
+    }
+    assertThat(['/api/auth/signup','/api/auth/signin'].includes(path),404,'Route not found.');
+    const result=await authenticate(db,request,await payload(request),path==='/api/auth/signup');
+    return json({user:result.user,mode:'advisory'},200,{'Set-Cookie':result.cookie});
+  }
+  const user=await currentUser(db,request);
+  assertThat(user,401,'Sign in to continue.');
+  if(path.startsWith('/api/billing/')) return handleBilling(request,env,user.id);
+  if(['/api/mandate','/api/deposit'].includes(path)) throw new RequestError(410,'This planner supports read-only recommendations.');
+  if(paidAccessRequired(env) && !await canUseFinance(env,user.id)) {
+    const revoke=request.method==='POST' && ['/api/disconnect','/api/plaid/disconnect','/api/credit/disconnect'].includes(path);
+    assertThat(revoke,402,'An active test subscription is required.');
+  }
+  if(path.startsWith('/api/credit/')) return handleCredit(request,env,user.id);
+  if(path.startsWith('/api/plaid/')) {
+    if(path==='/api/plaid/disconnect' && request.method==='POST') {
+      const {revision,state}=await getSnapshot(db,user.id);
+      if(state.planning.source==='plaid') {
+        state.planning={source:null,primaryAccountId:null,savingsAccountIds:[],confirmed:false};
+        state.decision=null;
+        await saveSnapshot(db,user.id,revision,state);
+      }
+    }
+    return handlePlaid(request,env,user.id);
+  }
+  if(path==='/api/run' && request.method==='POST') return json(await runForTenant(env,user.id));
+  const {revision,state}=await getSnapshot(db,user.id),now=new Date().toISOString();
+  projectBills(state,now);
+  if(request.method==='GET') {
+    if(path==='/api/bank/feed') return json(await getBankFeed(env,user.id,state,{source:choice(url.searchParams.get('source')||state.planning.source,['sample','plaid'],'bank source'),nowISO:now}));
+    assertThat(['/api/state','/api/plan'].includes(path),404,'Route not found.');
+    const {accounts,plan}=await planSnapshot(env,user.id,state,now);
+    state.decision=plan;
+    return json(path==='/api/plan'?plan:publicState(state,accounts));
+  }
+  const f=await payload(request);
+  if(path.startsWith('/api/bank/')) {
+    const source=choice(f.source??state.planning.source,['sample','plaid'],'bank source');
+    const opts={...f,source,nowISO:now};
+    if(path==='/api/bank/sync') return json(await syncBankFeed(env,user.id,state,opts));
+    if(path==='/api/bank/match') return json(await setBankMatch(env,user.id,state,opts));
+    if(path==='/api/bank/sample-event') {
+      assertThat(source==='sample' && state.planning.source==='sample',409,'Select the sample source for demo events.');
+      return json(await simulateBankActivity(env,user.id,state,opts));
+    }
+    throw new RequestError(404,'Route not found.');
+  }
+  let message;
+  switch(path) {
+    case '/api/profile': saveProfile(state,f);message='Household budget updated.';break;
+    case '/api/planning': await selectPlan(env,user.id,state,f);message='Planning accounts confirmed.';break;
+    case '/api/connect': {
+      const scenario=choice(f.scenario,['steady','tight','variable'],'sample scenario');
+      assertThat(f.consent===true,400,'Confirm read access to the sample household.');
+      assertThat(!state.connection.enabled,409,'This household already has a connected sample account.');
+      if(state.connection.scenario) {
+        assertThat(state.connection.scenario===scenario,409,'Reconnect the original sample to preserve its history.');
+        state.accounts=refreshSandbox(state.accounts,now);
+      } else {
+        const seed=connectSandbox(scenario,now);
+        state.accounts=seed.accounts;state.bills.push(...seed.bills);
+      }
+      state.connection={enabled:true,scenario,provider:'sandbox',consentedAt:now};
+      const primary=state.accounts.find(a=>a.kind==='checking');
+      state.planning={source:'sample',primaryAccountId:primary.id,savingsAccountIds:state.accounts.filter(a=>a.kind==='savings').map(a=>a.id),confirmed:true};
+      // Sample planning preferences can be changed in the same form as a connected plan.
+      state.profile.nextPayday??=new Date(Date.parse(now)+14*86400000).toISOString().slice(0,10);
+      message='Sample checking and savings connected for read-only planning.';break;
+    }
+    case '/api/refresh': {
+      return json(await runForTenant(env,user.id));
+    }
+    case '/api/disconnect':
+      state.connection.enabled=false;state.connection.revokedAt=now;
+      if(state.planning.source==='sample') state.planning={source:null,primaryAccountId:null,savingsAccountIds:[],confirmed:false};
+      message='Sample account access revoked.';break;
+    case '/api/bills':
+    case '/api/templates': {
+      const {feed}=await planningInputs(env,user.id,state,{now});
+      state.evidenceBillIds=(feed?.matches||[]).filter(m=>m.status!=='open').map(m=>m.billId);
+      if(f.remove) assertThat(!state.evidenceBillIds.includes(f.id),409,'A bank observation is attached to this occurrence.');
+      message=path==='/api/templates'?updateTemplate(state,f,now,false):f.recurrence==='monthly'?updateTemplate(state,f,now,true):updateBill(state,f);
+      delete state.evidenceBillIds;break;
+    }
+    default:throw new RequestError(404,'Route not found.');
+  }
+  projectBills(state,now);
+  state.decision=null;
+  addEvent(state,now,message);
+  await saveSnapshot(db,user.id,revision,state);
+  const {accounts,plan}=await planSnapshot(env,user.id,state,now);
+  state.decision=plan;
+  return json(publicState(state,accounts));
+}
+export async function api(request,env) {
+  try {return await dispatch(request,env);}
+  catch(e) {
+    if(e instanceof RequestError || Number.isInteger(e?.status)&&e.status>=400&&e.status<600) return json({error:e.message},e.code??e.status);
+    return json({error:'The service could not complete the request. Please try again.'},500);
+  }
+}

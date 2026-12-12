@@ -1,0 +1,1142 @@
+"use strict";
+
+const brandName = "PennyKeel";
+const app = document.getElementById("app");
+const editor = document.getElementById("editor");
+const notice = document.getElementById("notice");
+const views = {
+  plan: "Plan",
+  bills: "Bills",
+  activity: "Transactions",
+  credit: "Credit",
+  accounts: "Accounts",
+};
+const statuses = {
+  open: "Unpaid",
+  scheduled: "Already scheduled",
+  issued: "Check issued",
+  submitted: "Submitted",
+  paid: "Paid",
+};
+const evidence = {
+  open: "No match yet",
+  pending: "Pending debit",
+  partial: "Partially matched",
+  matched: "Matched to bank",
+  review: "Needs review",
+  returned: "Returned",
+  reversed: "Reversed",
+};
+const priorities = { essential: "Essential", normal: "Standard" };
+const goals = {
+  stability: "Build stability",
+  balanced: "Balance my goals",
+  growth: "Prioritize growth",
+};
+const recommendations = {
+  pay: "Pay by due date",
+  wait: "Wait",
+  verify: "Review first",
+  paid: "Payment accounted for",
+};
+const usdFormat = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+});
+const usd = (n) =>
+  Number.isSafeInteger(n) ? usdFormat.format(n / 100) : "Unavailable";
+const dollars = (n) => (Number.isSafeInteger(n) ? (n / 100).toFixed(2) : "");
+const cents = (n) => Math.round(Number(n) * 100);
+const esc = (value) =>
+  String(value ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+const idAttr = (id) => 'data-id="' + esc(id) + '"';
+const entries = (options, value) =>
+  Object.entries(options)
+    .map(
+      ([key, label]) =>
+        `<option value="${esc(key)}"${key === value ? " selected" : ""}>${esc(label)}</option>`,
+    )
+    .join("");
+const action = (key, label, style = "quiet", attrs = "") =>
+  `<button type="button" class="${style}" data-action="${key}" ${attrs}>${esc(label)}</button>`;
+const nav = (key, label, style = "quiet") =>
+  action("nav", label, style, 'data-view="' + key + '"');
+const badge = (label) => `<span class="pill">${esc(label)}</span>`;
+const mark = `<span class="brand"><span class="mark" aria-hidden="true"></span>${esc(brandName)}</span>`;
+const section = (title, content) =>
+  `<section class="panel"><h2>${esc(title)}</h2>${content}</section>`;
+const note = (text) => `<p class="panelintro">${esc(text)}</p>`;
+const line = (label, value) =>
+  `<div class="value-line"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`;
+const list = (items, empty) =>
+  items.length ? '<ul class="list">' + items.join("") + "</ul>" : note(empty);
+const err = '<p class="err" role="alert" data-form-error></p>';
+const btns = (text) =>
+  err +
+  `<div class="actions">${action("close", "Cancel", "smallbtn secondary")}<button type="submit" class="btn">${esc(text)}</button></div>`;
+const moneyField = (key, label, value) =>
+  `<label>${esc(label)}<input type="number" name="${key}" min="0" max="100000000" step=".01" inputmode="decimal" value="${dollars(value)}" required></label>`;
+const dateField = (key, label, value) =>
+  `<label>${esc(label)}<input type="date" name="${key}" value="${esc(value || "")}" required></label>`;
+const check = (name, label, ticked = false, required = false) =>
+  `<label class="check"><input type="checkbox" name="${name}"${ticked ? " checked" : ""}${required ? " required" : ""}>${esc(label)}</label>`;
+function when(iso, options = { month: "short", day: "numeric" }) {
+  if (!iso) return "Unknown";
+  const date = new Date(iso.length === 10 ? iso + "T12:00:00Z" : iso);
+  return Number.isNaN(date.valueOf())
+    ? "Unknown"
+    : date.toLocaleDateString("en-US", {
+        ...options,
+        ...(iso.length === 10 ? { timeZone: "UTC" } : {}),
+      });
+}
+function afterDays(n) {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  return [
+    d.getFullYear(),
+    String(d.getMonth() + 1).padStart(2, "0"),
+    String(d.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+let user = null,
+  state = null,
+  plan = null,
+  bank = null,
+  credit = null,
+  plaid = null,
+  billing = null,
+  view = "plan",
+  auth = "signup",
+  busy = false,
+  noticeTimer;
+let bankError = "",
+  creditError = "",
+  planError = "",
+  sampleEventKey = null;
+function announce(message) {
+  clearTimeout(noticeTimer);
+  notice.textContent = message;
+  notice.hidden = false;
+  noticeTimer = setTimeout(() => {
+    notice.hidden = true;
+  }, 6500);
+}
+async function api(path, payload) {
+  const response = await fetch("/api/" + path, {
+    method: payload === undefined ? "GET" : "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers:
+      payload === undefined
+        ? { Accept: "application/json" }
+        : { "Content-Type": "application/json", Accept: "application/json" },
+    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+  });
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw Error("The server returned an unreadable response. Try again.");
+  }
+  if (!response.ok) {
+    const e = Error(data.error || data.message || "Please try again.");
+    e.status = response.status;
+    throw e;
+  }
+  return data;
+}
+const scenarios = {
+  steady: "Steady income",
+  tight: "Tight cash flow",
+  variable: "Variable income",
+};
+const source = () => state?.planning?.source || null;
+const isSample = () => source() === "sample";
+const originLabel = () =>
+  isSample()
+    ? "Sample household"
+    : source() === "plaid"
+      ? plaid?.environment === "production"
+        ? "Connected bank"
+        : "Plaid Sandbox"
+      : "Personal workspace";
+async function load() {
+  try {
+    state = await api("state");
+  } catch (e) {
+    if (e.status !== 402) throw e;
+    state = null;
+    billing = await api("billing/status");
+    return;
+  }
+  const calls = [
+    state.decision ? Promise.resolve(state.decision) : api("plan"),
+    api("credit/status"),
+    api("plaid/status"),
+    api("billing/status"),
+    source()
+      ? api("bank/feed?source=" + encodeURIComponent(source()))
+      : Promise.resolve(null),
+  ];
+  const [p, c, l, s, b] = await Promise.allSettled(calls);
+  plan = p.value || null;
+  credit = c.value || null;
+  plaid = l.value || null;
+  billing = s.value || null;
+  bank = b.value || null;
+  bankError = b.reason?.message || "";
+  creditError = c.reason?.message || "";
+  planError = p.reason?.message || "";
+}
+async function mutate(path, payload, message) {
+  await api(path, payload);
+  await load();
+  if (editor.open) editor.close();
+  render();
+  if (message) announce(message);
+}
+function openDialog(title, body) {
+  editor.innerHTML =
+    action("close", "Close", "quiet dialog-close") +
+    `<h2 id="dialog-title">${esc(title)}</h2>` +
+    body;
+  if (!editor.open) editor.showModal();
+}
+function navigate(key) {
+  if (!Object.hasOwn(views, key)) key = "plan";
+  view = key;
+  history.replaceState(null, "", "#" + view);
+  render();
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+const intro = (title, menu = "") =>
+  `<div class="pagehead"><div><p class="eyebrow">${esc(state.profile?.name || "My household")}</p><h1>${esc(title)}</h1></div><div class="actions">${menu}</div></div>`;
+function login() {
+  const create = auth === "signup";
+  return `<div class="login-wrap"><header class="login-top">${mark}<span class="mode"><i></i>Read-only planner</span></header><main id="main" class="login-grid"><section class="login-card"><h1>${create ? "What can I spend?" : "Welcome back."}</h1><p class="muted">${create ? "See which bills need your next dollar and what’s left for you." : "Sign in to see your latest cash plan."}</p><div class="auth-tabs">${action("signup-tab", "Create account", "tab", 'aria-current="' + create + '"')}${action("signin-tab", "Sign in", "tab", 'aria-current="' + !create + '"')}</div><form class="form" id="auth"><label>Email address<input type="email" name="email" autocomplete="email" maxlength="254" required></label><label>Password<input type="password" minlength="${create ? 12 : 1}" maxlength="128" name="password" autocomplete="${create ? "new-password" : "current-password"}" required>${create ? '<span class="fieldnote">Use at least 12 characters.</span>' : ""}</label>${err}<button class="btn" type="submit">${create ? "Create my planner" : "Sign in"}</button></form><div class="demo-box">${action("demo", "Explore a sample household →", "quiet")}<p class="muted small">Try the full planner with fictional accounts in this browser.</p></div></section><aside class="poster" aria-label="Example household plan"><div><p class="eyebrow">A sample payday plan</p><h2>Room to breathe.</h2><p class="sub">Bills first. A cushion in checking. Then a spending allowance you can actually use.</p></div><div class="preview-slip"><div class="preview-total"><span class="small">Available in checking</span><b>$3,250</b></div><div class="meter" aria-hidden="true"><i style="width:54%"></i><i style="width:25%"></i><i style="width:21%"></i></div>${line("Bills coming due", "$1,750")}${line("Everyday needs and cushion", "$800")}${line("Left for spending and goals", "$700")}</div></aside></main></div>`;
+}
+function shell(content) {
+  return `<header class="app-top"><div class="bar">${mark}<div class="actions"><span class="mode"><i></i>${esc(originLabel())}</span>${action("signout", "Sign out")}</div></div></header><div class="shell"><nav class="nav" aria-label="Planner views">${Object.entries(
+    views,
+  )
+    .map(([key, label]) =>
+      action(
+        "nav",
+        label,
+        "navitem",
+        'data-view="' +
+          key +
+          '" ' +
+          (view === key ? 'aria-current="page"' : ""),
+      ),
+    )
+    .join("")}</nav><main id="main" tabindex="-1">${content}</main></div>`;
+}
+const actionRow = (item) =>
+  `<li class="row action-row"><div>${badge(recommendations[item.decision] || "Review")}<h3>${esc(item.label)}</h3><p class="small">${esc(when(item.dueDate))} · ${esc(item.reason || "Review the amount and due date.")}</p></div><div class="amount-side"><strong>${usd(item.remainingCents ?? item.amountCents)}</strong>${action("bill", "Details", "quiet", idAttr(item.billId))}</div></li>`;
+function planPage() {
+  if (!source())
+    return (
+      intro("Your cash plan") +
+      `<div class="panels"><section class="hero"><span class="eyebrow">Getting started</span><h2>Start with checking.</h2><p>Your available balance and upcoming bills set the starting point for your first plan.</p>${nav("accounts", "Set up accounts", "btn")}</section>${section("Plan settings", note("Set your next payday, essential expenses and the cash you want to keep in checking.") + action("settings", "Edit settings", "smallbtn secondary"))}</div>`
+    );
+  if (!plan)
+    return (
+      intro("Your cash plan") +
+      section(
+        "Plan temporarily unavailable",
+        note(planError || "Refresh to try again.") +
+          action("retry", "Try again", "smallbtn"),
+      )
+    );
+  const p = plan,
+    ready = p.status === "ready",
+    items = p.actions || [];
+  const notes = [...(p.issues || []), ...(p.creditHoldReasons || [])]
+    .map((i) => "<li>" + esc(typeof i === "string" ? i : i.message) + "</li>")
+    .join("");
+  const metric = (label, value, style = "") =>
+    `<div class="alloc-item ${style}"><span>${esc(label)}</span><b>${usd(value)}</b></div>`;
+  const debtTargets = (p.creditFlags || [])
+    .filter((f) => f.suggestedCents > 0)
+    .map((f) => line(f.label, usd(f.suggestedCents)))
+    .join("");
+  const month =
+    p.month && /^\d{4}-\d{2}$/.test(p.month)
+      ? when(p.month + "-01", { month: "long" })
+      : "This month";
+  return (
+    intro(
+      "Your cash plan",
+      action("sync", "Refresh bank data", "smallbtn secondary") +
+        action("settings", "Plan settings", "quiet"),
+    ) +
+    `<div class="plan-columns"><div class="stack"><section class="hero"><span class="eyebrow">Safe to spend</span><h2 class="numeral">${ready ? usd(p.safeToSpendCents) : "On hold"}</h2><p>${ready ? "For fun through " + esc(when(p.periodEnd)) + ", after bills, essentials and your cushion." : "Review the items below before relying on a spending allowance."}</p><div class="source-stamp">${esc(originLabel())} · ${p.observedAt ? "Balance as of " + esc(when(p.observedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) : "Balance date unavailable"}</div></section>${notes ? section("Needs attention", '<ul class="issues">' + notes + "</ul>") : ""}${section("Who to pay and when", list(items.map(actionRow), "There are no bills in this planning window.") + nav("bills", "Open bill register →", "quiet foot-action"))}</div><div class="stack">${section(month + " spending allowance", `<div class="month-value">${ready ? usd(p.monthlyFunRemainingCents) : "On hold"}</div>` + line("Funded this month", usd(p.monthlyFunCents)) + line("Known fun spending", usd(p.monthlyFunSpentCents)) + note("Remaining allowance uses the transactions available for this month. Future paychecks enter the plan when they post."))}${section("Suggested set-asides", '<div class="alloc-grid">' + metric("Savings", p.savingsCents) + metric("Investing", p.investingCents) + metric("Extra debt payment", p.debtCents) + "</div>" + debtTargets + note("Amounts adjust as your balance and obligations change. You decide which to carry out."))}${section("Checking breakdown", line("Available checking", usd(p.availableCents)) + line("Reserved for bills", usd(p.billsReservedCents)) + (p.pendingOutflowCents ? line("Pending bank debits", usd(p.pendingOutflowCents)) : "") + (p.creditPaymentsReservedCents ? line("Collection payments awaiting posting", usd(p.creditPaymentsReservedCents)) : "") + line("Living expenses", usd(p.essentialsCents)) + line("Checking cushion", usd(p.cushionCents)) + (p.shortfallCents ? line("Funding gap", usd(p.shortfallCents)) : ""))}</div></div>${p.modelReason ? section("Plan explanation", note(p.modelReason)) : `<p class="source-note">${p.engine === "model" ? "Cash-flow rules set the spending limits. An AI review also checked the timing of funded bills." : p.modelStatus === "unavailable" ? "The optional AI review was unavailable. Check the recommendations before making a payment." : "Cash-flow rules calculate amounts using your goals and the available bank evidence."}</p>`}`
+  );
+}
+const visibleBills = () =>
+  (state.bills || [])
+    .filter(
+      (b) =>
+        !source() || b.bankSource === source() || (isSample() && !b.bankSource),
+    )
+    .sort((a, b) => String(a.dueDate).localeCompare(b.dueDate));
+const matches = () => new Map((bank?.matches || []).map((m) => [m.billId, m]));
+const accountName = (id) =>
+  [...(state?.accounts || []), ...(plaid?.accounts || [])].find(
+    (a) => a.id === id,
+  )?.label || "Linked account";
+function billPage() {
+  const lookup = matches(),
+    bills = visibleBills(),
+    candidates = bank?.candidates || [],
+    templates = (state.billTemplates || []).filter(
+      (t) =>
+        !source() || t.bankSource === source() || (isSample() && !t.bankSource),
+    );
+  const register = list(
+    bills.map((b) => {
+      const m = lookup.get(b.id);
+      return `<li class="row"><div><h3>${esc(b.label)}</h3><span class="small">${esc(when(b.dueDate))} · ${esc(m?.status === "matched" ? "Observed paid" : m?.status === "returned" ? "Check with biller" : statuses[b.status] || b.status)}</span>${m ? badge(evidence[m.status] || "Needs review") : ""}</div><div class="amount-side"><strong>${usd(b.amountCents)}</strong>${action("bill", "Review bill", "quiet", idAttr(b.id))}</div></li>`;
+    }),
+    "Add the first bill you want to track.",
+  );
+  const candidateRows = list(
+    candidates.map(
+      (c) =>
+        `<li class="row"><div><h3>${esc(c.merchant)}</h3><span class="small">${esc(c.count)} observed debits · typically ${usd(c.amountCents)}</span></div>${action("candidate", "Review", "smallbtn secondary", idAttr(c.id))}</li>`,
+    ),
+    "Recurring transactions will appear here when there is enough history.",
+  );
+  const schedules = list(
+    templates.map(
+      (t) =>
+        `<li class="row"><div><h3>${esc(t.label)}</h3><span class="small">${t.enabled === false ? "Paused" : "Monthly"} · ${usd(t.amountCents)}</span></div>${action("template", "Edit", "quiet", idAttr(t.id))}</li>`,
+    ),
+    "Add a bill with monthly frequency to start a schedule.",
+  );
+  return (
+    intro("Bill register", action("new-bill", "Add a bill", "btn")) +
+    `<div class="panels"><div class="stack">${section("Bills by due date", register)}${section("Monthly schedules", schedules)}</div><div class="stack">${section("Possible recurring bills", note("Confirm the due date and amount before adding a pattern from your bank.") + candidateRows)}${isSample() ? section("Try a bank update", note("Add a fictional bank event and see its effect on a bill and the spending plan.") + action("event", "Show a sample event", "smallbtn secondary")) : ""}</div></div>`
+  );
+}
+function txPage() {
+  const tx = bank?.transactions || [],
+    spending = bank?.spending || {};
+  const months = (spending.months || [])
+    .slice()
+    .sort((a, b) => String(b.month).localeCompare(a.month));
+  const rows = list(
+    tx
+      .slice()
+      .sort((a, b) => String(b.date).localeCompare(a.date))
+      .map(
+        (t) =>
+          `<li class="row"><div><h3>${esc(t.merchant || "Bank transaction")}</h3><span class="small">${esc(when(t.date))} · ${esc(accountName(t.accountId))} · ${esc(t.transfer ? "Transfer" : t.category || "Uncategorized")}${t.pending ? " · Pending" : ""}</span></div><strong class="tx-amount">${t.amountCents < 0 ? "+" : "−"}${usd(Math.abs(t.amountCents))}</strong></li>`,
+      ),
+    bankError ||
+      "Transactions appear after a supported account is connected and synced.",
+  );
+  const clock = {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  };
+  const freshness = [
+    bank?.providerUpdatedAt &&
+      "Latest bank update " + when(bank.providerUpdatedAt, clock),
+    bank?.asOf && "Last planner sync " + when(bank.asOf, clock),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    intro(
+      "Transactions",
+      source() ? action("sync", "Refresh bank data", "smallbtn secondary") : "",
+    ) +
+    `<div class="panels"><div>${section("Bank activity", (freshness ? note(freshness) : "") + rows)}</div><div class="stack">${section(
+      "Spending by month",
+      list(
+        months.map(
+          (m) =>
+            `<li class="row"><div><h3>${esc(when(m.month + "-01", { month: "long", year: "numeric" }))}</h3><span class="small">Income ${usd(m.incomeCents)}</span></div><strong>${usd(m.spendingCents)}</strong></li>`,
+        ),
+        "Spending trends need posted transaction history.",
+      ) +
+        note(
+          spending.coverageNote ||
+            "Only observed bank activity appears in this view.",
+        ),
+    )}${isSample() ? section("Try a bank update", note("Simulate what the planner sees when a payment appears or is returned.") + action("event", "Show a sample event", "smallbtn secondary")) : ""}</div></div>`
+  );
+}
+function evidenceHtml(b) {
+  const m = matches().get(b.id);
+  if (!m) return note("Bank matching evidence is unavailable for this bill.");
+  const observed = (m.matches || [])
+    .map(
+      (t) =>
+        `<li><span>${esc(t.merchant || "Bank debit")} · ${esc(when(t.date))}${t.pending ? " · Pending" : ""}</span><strong>${usd(t.amountCents)}</strong></li>`,
+    )
+    .join("");
+  const reviews = (m.reviewIds || [])
+    .map((id) => {
+      const t = bank?.transactions?.find((x) => x.id === id);
+      return t
+        ? `<li><span>${esc(t.merchant)} · ${esc(when(t.date))} · ${usd(t.amountCents)}</span>${action("match", "Confirm match", "smallbtn secondary", idAttr(t.id) + ' data-bill="' + esc(b.id) + '"')}</li>`
+        : "";
+    })
+    .join("");
+  return `<div class="inset"><h3>Bank evidence</h3>${badge(evidence[m.status] || "Needs review")}${line("Posted toward this bill", usd(m.postedCents))}${line("Pending", usd(m.pendingCents))}${line("Still owed in this register", usd(m.remainingCents))}${observed ? '<ul class="evidence-list">' + observed + "</ul>" : ""}${reviews ? '<p class="small">Choose a transaction only if it belongs to this bill.</p><ul class="evidence-list">' + reviews + "</ul>" : ""}<p class="small muted">A posted match tracks cash leaving checking. Your biller can confirm how it applied the payment.</p></div>`;
+}
+function showBill(id, candidate = null, creditAccount = null) {
+  const existing = (state.bills || []).find((x) => x.id === id);
+  if (!source()) {
+    openDialog(
+      "Choose a planning account",
+      note("Connect a checking account before adding bills.") +
+        action("go-accounts", "Open accounts", "btn"),
+    );
+    return;
+  }
+  const b = existing || {
+    label: candidate?.merchant || creditAccount?.label || "",
+    amountCents: candidate?.amountCents,
+    priority: "normal",
+    status: "open",
+    bankMerchant: candidate?.merchant || "",
+    bankAccountId:
+      candidate?.accountId || state.planning?.primaryAccountId || "",
+  };
+  const frequency = existing
+    ? ""
+    : `<label>Frequency<select name="recurrence">${entries({ once: "One time", monthly: "Monthly" }, candidate ? "monthly" : "once")}</select></label><label data-frequency ${candidate ? "" : "hidden"}>Monthly amount<select name="amountMode">${entries({ fixed: "Fixed amount", variable: "Changes each month" }, "fixed")}</select></label>`;
+  const accounts = isSample() ? state.accounts || [] : plaid?.accounts || [];
+  const available = Object.fromEntries(
+    accounts
+      .filter((a) => ["checking", "savings"].includes(a.kind || a.subtype))
+      .map((a) => [a.id, a.label]),
+  );
+  openDialog(
+    existing
+      ? "Bill details"
+      : candidate
+        ? "Confirm recurring bill"
+        : "Add a bill",
+    `${existing ? evidenceHtml(b) : ""}${creditAccount ? note("Enter the amount currently due and the due date from your creditor’s statement. This links the credit flag to the bill.") : ""}${candidate ? note("Observed about monthly. Last seen " + when(candidate.lastDate) + ". Confirm the due date from your biller.") : ""}<form id="bill" class="form" ${idAttr(existing?.id || "")} data-credit="${esc(creditAccount?.id || b.creditAccountId || "")}"><label>Bill name<input name="label" maxlength="90" value="${esc(b.label)}" required></label><div class="twocol">${moneyField("amount", "Bill amount ($)", b.amountCents)}${dateField("dueDate", "Due date", b.dueDate)}</div>${frequency}<label>Priority<select name="priority">${entries(priorities, b.priority)}</select></label><details class="more"><summary>Bank matching details</summary><label>Merchant as it appears at your bank<input name="merchant" maxlength="160" value="${esc(b.bankMerchant)}"></label><label>Account for matching<select name="account">${entries({ "": "Choose an account", ...available }, b.bankAccountId || "")}</select></label></details><label>Payment status you know<select name="status">${entries(statuses, b.status)}</select></label>${check("verified", "I checked the amount and due date.", !!b.verified)}${check("reflected", "The available bank balance already reflects this payment.", !!b.reflected)}${btns(existing ? "Save changes" : "Add to my bills")}</form>`,
+  );
+}
+function templateDialog(id) {
+  const t = state.billTemplates.find((x) => x.id === id);
+  if (!t) return;
+  openDialog(
+    "Monthly schedule",
+    `<form class="form" id="template" ${idAttr(id)}><label>Bill name<input name="label" value="${esc(t.label)}" required maxlength="90"></label>${moneyField("amount", "Monthly amount ($)", t.amountCents)}${dateField("firstDueDate", "First due date", t.firstDueDate)}<label>Amount type<select name="amountMode">${entries({ fixed: "Fixed amount", variable: "Changes each month" }, t.amountMode)}</select></label><label>Priority<select name="priority">${entries(priorities, t.priority)}</select></label>${check("verified", "I checked this amount and due date.", t.verified)}${check("enabled", "Generate future monthly bills.", t.enabled !== false)}${btns("Save schedule")}</form>`,
+  );
+}
+function eventDialog() {
+  const bills = visibleBills();
+  if (!bills.length) {
+    announce("Add a sample bill first.");
+    return;
+  }
+  const options = Object.fromEntries(
+    bills.map((b) => [b.id, b.label + " · " + when(b.dueDate)]),
+  );
+  sampleEventKey = null;
+  openDialog(
+    "Observe a sample bank event",
+    note(
+      "This changes fictional bank data. Watch the matching bill and spending allowance update.",
+    ) +
+      `<form id="sample-event" class="form"><label>Sample bill<select name="billId">${entries(options, bills[0].id)}</select></label><label>Bank event<select name="kind">${entries({ post: "Posted debit", pending: "Pending debit", return: "Return a posted debit" }, "post")}</select></label><label>Amount ($)<input name="amount" inputmode="decimal" min=".01" max="100000000" type="number" step=".01" placeholder="${dollars(bills[0].amountCents)}"><span class="fieldnote">Leave blank for the bill amount. Enter a smaller amount to try a partial payment.</span></label>${btns("Add sample event")}</form>`,
+  );
+}
+function settingsDialog() {
+  const p = state.profile || {};
+  openDialog(
+    "Plan settings",
+    `<form id="settings" class="form"><label>Household name<input name="name" value="${esc(p.name || "My household")}" maxlength="70" required></label>${dateField("nextPayday", "Next expected payday", p.nextPayday || "")}${moneyField("essentials", "Living expenses per " + (p.horizonDays || 14) + " days ($)", p.essentialsCents)}${moneyField("cushion", "Checking cushion ($)", p.cushionCents)}<label>Financial focus<select name="goal">${entries(goals, p.goal || "balanced")}</select></label>${btns("Save settings")}</form>`,
+  );
+}
+function creditPage() {
+  if (!credit)
+    return (
+      intro("Credit") +
+      section(
+        "Credit status unavailable",
+        note(creditError || "Try refreshing your workspace.") +
+          action("retry", "Try again", "smallbtn secondary"),
+      )
+    );
+  if (!credit.connected)
+    return (
+      intro("Credit") +
+      `<div class="panels">${section("Connect your credit", note("A separate credit connection can surface past-due accounts and collections. Bank access alone cannot show a credit report.") + '<p class="availability">Live enrollment awaits provider approval.</p>')}${section("Try credit monitoring", note("Explore a fictional credit file, turn on alerts and see how a verified debt can enter a plan.") + action("credit-demo", "Explore sample credit", "smallbtn secondary"))}</div>`
+    );
+  const demo = credit.mode === "demo",
+    accounts = credit.accounts || [],
+    flags = credit.flags || [];
+  const accountsList = list(
+    accounts.map((a) => {
+      const flag = flags.find((f) => f.accountId === a.id);
+      let controls = "";
+      if (a.status === "collection") {
+        controls = action(
+          "verify-credit",
+          flag?.status === "payment_sent"
+            ? "Report an unsettled payment"
+            : "Review collection",
+          "quiet",
+          idAttr(a.id),
+        );
+        if (flag?.status === "verified")
+          controls += action(
+            "credit-sent",
+            "I sent a payment",
+            "quiet",
+            idAttr(a.id),
+          );
+      } else if (
+        a.status === "past_due" &&
+        source() &&
+        isSample() === demo &&
+        !visibleBills().some((b) => b.creditAccountId === a.id)
+      ) {
+        controls = action(
+          "credit-bill",
+          "Link a statement bill",
+          "quiet",
+          idAttr(a.id),
+        );
+      }
+      return `<li class="row action-row"><div><h3>${esc(a.label)}</h3><p class="small">${esc({ current: "Current", past_due: "Past due", collection: "In collections" }[a.status] || a.status)} · Reported ${esc(when(a.reportedOn))}</p>${flag ? '<p class="small">' + esc(flag.message) + "</p>" : ""}${a.verified ? badge("Verified by you") : ""}</div><div class="amount-side"><strong>${usd(a.balanceCents)}</strong>${controls}</div></li>`;
+    }),
+    "No credit accounts in the latest report.",
+  );
+  const alerts = list(
+    (credit.alerts || []).map(
+      (a) =>
+        `<li class="row"><div><h3>${esc(a.label)}</h3><p class="small">${esc(a.message)} · ${esc(when(a.reportedOn))}</p></div></li>`,
+    ),
+    "No new credit changes.",
+  );
+  const extras = (plan?.creditFlags || [])
+    .filter((f) => f.suggestedCents > 0)
+    .map((f) => line(f.label, usd(f.suggestedCents)))
+    .join("");
+  return (
+    intro(
+      demo ? "Sample credit file" : "Credit file",
+      action("credit-refresh", "Refresh credit", "smallbtn secondary"),
+    ) +
+    `<div class="panels"><div class="stack">${section("Reported accounts", note((credit.provider || "Credit provider") + " · As of " + when(credit.asOf) + (demo ? " · All accounts and changes here are fictional." : "")) + accountsList)}${extras ? section("Suggested extra payments", extras) : ""}</div><div class="stack">${section("Credit alerts", alerts + action("credit-alerts", credit.alertsEnabled ? "Turn alerts off" : "Turn alerts on", "quiet foot-action"))}${demo ? section("Try a credit change", note("Simulate a new report and check which accounts need attention.") + action("credit-update", "Show sample update", "smallbtn secondary")) : ""}${section("Credit access", note("You control this connection separately from your bank.") + action("credit-disconnect", "Disconnect credit", "quiet danger"))}</div></div>`
+  );
+}
+function creditConsent() {
+  openDialog(
+    "Connect a fictional credit file",
+    `<form id="credit-consent" class="form"><p>The sample bureau returns fictional account balances, recent payment status and collections. You can disconnect it in Credit.</p>${check("consent", "Allow the planner to read this fictional credit file.", false, true)}${check("alerts", "Show credit-change alerts in my planner.", true)}${btns("Connect sample credit")}</form>`,
+  );
+}
+function verifyCredit(id) {
+  const a = (credit.accounts || []).find((x) => x.id === id);
+  if (!a) return;
+  const sent = credit.flags.some(
+    (flag) => flag.accountId === id && flag.status === "payment_sent",
+  );
+  openDialog(
+    "Verify debt details",
+    `<form id="credit-verify" class="form" ${idAttr(id)}><p>${esc(a.label)} · Reported balance ${usd(a.balanceCents)}. Check the current amount directly with the creditor or collector.</p>${moneyField("amount", "Amount confirmed with the creditor ($)")}${check("creditor", "I checked the identity of the creditor or collector.", false, true)}${sent ? check("notSettled", "I confirmed with the bank or collector that my earlier payment did not settle.", false, true) : ""}${check("undisputed", "I recognize the debt and have no open dispute about it.", false, true)}${btns("Record verification")}</form><div class="h-space">${action("dispute-credit", "Mark as disputed", "quiet danger", idAttr(id))}</div>`,
+  );
+}
+function billingPanel() {
+  return section(
+    "Subscription",
+    note("Subscription status · " + (billing?.status || "unavailable")) +
+      '<div class="actions">' +
+      (billing?.hasCustomer
+        ? action("portal", "Manage subscription", "smallbtn secondary")
+        : action("checkout", "Open checkout", "smallbtn secondary")) +
+      action("retry", "Refresh status") +
+      "</div>",
+  );
+}
+function accountsPage() {
+  const real = plaid?.environment === "production";
+  const bankAccounts = plaid?.accounts || [];
+  const linkContent = plaid?.connected
+    ? note(
+        (plaid.institution || "Linked bank") +
+          " · Last balance check " +
+          when(plaid.asOf),
+      ) +
+      list(
+        bankAccounts.map(
+          (a) =>
+            `<li class="row"><div><h3>${esc(a.label)}</h3><span class="small">${esc(a.subtype)} · ${esc(a.currency || "Unknown currency")}</span></div><strong>${usd(a.availableCents)}</strong></li>`,
+        ),
+        "Waiting for eligible account balances.",
+      ) +
+      '<div class="actions h-space">' +
+      action(
+        "choose-account",
+        "Choose planning accounts",
+        "smallbtn secondary",
+      ) +
+      action("plaid-disconnect", "Disconnect bank", "quiet danger") +
+      "</div>"
+    : note(
+        plaid?.configured
+          ? real
+            ? "Authorize read-only access to checking and savings in Plaid Link."
+            : "This installation supports fictional institutions through Plaid Sandbox."
+          : "A production bank connection needs provider credentials and approval for this installation.",
+      ) +
+      (plaid?.configured
+        ? action(
+            "plaid-link",
+            real ? "Connect with Plaid" : "Connect Plaid Sandbox",
+            "btn",
+          )
+        : '<p class="availability">Bank enrollment is unavailable here.</p>');
+  const sampleAccounts = (state.accounts || []).filter((a) =>
+    ["checking", "savings"].includes(a.kind),
+  );
+  const sampleContent = isSample()
+    ? list(
+        sampleAccounts.map(
+          (a) =>
+            `<li class="row"><div><h3>${esc(a.label)}</h3><span class="small">Fictional ${esc(a.kind)}</span></div><strong>${usd(a.availableCents)}</strong></li>`,
+        ),
+        "No sample accounts.",
+      ) + action("sample-disconnect", "Disconnect sample", "quiet foot-action")
+    : note("Use an example household to test the planner.") +
+      action("sample", "Choose a sample household", "smallbtn secondary");
+  return (
+    intro(
+      "Accounts",
+      action("settings", "Plan settings", "smallbtn secondary"),
+    ) +
+    `<div class="panels"><div class="stack">${section(real ? "Bank connection" : "Plaid connection", linkContent)}${section("Sample accounts", sampleContent)}</div><div class="stack">${section("Planning account", note(source() === "plaid" ? "Recommendations use your selected checking account." : isSample() ? "Recommendations use the fictional household’s checking account." : "Choose a checking account to start your plan."))}${section("Credit connection", note(credit?.connected ? (credit.mode === "demo" ? "Fictional credit file connected." : "Credit monitoring connected.") : "Credit access is optional and requires separate consent.") + nav("credit", "Open credit →"))}${billing?.required ? billingPanel() : ""}</div></div>`
+  );
+}
+function render() {
+  document.title = user
+    ? views[view] + " · " + brandName
+    : brandName + " · Household cash planner";
+  if (!user) {
+    app.innerHTML = login();
+    return;
+  }
+  if (!state) {
+    app.innerHTML =
+      '<header class="app-top"><div class="bar">' +
+      mark +
+      action("signout", "Sign out") +
+      '</div></header><main class="shell h-space" id="main">' +
+      (billing?.required ? billingPanel() : note("Loading your workspace…")) +
+      "</main>";
+    return;
+  }
+  app.innerHTML = shell(
+    {
+      plan: planPage,
+      bills: billPage,
+      activity: txPage,
+      credit: creditPage,
+      accounts: accountsPage,
+    }[view](),
+  );
+}
+function sampleDialog() {
+  if (state.connection?.enabled && !isSample()) {
+    confirmAction(
+      "Switch to your sample household?",
+      "Your planner will use the fictional account balances and bills.",
+      "choose-existing-sample",
+    );
+    return;
+  }
+  openDialog(
+    "Choose a sample household",
+    note(
+      "Choosing a scenario loads fictional checking, savings and bills into this planner.",
+    ) +
+      `<form class="form" id="sample"><label>Sample household<select name="scenario">${entries(state.connection?.scenario ? { [state.connection.scenario]: scenarios[state.connection.scenario] } : scenarios, state.connection?.scenario || "steady")}</select></label>${check("sample", "Use fictional data for this plan.", false, true)}${btns("Load sample household")}</form>`,
+  );
+}
+function chooseAccounts() {
+  const list = plaid?.accounts || [],
+    checking = list.filter(
+      (a) => a.subtype === "checking" && a.currency === "USD",
+    ),
+    savings = list.filter(
+      (a) => a.subtype === "savings" && a.currency === "USD",
+    );
+  if (!checking.length) {
+    announce("No supported USD checking account is available.");
+    return;
+  }
+  openDialog(
+    "Choose planning accounts",
+    `<form id="planning" class="form"><label>Checking account<select name="checking">${entries(Object.fromEntries(checking.map((a) => [a.id, a.label])), state.planning?.primaryAccountId)}</select></label>${savings.length ? "<h3>Include savings balances</h3>" + savings.map((a) => `<label class="check"><input name="savings" type="checkbox" value="${esc(a.id)}"${(state.planning?.savingsAccountIds || []).includes(a.id) ? " checked" : ""}>${esc(a.label)}</label>`).join("") : ""}${check("consent", "I reviewed the bills and expenses for these accounts and want to use them for planning.", false, true)}${btns("Use selected accounts")}</form>`,
+  );
+}
+async function openPlaid() {
+  const { linkToken } = await api("plaid/link-token", {});
+  if (!linkToken) throw Error("Bank enrollment could not start.");
+  if (!window.Plaid)
+    await new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.plaid.com/link/v2/stable/link-initialize.js";
+      s.onload = resolve;
+      s.onerror = () => {
+        s.remove();
+        reject(Error("Plaid Link could not load."));
+      };
+      document.head.append(s);
+    });
+  const handler = window.Plaid.create({
+    token: linkToken,
+    onSuccess: async (token) => {
+      try {
+        await api("plaid/exchange", { publicToken: token });
+        await load();
+        render();
+        chooseAccounts();
+      } catch (e) {
+        announce(e.message);
+      } finally {
+        handler.destroy();
+      }
+    },
+    onExit: () => handler.destroy(),
+  });
+  handler.open();
+}
+function confirmAction(title, message, key, attrs = "") {
+  openDialog(
+    title,
+    note(message) +
+      '<div class="actions">' +
+      action("close", "Cancel", "smallbtn secondary") +
+      action(key, "Confirm", "btn", attrs) +
+      "</div>",
+  );
+}
+async function authenticate(credentials, create) {
+  const session = await api(
+    "auth/" + (create ? "signup" : "signin"),
+    credentials,
+  );
+  user = session.user || (await api("session")).user;
+  if (!user) throw Error("Your session could not be opened.");
+  await load();
+}
+async function demo() {
+  const password = crypto.randomUUID() + "aA1!";
+  await authenticate(
+    { email: "sample-" + crypto.randomUUID() + "@example.invalid", password },
+    true,
+  );
+  if (!state) {
+    render();
+    return;
+  }
+  try {
+    await api("profile", {
+      name: "Sample household",
+      essentialsCents: 62000,
+      cushionCents: 40000,
+      horizonDays: 14,
+      goal: "balanced",
+      nextPayday: afterDays(14),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    });
+    await api("connect", { scenario: "steady", consent: true });
+  } finally {
+    await load();
+    navigate("plan");
+  }
+  announce("Your sample plan is ready.");
+}
+async function stripe(path) {
+  const result = await api(path, {}),
+    url = new URL(result.url);
+  if (
+    url.protocol !== "https:" ||
+    !["billing.stripe.com", "checkout.stripe.com"].includes(url.hostname)
+  )
+    throw Error("A valid billing link is unavailable.");
+  location.assign(url.href);
+}
+function clearUser() {
+  user = null;
+  state = null;
+  plan = null;
+  credit = null;
+  plaid = null;
+  bank = null;
+  billing = null;
+  sampleEventKey = null;
+  view = "plan";
+  auth = "signin";
+  if (editor.open) editor.close();
+  render();
+}
+const commands = {
+  "signup-tab": () => {
+    auth = "signup";
+    render();
+  },
+  "signin-tab": () => {
+    auth = "signin";
+    render();
+  },
+  demo,
+  signout: async () => {
+    await api("auth/signout", {});
+    clearUser();
+  },
+  nav: (b) => navigate(b.dataset.view),
+  close: () => editor.close(),
+  "go-accounts": () => {
+    editor.close();
+    navigate("accounts");
+  },
+  settings: settingsDialog,
+  "new-bill": () => showBill(),
+  bill: (b) => showBill(b.dataset.id),
+  template: (b) => templateDialog(b.dataset.id),
+  candidate: (b) => {
+    const c = bank?.candidates?.find((x) => x.id === b.dataset.id);
+    if (c) showBill(null, c);
+  },
+  event: eventDialog,
+  sample: sampleDialog,
+  "choose-existing-sample": async () => {
+    await api("disconnect", {});
+    await mutate(
+      "connect",
+      { scenario: state.connection.scenario, consent: true },
+      "Sample accounts selected.",
+    );
+    navigate("plan");
+  },
+  sync: async () => {
+    const refreshed = await api("run", {});
+    await load();
+    plan = refreshed.decision || plan;
+    render();
+    announce("Bank data refreshed and plan recalculated.");
+  },
+  "credit-bill": (b) => {
+    const a = credit.accounts.find((a) => a.id === b.dataset.id);
+    if (a) showBill(null, null, a);
+  },
+  "credit-sent": (b) => {
+    const flag = credit.flags.find(
+      (f) => f.accountId === b.dataset.id && f.status === "verified",
+    );
+    if (!flag) return;
+    openDialog(
+      "Record a sent payment",
+      note(
+        "Use this after sending money to the collector. Your planner will protect the amount in checking while you verify settlement.",
+      ) +
+        `<form id="credit-sent" class="form" ${idAttr(flag.accountId)}>${moneyField("amount", "Actual amount sent ($)", flag.amountCents)}${check("confirm", "I checked this amount against the payment I sent.", false, true)}${btns("Record payment sent")}</form>`,
+    );
+  },
+  "dispute-credit": (b) =>
+    confirmAction(
+      "Mark this collection disputed?",
+      "A disputed collection is excluded from extra payment recommendations.",
+      "confirm-dispute",
+      idAttr(b.dataset.id),
+    ),
+  "confirm-dispute": (b) =>
+    mutate(
+      "credit/verify",
+      { accountId: b.dataset.id, disputed: true },
+      "This collection is marked disputed.",
+    ),
+  match: (b) =>
+    confirmAction(
+      "Confirm this match?",
+      "This will count the selected bank transaction toward this bill in the register.",
+      "confirm-match",
+      idAttr(b.dataset.id) + ' data-bill="' + esc(b.dataset.bill) + '"',
+    ),
+  "confirm-match": (b) =>
+    mutate(
+      "bank/match",
+      { source: source(), billId: b.dataset.bill, transactionId: b.dataset.id },
+      "Bank match recorded.",
+    ),
+  "plaid-link": openPlaid,
+  "choose-account": chooseAccounts,
+  "plaid-disconnect": () =>
+    confirmAction(
+      "Disconnect bank?",
+      "Bank updates will stop for this connection.",
+      "confirm-plaid-disconnect",
+    ),
+  "confirm-plaid-disconnect": () =>
+    mutate("plaid/disconnect", {}, "Bank disconnected."),
+  "sample-disconnect": () =>
+    confirmAction(
+      "Disconnect sample household?",
+      "The planner will stop reading the fictional accounts.",
+      "confirm-sample-disconnect",
+    ),
+  "confirm-sample-disconnect": () =>
+    mutate("disconnect", {}, "Sample household disconnected."),
+  "credit-demo": creditConsent,
+  "credit-update": () =>
+    mutate("credit/demo-update", {}, "Sample report updated."),
+  "credit-refresh": () =>
+    mutate("credit/refresh", {}, "Credit file refreshed."),
+  "credit-alerts": () =>
+    mutate(
+      "credit/alerts",
+      { enabled: !credit.alertsEnabled },
+      "Credit alert settings saved.",
+    ),
+  "verify-credit": (b) => verifyCredit(b.dataset.id),
+  "credit-disconnect": () =>
+    confirmAction(
+      "Disconnect credit?",
+      "Credit updates will stop and the saved credit data for this connection will be removed.",
+      "confirm-credit-disconnect",
+    ),
+  "confirm-credit-disconnect": () =>
+    mutate("credit/disconnect", {}, "Credit disconnected."),
+  checkout: () => stripe("billing/checkout"),
+  portal: () => stripe("billing/portal"),
+  retry: start,
+};
+async function saveForm(form) {
+  const data = new FormData(form),
+    get = (k) => String(data.get(k) || ""),
+    yes = (k) => data.has(k),
+    id = form.dataset.id;
+  switch (form.id) {
+    case "auth":
+      await authenticate(
+        { email: get("email"), password: get("password") },
+        auth === "signup",
+      );
+      navigate("plan");
+      break;
+    case "settings":
+      await mutate(
+        "profile",
+        {
+          name: get("name"),
+          timeZone:
+            state.profile?.timeZone ||
+            Intl.DateTimeFormat().resolvedOptions().timeZone ||
+            "UTC",
+          horizonDays: state.profile?.horizonDays || 14,
+          goal: get("goal"),
+          essentialsCents: cents(get("essentials")),
+          cushionCents: cents(get("cushion")),
+          nextPayday: get("nextPayday"),
+        },
+        "Plan settings saved.",
+      );
+      break;
+    case "bill": {
+      const old = state.bills.find((b) => b.id === id);
+      const monthly = !old && get("recurrence") === "monthly";
+      const bill = {
+        label: get("label"),
+        amountCents: cents(get("amount")),
+        dueDate: get("dueDate"),
+        priority: get("priority"),
+        provider: old?.provider || "portal",
+        status: monthly ? "open" : get("status"),
+        reflected: monthly ? false : yes("reflected"),
+        verified: yes("verified"),
+        bankSource: source(),
+        bankMerchant: get("merchant"),
+        bankAccountId:
+          get("account") || state.planning.primaryAccountId || null,
+        ...(form.dataset.credit
+          ? { creditAccountId: form.dataset.credit }
+          : {}),
+      };
+      if (old) bill.id = id;
+      if (monthly) {
+        bill.recurrence = "monthly";
+        bill.amountMode = get("amountMode");
+      }
+      await mutate("bills", bill, "Bill register updated.");
+      break;
+    }
+    case "template": {
+      const t = state.billTemplates.find((b) => b.id === id);
+      await mutate(
+        "templates",
+        {
+          id,
+          label: get("label"),
+          amountCents: cents(get("amount")),
+          firstDueDate: get("firstDueDate"),
+          priority: get("priority"),
+          verified: yes("verified"),
+          enabled: yes("enabled"),
+          amountMode: get("amountMode"),
+          provider: t.provider || "portal",
+          bankSource: t.bankSource || source(),
+          bankMerchant: t.bankMerchant || "",
+          bankAccountId:
+            t.bankAccountId || state.planning.primaryAccountId || null,
+        },
+        "Monthly schedule updated.",
+      );
+      break;
+    }
+    case "sample":
+      await mutate(
+        "connect",
+        { scenario: get("scenario"), consent: yes("sample") },
+        "Sample accounts connected.",
+      );
+      navigate("plan");
+      break;
+    case "planning":
+      await mutate(
+        "planning",
+        {
+          source: "plaid",
+          primaryAccountId: get("checking"),
+          savingsAccountIds: data.getAll("savings"),
+          confirmed: yes("consent"),
+        },
+        "Planning accounts selected.",
+      );
+      navigate("plan");
+      break;
+    case "credit-consent":
+      await mutate(
+        "credit/enroll",
+        { mode: "demo", consent: yes("consent"), alertsEnabled: yes("alerts") },
+        "Sample credit file connected.",
+      );
+      break;
+    case "credit-sent":
+      await mutate(
+        "credit/payment-sent",
+        { accountId: id, sentAmountCents: cents(get("amount")) },
+        "Payment marked sent. Check settlement with your bank and collector.",
+      );
+      break;
+    case "credit-verify":
+      await mutate(
+        "credit/verify",
+        {
+          accountId: id,
+          verifiedCreditor: yes("creditor"),
+          verifiedBalanceCents: cents(get("amount")),
+          disputed: !yes("undisputed"),
+          paymentDidNotSettle: yes("notSettled"),
+        },
+        "Verification saved.",
+      );
+      break;
+    case "sample-event": {
+      const payload = {
+        billId: get("billId"),
+        kind: get("kind"),
+        ...(get("amount") ? { amountCents: cents(get("amount")) } : {}),
+      };
+      const signature = JSON.stringify(payload);
+      if (sampleEventKey?.signature !== signature)
+        sampleEventKey = { signature, id: crypto.randomUUID() };
+      await mutate(
+        "bank/sample-event",
+        { ...payload, eventId: sampleEventKey.id },
+        "Sample event observed. The register and plan have been updated.",
+      );
+      sampleEventKey = null;
+      break;
+    }
+  }
+}
+async function guard(button, fn, form) {
+  if (busy) return;
+  busy = true;
+  if (button) button.disabled = true;
+  try {
+    await fn();
+  } catch (e) {
+    if (e.status === 401 && user) {
+      clearUser();
+      announce("Your session ended. Please sign in again.");
+    } else if (form?.querySelector("[data-form-error]"))
+      form.querySelector("[data-form-error]").textContent = e.message;
+    else announce(e.message);
+  } finally {
+    busy = false;
+    if (button) button.disabled = false;
+  }
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-action]");
+  if (b && commands[b.dataset.action])
+    guard(b, () => commands[b.dataset.action](b));
+});
+document.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const f = e.target,
+    errNode = f.querySelector("[data-form-error]");
+  if (errNode) errNode.textContent = "";
+  guard(f.querySelector('button[type="submit"]'), () => saveForm(f), f);
+});
+document.addEventListener("change", (e) => {
+  const f = e.target.form;
+  if (!f) return;
+  if (f.id === "bill" && e.target.name === "recurrence") {
+    const monthly = e.target.value === "monthly";
+    f.querySelector("[data-frequency]").hidden = !monthly;
+    f.elements.status.disabled = monthly;
+    f.elements.reflected.disabled = monthly;
+  }
+  if (f.id === "sample-event" && e.target.name === "billId") {
+    const b = visibleBills().find((b) => b.id === e.target.value);
+    if (b) f.elements.amount.placeholder = dollars(b.amountCents);
+  }
+});
+window.addEventListener("hashchange", () => {
+  if (user && state) navigate(location.hash.slice(1));
+});
+async function start() {
+  try {
+    user = (await api("session")).user;
+    if (user) {
+      await load();
+      const v = location.hash.slice(1);
+      view = Object.hasOwn(views, v) ? v : "plan";
+    }
+    render();
+  } catch {
+    app.innerHTML =
+      '<main class="loading" id="main">' +
+      mark +
+      "<h1>Planner unavailable</h1>" +
+      note("Your planner could not reach its server.") +
+      action("retry", "Try again", "btn") +
+      "</main>";
+  }
+}
+start();
