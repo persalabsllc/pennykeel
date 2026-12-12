@@ -38,6 +38,12 @@ The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an e
 
 The packaged app has read access only. The private preview uses fictional data until test providers are configured. Handling real customer records requires the bank and credit onboarding described in the pilot notes.
 
+## Account security
+
+Personal accounts can save a full name, phone number and US mailing address in Accounts. The fields are optional. The contact profile is separate from the budget, credit-report enrollment and model inputs. Authenticator-app MFA is available in Accounts. Save the one-time recovery codes somewhere you can reach if you lose your authenticator.
+
+Set `PENNYKEEL_IDENTITY_KEY` as a server secret to enable encrypted account settings. Use 32 cryptographically random bytes, encoded as unpadded base64url. Keep this value stable across restarts and releases.
+
 ## Run on Vercel
 
 The repository's `main` branch is the production source. Run `npm ci` and `npm test` using Node 24. Vercel serves `public/` and routes `/api/*` to a Node function. The function uses a separate persistent SQL database across deployments. Personal financial data, database files and secrets do not belong in Git.

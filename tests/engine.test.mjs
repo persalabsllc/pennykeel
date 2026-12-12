@@ -120,6 +120,16 @@ test('model proposes partial variable allocation using minimized input',async()=
   assert.equal(r.engine,'model');assert.equal(r.allocation.retainCents,37078);assert.equal(r.allocation.funCents,921);
 });
 
+test('key-only configuration uses the default model and preserves an explicit model choice',async()=>{
+  for(const selected of [undefined,'project-model']) {
+    const settings=model(sampleReply(),(_url,options)=>{
+      assert.equal(JSON.parse(options.body).model,selected ?? 'gpt-5.4-mini');
+    });
+    settings.OPENAI_MODEL=selected;
+    assert.equal((await decide(state(),now,settings)).modelStatus,'validated');
+  }
+});
+
 test('validated model can defer a fully funded bill and select another',async()=>{
   const s=state();s.bills=[bill('first',9000),bill('second',3000)];
   const r=await decide(s,now,model(sampleReply({pay:[1]})));

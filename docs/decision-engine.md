@@ -12,4 +12,12 @@ Show the observed balance and report times. Missing inputs or stale financial da
 
 ## Additional model review
 
-The deterministic engine produces the cash bounds and dates. With server-side `OPENAI_API_KEY` and `OPENAI_MODEL`, an optional structured review can defer an otherwise funded bill. The model receives a minimized numeric and date-based representation. The application exposes no payment, brokerage or transfer tool to it. The source and status on the recommendation identify which engine ran.
+PennyKeel calculates bills, reserves and allowances in integer cents. The optional model reviews the timing of funded bills. It can defer a bill within those bounds. The input contains dates, amounts, savings balances, goals and anonymous bill indexes. Contact details, passwords and bank credentials stay out of the request. The planner displays which engine ran.
+
+### Enable AI review on Vercel
+
+1. Create a dedicated PennyKeel API project, set its spending limit, and issue a project key with permission to create Responses. [OpenAI project settings](https://platform.openai.com/settings/organization/projects) · [API keys](https://platform.openai.com/api-keys)
+2. Enter the key directly as a sensitive Production environment variable named `OPENAI_API_KEY`. The default model is `gpt-5.4-mini`. To use another model that supports the Responses API with strict JSON Schema, set `OPENAI_MODEL` alongside the key. [PennyKeel environment settings](https://vercel.com/persa-labs/pennykeel/settings/environment-variables) · [Model reference](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+3. Redeploy after saving the variables. Sign in to a personal PennyKeel account, select a sample or linked planning account and refresh a plan with a funded upcoming bill. Check the plan's engine status. On-demand and scheduled reviews for eligible personal accounts can use API credits. One-click disposable demo households always use the local cash-flow rules.
+
+The model call runs on the server with `store: false`. The application validates the response and applies the same cash bounds after the call. If the service is unavailable, funded bills under review can be deferred and the plan reports that status.

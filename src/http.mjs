@@ -2,6 +2,8 @@ export const pages = {
   '/': {file:'index.html', type:'text/html; charset=utf-8'},
   '/index.html': {file:'index.html', type:'text/html; charset=utf-8'},
   '/app.js': {file:'app.js', type:'text/javascript; charset=utf-8'},
+  '/authenticator-qr.mjs': {file:'authenticator-qr.mjs', type:'text/javascript; charset=utf-8'},
+  '/qr-generator-2.0.4.mjs': {file:'qr-generator-2.0.4.mjs', type:'text/javascript; charset=utf-8'},
   '/styles.css': {file:'styles.css', type:'text/css; charset=utf-8'},
 };
 

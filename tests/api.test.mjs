@@ -37,6 +37,32 @@ async function setup(env,scenario='steady') {
   const connected=await good(send('connect',{scenario,consent:true}));
   return {...member,send,connected};
 }
+test('one-click demo stays local and a personal account can review the same sample bills',async t=>{
+  const env=lab(t);
+  let calls=0;
+  env.OPENAI_API_KEY='test-key';
+  env.FETCH=async(url, options)=>{
+    assert.equal(url,'https://api.openai.com/v1/responses');
+    const request=JSON.parse(options.body);
+    assert.equal(request.model,'gpt-5.4-mini');
+    calls++;
+    return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[
+      {type:'output_text',text:JSON.stringify({pay:[],savingsCents:0,investingCents:0,funCents:0,reason:'Retain cash.'})}
+    ]}]});
+  };
+  for(const disposable of [true,false]) {
+    const email=disposable?'sample-'+crypto.randomUUID()+'@example.invalid':'personal@example.test';
+    const {cookie,user}=await signup(env,email);
+    await good(request(env,'profile',{cookie,body:profile}));
+    await good(request(env,'connect',{cookie,body:{scenario:'steady',consent:true}}));
+    for(const automatic of [false,true]) {
+      const before=calls;
+      const {decision}=await runForTenant(env,user.id,{automatic});
+      assert.equal(calls-before,disposable?0:1);
+      assert.equal(decision.engine,disposable?'policy':'model');
+    }
+  }
+});
 test('session authentication, CSRF, duplicate registrations and sign out',async t=>{
   const env=lab(t);
   assert.equal((await good(request(env,'session'))).user,null);

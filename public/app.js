@@ -120,6 +120,13 @@ let bankError = "",
   creditError = "",
   planError = "",
   sampleEventKey = null;
+let signInChallenge = null;
+let useRecoveryCode = false;
+let mfaStatus = null;
+
+function temporarySampleLogin() {
+  return /^sample-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}@example\.invalid$/i.test(user?.email || "");
+}
 function announce(message) {
   clearTimeout(noticeTimer);
   notice.textContent = message;
@@ -198,13 +205,17 @@ async function load() {
 async function mutate(path, payload, message) {
   await api(path, payload);
   await load();
-  if (editor.open) editor.close();
+  if (editor.open) closeEditor();
   render();
   if (message) announce(message);
 }
-function openDialog(title, body) {
+function closeEditor() {
+  editor.close();
+  editor.replaceChildren();
+}
+function openDialog(title, body, { showClose = true } = {}) {
   editor.innerHTML =
-    action("close", "Close", "quiet dialog-close") +
+    (showClose ? action("close", "Close", "quiet dialog-close") : "") +
     `<h2 id="dialog-title">${esc(title)}</h2>` +
     body;
   if (!editor.open) editor.showModal();
@@ -219,6 +230,7 @@ function navigate(key) {
 const intro = (title, menu = "") =>
   `<div class="pagehead"><div><p class="eyebrow">${esc(state.profile?.name || "My household")}</p><h1>${esc(title)}</h1></div><div class="actions">${menu}</div></div>`;
 function login() {
+  if (signInChallenge) return challengePage();
   const create = auth === "signup";
   return `<div class="login-wrap"><header class="login-top">${mark}<span class="mode"><i></i>Read-only planner</span></header><main id="main" class="login-grid"><section class="login-card"><h1>${create ? "What can I spend?" : "Welcome back."}</h1><p class="muted">${create ? "See which bills need your next dollar and what’s left for you." : "Sign in to see your latest cash plan."}</p><div class="auth-tabs">${action("signup-tab", "Create account", "tab", 'aria-current="' + create + '"')}${action("signin-tab", "Sign in", "tab", 'aria-current="' + !create + '"')}</div><form class="form" id="auth"><label>Email address<input type="email" name="email" autocomplete="email" maxlength="254" required></label><label>Password<input type="password" minlength="${create ? 12 : 1}" maxlength="128" name="password" autocomplete="${create ? "new-password" : "current-password"}" required>${create ? '<span class="fieldnote">Use at least 12 characters.</span>' : ""}</label>${err}<button class="btn" type="submit">${create ? "Create my planner" : "Sign in"}</button></form><div class="demo-box">${action("demo", "Explore a sample household →", "quiet")}<p class="muted small">Try the full planner with fictional accounts in this browser.</p></div></section><aside class="poster" aria-label="Example household plan"><div><p class="eyebrow">A sample payday plan</p><h2>Room to breathe.</h2><p class="sub">Bills first. A cushion in checking. Then a spending allowance you can actually use.</p></div><div class="preview-slip"><div class="preview-total"><span class="small">Available in checking</span><b>$3,250</b></div><div class="meter" aria-hidden="true"><i style="width:54%"></i><i style="width:25%"></i><i style="width:21%"></i></div>${line("Bills coming due", "$1,750")}${line("Everyday needs and cushion", "$800")}${line("Left for spending and goals", "$700")}</div></aside></main></div>`;
 }
@@ -245,7 +257,7 @@ function planPage() {
   if (!source())
     return (
       intro("Your cash plan") +
-      `<div class="panels"><section class="hero"><span class="eyebrow">Getting started</span><h2>Start with checking.</h2><p>Your available balance and upcoming bills set the starting point for your first plan.</p>${nav("accounts", "Set up accounts", "btn")}</section>${section("Plan settings", note("Set your next payday, essential expenses and the cash you want to keep in checking.") + action("settings", "Edit settings", "smallbtn secondary"))}</div>`
+      `<div class="panels"><section class="hero"><span class="eyebrow">Getting started</span><h2>Start with checking.</h2><p>Your available balance and upcoming bills set the starting point for your first plan.</p>${nav("accounts", "Set up accounts", "btn")}</section>${section("Plan settings", note("Set your next payday, essential expenses and the cash you want to keep in checking.") + action("settings", "Edit settings", "smallbtn secondary"))}</div>` + (temporarySampleLogin() ? "" : '<p class="account-shortcut">' + nav("accounts", "Manage contact details and sign-in security →") + '</p>')
     );
   if (!plan)
     return (
@@ -570,6 +582,142 @@ function billingPanel() {
       "</div>",
   );
 }
+function factorField(recovery = false) {
+  if (recovery) {
+    return '<label>Recovery code<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="40" required></label>';
+  }
+  return '<label>Code from your authenticator<input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" title="Enter the six digits from your authenticator." required></label>';
+}
+
+function challengePage() {
+  const title = useRecoveryCode ? "Use a recovery code" : "Two-step verification";
+  const hint = useRecoveryCode
+    ? "Enter one of the single-use codes you saved when you set up your authenticator."
+    : "Open your authenticator app and enter the six-digit code for PennyKeel.";
+  return `<div class="login-wrap"><header class="login-top">${mark}</header><main id="main" class="verify-login"><section class="login-card"><h1>${title}</h1>
+    <p class="muted">${hint}</p><form id="signin-factor" class="form">${factorField(useRecoveryCode)}${err}<button class="btn" type="submit">Verify and sign in</button></form>
+    <div class="security-links">${action("use-verified-signin", useRecoveryCode ? "Use my authenticator instead" : "Use a recovery code")}${action("back-to-signin", "Back to sign in")}</div>
+  </section></main></div>`;
+}
+
+function accountSettingsPanel() {
+  if (temporarySampleLogin()) {
+    return section("Your account", note("This temporary demo uses fictional accounts. Create your own PennyKeel login to save contact details and set up two-step verification."));
+  }
+  const info = mfaStatus ? (mfaStatus.enabled ? "On" : mfaStatus.available ? "Off" : "Unavailable") : "";
+  return section(
+    "Your account",
+    note(user?.email || "Personal workspace") +
+    `<div class="account-option"><div><h3>Contact profile</h3><p class="small muted">Full name, phone and US mailing address. All fields are optional.</p></div>${action("account-profile", "Edit profile", "smallbtn secondary")}</div>
+    <div class="account-option"><div><h3>Two-step verification${info ? " " + badge(info) : ""}</h3><p class="small muted">Use an authenticator app when you sign in.</p></div>${action("security-settings", "Manage security", "smallbtn secondary")}</div>`
+  );
+}
+
+async function openContactProfile() {
+  const profile = await api("account/profile");
+  if (!profile.editable) {
+    openDialog("Contact profile", note("Contact editing is currently unavailable for this account."));
+    return;
+  }
+  const addr = profile.address || {};
+  const field = (key, label, value, auto, max, attributes = "") =>
+    `<label>${esc(label)}<input name="${key}" autocomplete="${auto}" maxlength="${max}" value="${esc(value)}" ${attributes}></label>`;
+  openDialog("Contact profile",
+    `<form id="contact-profile" class="form" data-revision="${esc(profile.revision)}">
+      <p class="panelintro">All fields are optional. To remove a saved detail, clear the field and save.</p>
+      ${field("fullName", "Full name", profile.fullName, "name", 150)}
+      ${field("phone", "US phone number", profile.phone, "tel", 30, 'type="tel"')}
+      <fieldset><legend>US mailing address</legend>
+        ${field("line1", "Street address or PO box", addr.line1, "address-line1", 160)}
+        ${field("line2", "Apartment, suite or unit", addr.line2, "address-line2", 100)}
+        ${field("city", "City", addr.city, "address-level2", 100)}
+        <div class="twocol">${field("state", "State or territory (2 letters)", addr.state, "address-level1", 2, 'pattern="[A-Za-z]{2}" autocapitalize="characters"')}
+        ${field("zip", "ZIP code", addr.zip, "postal-code", 10, 'pattern="[0-9]{5}(-[0-9]{4})?"')}</div>
+      </fieldset>
+      ${err}<div data-reload-profile hidden>${action("account-profile", "Reload saved profile")}</div>
+      <div class="actions">${action("close", "Cancel", "smallbtn secondary")}<button type="submit" class="btn">Save contact details</button></div>
+    </form>`);
+}
+
+const currentPasswordField = '<label>Current password<input type="password" name="password" autocomplete="current-password" maxlength="128" required></label>';
+
+async function openSecuritySettings() {
+  mfaStatus = await api("security/mfa");
+  render();
+  if (!mfaStatus.available) {
+    openDialog("Two-step verification", note("Authenticator settings are currently unavailable. Please try again later."));
+  } else if (mfaStatus.enabled) {
+    openDialog("Two-step verification is on", `<form id="mfa-disable" class="form">
+      <p class="panelintro">To turn it off, confirm your password and a code from your authenticator or a saved recovery code. Your other sessions will be signed out.</p>
+      ${currentPasswordField}<label>Authenticator or recovery code<input name="code" autocomplete="one-time-code" spellcheck="false" maxlength="40" required></label>
+      ${btns("Turn off two-step verification")}</form>`);
+  } else {
+    openDialog("Set up an authenticator", `<form id="mfa-start" class="form">
+      <p class="panelintro">Confirm your PennyKeel password, then add PennyKeel to your authenticator app. We’ll give you recovery codes once you confirm setup.</p>
+      ${currentPasswordField}${btns("Continue setup")}</form>`);
+  }
+}
+
+function showMfaConfirmation(setup) {
+  if (!/^[A-Z2-7]+=*$/i.test(setup.secret || "")) throw Error("Authenticator setup could not start. Try again.");
+  let appLink = "";
+  try {
+    const uri = new URL(setup.otpauthUri);
+    if (uri.protocol === "otpauth:" && uri.host === "totp" && uri.searchParams.get("secret") === setup.secret) {
+      appLink = `<a class="smallbtn secondary" href="${esc(uri.href)}">Open authenticator app</a>`;
+    }
+  } catch { /* Manual setup remains available. */ }
+  openDialog("Connect your authenticator",
+    `<form id="mfa-confirm" class="form">
+      <div data-qr-wrap hidden><p class="panelintro">Open the scanner in your authenticator app and scan this code.</p><canvas class="auth-qr" role="img" aria-label="Scan with your authenticator app"></canvas></div>
+      <p class="panelintro">For manual setup, add a time-based account named PennyKeel and enter this key.</p>
+      <div class="auth-key"><code data-setup-key>${esc(setup.secret)}</code><div class="actions">${action("copy-setup-key", "Copy setup key")}${appLink}</div><p class="small" role="status" data-copy-status></p></div>
+      ${factorField()}${btns("Turn on two-step verification")}
+    </form>`);
+  if (!appLink) return;
+  const wrapper = editor.querySelector("[data-qr-wrap]");
+  import("/authenticator-qr.mjs").then(({drawAuthenticatorQr}) => {
+    if (!wrapper.isConnected || !editor.open) return;
+    drawAuthenticatorQr(wrapper.querySelector("canvas"), setup.otpauthUri);
+    wrapper.hidden = false;
+  }).catch(() => { /* The same secret is available for manual setup. */ });
+}
+
+function showRecoveryCodes(codes) {
+  if (!Array.isArray(codes) || !codes.length) throw Error("Your authenticator is enabled. Recheck security settings before signing out.");
+  openDialog("Save your recovery codes",
+    `<div class="recovery-content"><p>Two-step verification is on. Each code can sign you in once if you lose access to your authenticator. Save them in your password manager or another secure place before closing.</p>
+      <ul class="recovery-list">${codes.map(code => `<li><code data-recovery-code>${esc(code)}</code></li>`).join("")}</ul>
+      <div class="actions">${action("copy-recovery", "Copy codes", "smallbtn secondary")}${action("download-recovery", "Download codes", "smallbtn secondary")}</div>
+      <p class="small" role="status" data-copy-status></p>${action("close", "I’ve saved my codes", "btn")}</div>`,
+    {showClose:false});
+}
+
+function recoveryText() {
+  return Array.from(editor.querySelectorAll("[data-recovery-code]"), el => el.textContent).join("\n");
+}
+async function copySecurityText(text, success) {
+  const status = editor.querySelector("[data-copy-status]");
+  try {
+    await navigator.clipboard.writeText(text);
+    if (status) status.textContent = success;
+  } catch {
+    if (status) status.textContent = "Select the text and copy it manually.";
+  }
+}
+function downloadRecovery() {
+  const content = recoveryText();
+  if (!content) return;
+  const url = URL.createObjectURL(new Blob(["PennyKeel recovery codes\n\n" + content + "\n"], {type:"text/plain;charset=utf-8"}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "PennyKeel-recovery-codes.txt";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function accountsPage() {
   const real = plaid?.environment === "production";
   const bankAccounts = plaid?.accounts || [];
@@ -626,7 +774,7 @@ function accountsPage() {
       "Accounts",
       action("settings", "Plan settings", "smallbtn secondary"),
     ) +
-    `<div class="panels"><div class="stack">${section(real ? "Bank connection" : "Plaid connection", linkContent)}${section("Sample accounts", sampleContent)}</div><div class="stack">${section("Planning account", note(source() === "plaid" ? "Recommendations use your selected checking account." : isSample() ? "Recommendations use the fictional household’s checking account." : "Choose a checking account to start your plan."))}${section("Credit connection", note(credit?.connected ? (credit.mode === "demo" ? "Fictional credit file connected." : "Credit monitoring connected.") : "Credit access is optional and requires separate consent.") + nav("credit", "Open credit →"))}${billing?.required ? billingPanel() : ""}</div></div>`
+    `<div class="panels"><div class="stack">${accountSettingsPanel()}${section(real ? "Bank connection" : "Plaid connection", linkContent)}${section("Sample accounts", sampleContent)}</div><div class="stack">${section("Planning account", note(source() === "plaid" ? "Recommendations use your selected checking account." : isSample() ? "Recommendations use the fictional household’s checking account." : "Choose a checking account to start your plan."))}${section("Credit connection", note(credit?.connected ? (credit.mode === "demo" ? "Fictional credit file connected." : "Credit monitoring connected.") : "Credit access is optional and requires separate consent.") + nav("credit", "Open credit →"))}${billing?.required ? billingPanel() : ""}</div></div>`
   );
 }
 function render() {
@@ -643,7 +791,7 @@ function render() {
       mark +
       action("signout", "Sign out") +
       '</div></header><main class="shell h-space" id="main">' +
-      (billing?.required ? billingPanel() : note("Loading your workspace…")) +
+      (billing?.required ? accountSettingsPanel() + billingPanel() : note("Loading your workspace…")) +
       "</main>";
     return;
   }
@@ -738,6 +886,15 @@ async function authenticate(credentials, create) {
     "auth/" + (create ? "signup" : "signin"),
     credentials,
   );
+  if (session.mfaRequired) {
+    if (!session.challenge) throw Error("Two-step verification could not start. Sign in again.");
+    signInChallenge = session.challenge;
+    useRecoveryCode = false;
+    auth = "signin";
+    render();
+    app.querySelector('[name="code"]')?.focus();
+    return;
+  }
   user = session.user || (await api("session")).user;
   if (!user) throw Error("Your session could not be opened.");
   await load();
@@ -780,6 +937,9 @@ async function stripe(path) {
   location.assign(url.href);
 }
 function clearUser() {
+  clearTimeout(noticeTimer);
+  notice.hidden = true;
+  notice.textContent = "";
   user = null;
   state = null;
   plan = null;
@@ -788,12 +948,32 @@ function clearUser() {
   bank = null;
   billing = null;
   sampleEventKey = null;
+  signInChallenge = null;
+  useRecoveryCode = false;
+  mfaStatus = null;
   view = "plan";
   auth = "signin";
-  if (editor.open) editor.close();
+  if (editor.open) closeEditor();
   render();
 }
 const commands = {
+  "account-profile": openContactProfile,
+  "security-settings": openSecuritySettings,
+  "copy-setup-key": () => copySecurityText(editor.querySelector("[data-setup-key]").textContent, "Setup key copied."),
+  "copy-recovery": () => copySecurityText(recoveryText(), "Recovery codes copied."),
+  "download-recovery": downloadRecovery,
+  "use-verified-signin": () => {
+    useRecoveryCode = !useRecoveryCode;
+    render();
+    app.querySelector('[name="code"]')?.focus();
+  },
+  "back-to-signin": () => {
+    signInChallenge = null;
+    useRecoveryCode = false;
+    auth = "signin";
+    render();
+    app.querySelector('[name="email"]')?.focus();
+  },
   "signup-tab": () => {
     auth = "signup";
     render();
@@ -808,9 +988,9 @@ const commands = {
     clearUser();
   },
   nav: (b) => navigate(b.dataset.view),
-  close: () => editor.close(),
+  close: () => closeEditor(),
   "go-accounts": () => {
-    editor.close();
+    closeEditor();
     navigate("accounts");
   },
   settings: settingsDialog,
@@ -935,7 +1115,46 @@ async function saveForm(form) {
         { email: get("email"), password: get("password") },
         auth === "signup",
       );
+      if (user) navigate("plan");
+      break;
+    case "signin-factor": {
+      const result = await api("auth/mfa", {challenge: signInChallenge, code: get("code").trim()});
+      if (!result.user) throw Error("Sign in again to start a new verification.");
+      signInChallenge = null;
+      useRecoveryCode = false;
+      user = result.user;
+      await load();
       navigate("plan");
+      break;
+    }
+    case "contact-profile":
+      await api("account/profile", {
+        revision: Number(form.dataset.revision),
+        fullName: get("fullName").trim(), phone: get("phone").trim(),
+        address: Object.fromEntries(["line1", "line2", "city", "state", "zip"].map(k => [k, get(k).trim()])),
+      });
+      closeEditor();
+      announce("Contact profile saved.");
+      break;
+    case "mfa-start": {
+      const setup = await api("security/mfa/start", {password: get("password")});
+      form.reset();
+      showMfaConfirmation(setup);
+      break;
+    }
+    case "mfa-confirm": {
+      const result = await api("security/mfa/confirm", {code: get("code").trim()});
+      mfaStatus = {enabled: true, available: true};
+      render();
+      showRecoveryCodes(result.recoveryCodes);
+      break;
+    }
+    case "mfa-disable":
+      await api("security/mfa/disable", {password: get("password"), code: get("code").trim()});
+      mfaStatus = {enabled: false, available: true};
+      closeEditor();
+      render();
+      announce("Two-step verification turned off.");
       break;
     case "settings":
       await mutate(
@@ -1080,9 +1299,17 @@ async function guard(button, fn, form) {
   try {
     await fn();
   } catch (e) {
-    if (e.status === 401 && user) {
+    const reauthentication = ["mfa-start", "mfa-confirm", "mfa-disable"].includes(form?.id);
+    let signedOut = e.status === 401 && !!user;
+    if (signedOut && reauthentication) {
+      try { signedOut = !(await api("session")).user; } catch { signedOut = false; }
+    }
+    if (signedOut) {
       clearUser();
       announce("Your session ended. Please sign in again.");
+    } else if (e.status === 409 && form?.id === "contact-profile") {
+      form.querySelector("[data-reload-profile]").hidden = false;
+      form.querySelector("[data-form-error]").textContent = "Your saved profile changed. Reload it to edit the latest version.";
     } else if (form?.querySelector("[data-form-error]"))
       form.querySelector("[data-form-error]").textContent = e.message;
     else announce(e.message);
@@ -1091,6 +1318,14 @@ async function guard(button, fn, form) {
     if (button) button.disabled = false;
   }
 }
+editor.addEventListener("cancel", (e) => {
+  e.preventDefault();
+  if (editor.querySelector("[data-recovery-code]") || (busy && editor.querySelector("#mfa-confirm"))) return;
+  closeEditor();
+});
+editor.addEventListener("close", () => {
+  if (!editor.open) editor.replaceChildren();
+});
 document.addEventListener("click", (e) => {
   const b = e.target.closest("button[data-action]");
   if (b && commands[b.dataset.action])

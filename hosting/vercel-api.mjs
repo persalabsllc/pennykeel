@@ -6,7 +6,8 @@ import {runScheduled} from '../src/schedule.mjs';
 
 const routeParam = '__pennykeel_route';
 const requestLimit = 96 * 1024;
-const providerSettings = [
+const serverSettings = [
+  'PENNYKEEL_IDENTITY_KEY',
   'OPENAI_API_KEY', 'OPENAI_MODEL',
   'PLAID_CLIENT_ID', 'PLAID_SANDBOX_SECRET', 'PLAID_TOKEN_KEY',
   'STRIPE_TEST_SECRET_KEY', 'STRIPE_TEST_PRICE_ID', 'STRIPE_TEST_WEBHOOK_SECRET',
@@ -90,7 +91,7 @@ export function createVercelHandler({settings = process.env, database = openStor
       const input = new Request(url, {method: request.method, headers, body});
       db = await database(settings);
       const env = {DB: db};
-      for (const name of providerSettings) {
+      for (const name of serverSettings) {
         if (settings[name]) env[name] = settings[name];
       }
       const response = cron ? Response.json(await runScheduled(env)) : await api(input, env);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, rm, writeFile} from 'node:fs/promises';
+import {copyFile, mkdtemp, mkdir, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -18,7 +18,7 @@ async function tempDatabase(t) {
 
 test('libSQL applies PennyKeel migrations once, preserving trigger bodies, rows, and transactional batches', async t => {
   const {client} = await tempDatabase(t);
-  assert.equal((await migrateLibsql(client)).length, 7);
+  assert.deepEqual((await migrateLibsql(client)).slice(-2), ['0008_mfa.sql','0009_contact_profile.sql']);
   const db = libsqlBinding(client);
   const add = db.prepare('INSERT INTO members(id,email,password_salt,password_hash,created_at) VALUES(?,?,?,?,?)');
   const member = await add.bind('member-1', 'a@example.test', 'salt', 'hash', 10).run();
@@ -37,6 +37,27 @@ test('libSQL applies PennyKeel migrations once, preserving trigger bodies, rows,
   assert.equal(change.meta.changes,1);
   assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM households').first('n'),0);
   assert.deepEqual(await migrateLibsql(client),[]);
+});
+
+test('account-security upgrade preserves existing users and sessions with MFA initially optional', async t => {
+  const {client,dir} = await tempDatabase(t);
+  const all = new URL('../migrations/', import.meta.url);
+  const legacy = pathToFileURL(join(dir, 'legacy') + '/');
+  await mkdir(legacy);
+  const oldNames = (await readdir(all)).filter(name => name.endsWith('.sql') && name < '0008').sort();
+  for (const name of oldNames) await copyFile(new URL(name, all), new URL(name, legacy));
+  await migrateLibsql(client, legacy);
+
+  await client.execute("INSERT INTO members VALUES ('existing','test@example.test','salt','hash',1)");
+  await client.execute("INSERT INTO sessions VALUES ('existing-session','existing',4000000000000)");
+  await client.execute("INSERT INTO households(member_id,snapshot) VALUES ('existing','{}')");
+
+  assert.deepEqual(await migrateLibsql(client), ['0008_mfa.sql','0009_contact_profile.sql']);
+  const db = libsqlBinding(client);
+  assert.equal(await db.prepare('SELECT member_id FROM sessions WHERE token_hash=?').bind('existing-session').first('member_id'), 'existing');
+  assert.equal(await db.prepare('SELECT snapshot FROM households WHERE member_id=?').bind('existing').first('snapshot'), '{}');
+  assert.equal(await db.prepare('SELECT member_id FROM mfa_factors WHERE member_id=?').bind('existing').first(), null);
+  assert.equal(await db.prepare('SELECT member_id FROM contact_profiles WHERE member_id=?').bind('existing').first(), null);
 });
 
 test('a failed SQL migration rolls back its DDL and can be safely retried', async t => {

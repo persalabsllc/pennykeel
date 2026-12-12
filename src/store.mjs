@@ -4,8 +4,8 @@ const cookieName = '__Host-flow_session';
 const iterations = 100000; // Cloudflare Workers' Web Crypto PBKDF2 iteration limit.
 const hex = bytes => Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('');
 const unhex = value => Uint8Array.from(value.match(/../g), n => parseInt(n, 16));
-const randomHex = size => hex(crypto.getRandomValues(new Uint8Array(size)));
-const digest = async value => hex(await crypto.subtle.digest('SHA-256', text.encode(value)));
+export const randomHex = size => hex(crypto.getRandomValues(new Uint8Array(size)));
+export const digest = async value => hex(await crypto.subtle.digest('SHA-256', text.encode(value)));
 
 export class RequestError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -15,6 +15,9 @@ export function assertThat(condition, status, message) {
 }
 export function memberDb(env) {
   return typeof env.DB.withSession === 'function' ? env.DB.withSession('first-primary') : env.DB;
+}
+export function isSampleAccount(email) {
+  return typeof email==='string' && /^sample-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}@example\.invalid$/i.test(email);
 }
 export function blankHousehold() {
   return {
@@ -63,8 +66,8 @@ function equalHashes(a, b) {
   for (let i=0; i<a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
 }
-export const expireCookie = () => cookie('');
-function cookie(token) {
+export const expireCookie = () => sessionCookie('');
+export function sessionCookie(token) {
   return `${cookieName}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${token ? sessionAge : 0}`;
 }
 function tokenFrom(request) {
@@ -72,6 +75,17 @@ function tokenFrom(request) {
     .find(value => value.startsWith(cookieName+'='))?.slice(cookieName.length+1);
   return raw && /^[0-9a-f]{64}$/.test(raw) ? raw : null;
 }
+export async function sessionHash(request) {
+  const token = tokenFrom(request);
+  return token ? digest(token) : null;
+}
+export async function checkCurrentPassword(db, memberId, password) {
+  await limitRequests(db, 'security/password/'+memberId, 900, 12);
+  assertThat(typeof password==='string' && password.length>=1 && password.length<=128,400,'Enter your current password.');
+  const member = await db.prepare('SELECT password_salt,password_hash FROM members WHERE id=?').bind(memberId).first();
+  assertThat(member && equalHashes(await passwordHash(password,member.password_salt),member.password_hash),401,'Check your current password.');
+}
+export function sessionExpiry(now=Date.now()) { return now + sessionAge*1000; }
 export async function currentUser(db, request) {
   const token = tokenFrom(request);
   if (!token) return null;
@@ -131,7 +145,15 @@ export async function authenticate(db, request, form, create) {
     const computed = await passwordHash(pw, row?.password_salt || '00000000000000000000000000000000');
     assertThat(row && equalHashes(computed, row.password_hash), 401, 'The email or password was incorrect.');
     id = row.id;
-    await session(id).run();
+    // Enrollment can complete while a password is being checked. Decide whether
+    // to issue a password-only session in the same write that creates it.
+    const issued=await db.prepare(`INSERT INTO sessions(token_hash,member_id,expires_at)
+      SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM mfa_factors WHERE member_id=? AND active=1)`)
+      .bind(tokenHash,id,sessionExpiry(now),id).run();
+    if (!issued.meta.changes) {
+      const {createChallenge}=await import('./mfa.mjs');
+      return {mfaRequired:true,challenge:await createChallenge(db,id)};
+    }
   }
-  return { user: { id, email }, cookie: cookie(token) };
+  return { user: { id, email }, cookie: sessionCookie(token) };
 }

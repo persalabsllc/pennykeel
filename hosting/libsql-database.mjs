@@ -65,7 +65,7 @@ export async function openLibsqlDatabase(options) {
     await verifyForeignKeys(client);
     const {rows} = await client.execute({
       sql: 'SELECT name FROM local_migrations WHERE name = ?',
-      args: ['0007_read_planning.sql'],
+      args: ['0009_contact_profile.sql'],
     });
     if (!rows.length) throw Error('Apply the PennyKeel database migrations before serving traffic.');
     return libsqlBinding(client);

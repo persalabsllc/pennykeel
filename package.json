@@ -12,5 +12,8 @@
   },
   "dependencies": {
     "@libsql/client": "0.18.0"
+  },
+  "devDependencies": {
+    "jsqr": "1.4.0"
   }
 }

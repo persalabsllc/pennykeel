@@ -1148,3 +1148,79 @@ dialog .actions {
     flex-shrink: 1;
   }
 }
+
+/* Account sign-in and security settings */
+.verify-login {
+  width: min(100%, 30rem);
+  margin: clamp(2rem, 8vh, 6rem) auto;
+}
+.verify-login .form,
+.security-links {
+  margin-top: 1.25rem;
+}
+.security-links {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.account-option {
+  border-top: 1px solid var(--line);
+  padding-top: 1rem;
+  margin-top: 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.account-option > div {
+  flex: 1 1 13rem;
+}
+.account-option p {
+  margin-top: 0.25rem;
+}
+.auth-key {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  border-radius: 7px;
+}
+.auth-key code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.recovery-content {
+  display: grid;
+  gap: 1rem;
+}
+.recovery-list {
+  list-style: none;
+  padding: 0.75rem;
+  border-radius: 7px;
+  background: var(--paper);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10.5rem), 1fr));
+  gap: 0.4rem;
+}
+.recovery-list code {
+  overflow-wrap: anywhere;
+}
+.account-shortcut {
+  margin-top: 1rem;
+}
+.notice {
+  pointer-events: none;
+}
+.auth-qr {
+  display: block;
+  max-width: min(100%, 240px);
+  height: auto;
+  margin: 0.75rem auto 0;
+  image-rendering: pixelated;
+}
+[data-copy-status]:empty {
+  display: none;
+}

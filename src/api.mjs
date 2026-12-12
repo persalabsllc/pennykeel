@@ -1,3 +1,5 @@
+import {finishChallenge, manageMfa} from './mfa.mjs';
+import {handleIdentity} from './identity.mjs';
 import { buildAdvice } from './advisory.mjs';
 import { materializeRecurring, householdDay } from './recurring.mjs';
 import { connectSandbox, refreshSandbox } from './providers.mjs';
@@ -5,7 +7,7 @@ import { handlePlaid, readLinkedBalances } from './plaid.mjs';
 import { getBankFeed, syncBankFeed, simulateBankActivity, setBankMatch } from './transactions.mjs';
 import { handleCredit, creditPlanContext } from './credit.mjs';
 import { handleBilling, handleBillingWebhook, paidAccessRequired, canUseFinance } from './billing.mjs';
-import { RequestError, addEvent, assertThat, authenticate, currentUser, expireCookie, getSnapshot,
+import { RequestError, addEvent, assertThat, authenticate, currentUser, expireCookie, getSnapshot, isSampleAccount,
   limitRequests, memberDb, saveSnapshot, signOut } from './store.mjs';
 
 const centsMax = 100000000000;
@@ -208,7 +210,13 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO}={}) 
   }
   if(!automatic) await limitRequests(db,'review/'+memberId,3600,60);
   if(state.planning.source==='sample') state.accounts=refreshSandbox(state.accounts,now);
-  const {accounts,plan}=await planSnapshot(env,memberId,state,now,{refresh:true,model:true});
+  let reviewWithModel = false;
+  if (env.OPENAI_API_KEY || env.OPENAI_MODEL) {
+    const email = await db.prepare('SELECT email FROM members WHERE id=?').bind(memberId).first('email');
+    reviewWithModel = Boolean(email) && !isSampleAccount(email);
+    if (!reviewWithModel) delete state.advisoryReview;
+  }
+  const {accounts,plan}=await planSnapshot(env,memberId,state,now,{refresh:true,model:reviewWithModel});
   state.decision=null;
   addEvent(state,now,automatic?'Scheduled cash-flow review completed.':'Cash-flow review completed.');
   await saveSnapshot(db,memberId,revision,state);
@@ -235,12 +243,22 @@ async function dispatch(request,env) {
       await signOut(db,request);
       return json({user:null,mode:'advisory'},200,{'Set-Cookie':expireCookie()});
     }
+    if(path==='/api/auth/mfa') {
+      const result=await finishChallenge(env,db,request,await payload(request));
+      return json({user:result.user,mode:'advisory'},200,{'Set-Cookie':result.cookie});
+    }
     assertThat(['/api/auth/signup','/api/auth/signin'].includes(path),404,'Route not found.');
     const result=await authenticate(db,request,await payload(request),path==='/api/auth/signup');
+    if(result.mfaRequired) return json({user:null,mode:'advisory',mfaRequired:true,challenge:result.challenge});
     return json({user:result.user,mode:'advisory'},200,{'Set-Cookie':result.cookie});
   }
   const user=await currentUser(db,request);
   assertThat(user,401,'Sign in to continue.');
+  if(path==='/api/account/profile') return handleIdentity(request,env,user,request.method==='POST'?await payload(request):undefined);
+  if(path==='/api/security/mfa'||path.startsWith('/api/security/mfa/')) {
+    const {sessionCookie,...status}=await manageMfa(env,db,user,request,request.method==='POST'?await payload(request):undefined);
+    return json(status,200,sessionCookie?{'Set-Cookie':sessionCookie}:{});
+  }
   if(path.startsWith('/api/billing/')) return handleBilling(request,env,user.id);
   if(['/api/mandate','/api/deposit'].includes(path)) throw new RequestError(410,'This planner supports read-only recommendations.');
   if(paidAccessRequired(env) && !await canUseFinance(env,user.id)) {

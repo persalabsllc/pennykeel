@@ -86,7 +86,8 @@ export async function decide(state, nowISO = new Date().toISOString(), env = {})
   if (!base.actions.some(a => a.decision === 'pay') && !base.discretionaryCents) {
     return { ...base, modelStatus: 'no_eligible_actions' };
   }
-  if (!env.OPENAI_API_KEY || !env.OPENAI_MODEL) return hold(base);
+  if (!env.OPENAI_API_KEY) return hold(base);
+  const model = env.OPENAI_MODEL || 'gpt-5.4-mini';
   const fetcher = env.FETCH || fetch;
   const clock = env.CLOCK || Date.now;
   const started = clock();
@@ -94,7 +95,7 @@ export async function decide(state, nowISO = new Date().toISOString(), env = {})
     const response = await fetcher('https://api.openai.com/v1/responses', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000),
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.OPENAI_API_KEY },
-      body: JSON.stringify({ model: env.OPENAI_MODEL, store: false, instructions,
+      body: JSON.stringify({ model, store: false, instructions,
         input: JSON.stringify(requestContext(state, base)),
         text: { format: { type: 'json_schema', name: 'cashflow_decision', schema, strict: true } } })
     });
