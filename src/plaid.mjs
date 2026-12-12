@@ -69,7 +69,7 @@ function representation(row) {
   if (!row?.token_box || row.revoking) return {...empty(true),disconnectPending:Boolean(row?.revoking)};
   return {...empty(true),connected:true,institution:row.institution,asOf:row.observed_at,accounts:JSON.parse(row.snapshot || '[]')};
 }
-function changed(result) { return result?.meta?.changes === 1; }
+function changed(result) { return result?.meta?.changes > 0; }
 async function bodyOf(request,limit) {
   const reader = request.body?.getReader();
   if (!reader) return {};

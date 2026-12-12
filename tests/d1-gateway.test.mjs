@@ -74,3 +74,12 @@ test('signup, demo planning, and sign-in survive independent Vercel request clie
   assert.equal((await req('auth/signup',credentials)).status,409);
   assert.equal((await req('auth/signin',credentials)).status,200);
 });
+
+test('D1 trigger side effects count as a successful household update, while a stale revision still fails', async () => {
+  const {saveSnapshot} = await import('../src/store.mjs');
+  function database(changes) {
+    return {prepare() { return {bind() { return {async run() { return {meta:{changes}}; }}; }}; }};
+  }
+  await saveSnapshot(database(2), 'member', 1, {});
+  await assert.rejects(() => saveSnapshot(database(0), 'member', 1, {}), {code:409});
+});

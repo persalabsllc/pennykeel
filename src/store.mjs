@@ -50,7 +50,8 @@ export async function saveSnapshot(db, memberId, revision, state) {
   const snapshot={...state,decision:null};
   const update = await db.prepare('UPDATE households SET revision=revision+1,snapshot=? WHERE member_id=? AND revision=?')
     .bind(JSON.stringify(snapshot), memberId, revision).run();
-  assertThat(update.meta.changes === 1, 409, 'The workspace changed during this operation. Refresh and try again.');
+  // D1 can include rows changed by the scheduling and bank-purge triggers.
+  assertThat(update.meta.changes > 0, 409, 'The workspace changed during this operation. Refresh and try again.');
 }
 async function passwordHash(password, salt) {
   const material = await crypto.subtle.importKey('raw', text.encode(password), 'PBKDF2', false, ['deriveBits']);
