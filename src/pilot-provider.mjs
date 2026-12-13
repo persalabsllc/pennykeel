@@ -30,6 +30,12 @@ async function post(env,path,body) {
   return result;
 }
 
+// A directory lookup verifies production credentials without creating a Link session or Item.
+export async function checkPilotCredentials(env) {
+  const result=await post(env,'/institutions/get',{count:1,offset:0,country_codes:['US']});
+  return Array.isArray(result.institutions);
+}
+
 async function scoped(owner,item,kind,id) {
   check(valid(owner)&&valid(item)&&valid(id));
   const bytes=new TextEncoder().encode(JSON.stringify(['pennykeel-production',owner,item,kind,id]));

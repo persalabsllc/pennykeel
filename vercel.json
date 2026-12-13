@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
+  "buildCommand": "node hosting/check-pilot.mjs",
   "outputDirectory": "public",
   "functions": {
     "api/handler.js": { "maxDuration": 60 }

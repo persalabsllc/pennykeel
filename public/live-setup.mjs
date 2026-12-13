@@ -1,4 +1,4 @@
-export function livePanel(pilot, user, {esc, action, nav, note, usd}) {
+export function livePanel(pilot, user, {esc, action, nav, note, usd, mfaStatus}) {
   if (!pilot || !user?.id || pilot.disposable) return "";
   const {enabled, phase, accounts = []} = pilot.live || {};
   const setup = `<details class="h-space"><summary>Single-person setup ID</summary>
@@ -23,6 +23,9 @@ export function livePanel(pilot, user, {esc, action, nav, note, usd}) {
   if (phase === "active")
     return panel("Your 60-day review is running. You still make all payments and transfers.",
       view() + erase("Stop and erase review"));
+  if (!enabled && mfaStatus?.enabled)
+    return panel("Two-step verification is on. Live enrollment is still unavailable for this login. Recheck after the server setup is complete.",
+      action("retry", "Check enrollment again", "smallbtn secondary"));
   if (!enabled)
     return panel("Live enrollment is off for this login. It requires two-step verification and a production Plaid connection enabled for your setup ID. Manage verification under Your account.",
       phase ? erase("Disconnect bank") : "");

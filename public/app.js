@@ -218,8 +218,10 @@ async function load() {
       ? api("bank/feed?source=" + encodeURIComponent(source()))
       : Promise.resolve(null),
     api("pilot"),
+    temporarySampleLogin() ? Promise.resolve(null) : api("security/mfa"),
   ];
-  const [p, c, l, s, b, review] = await Promise.allSettled(calls);
+  const [p, c, l, s, b, review, security] = await Promise.allSettled(calls);
+  mfaStatus = security.value || null;
   plan = p.value || null;
   pilot = review.value ? {...review.value,ready:plan?.status==="ready"&&!plan.paydayReview&&!plan.creditHoldReasons?.length} : null;
   trackAge(started);
@@ -692,6 +694,14 @@ async function openContactProfile() {
 
 const currentPasswordField = '<label>Current password<input type="password" name="password" autocomplete="current-password" maxlength="128" required></label>';
 
+async function refreshEnrollment() {
+  const owner = user?.id;
+  const status = await api("pilot").catch(() => null);
+  if (!owner || owner !== user?.id) return;
+  pilot = status ? {...status,ready:plan?.status==="ready"&&!plan.paydayReview&&!plan.creditHoldReasons?.length} : null;
+  render();
+}
+
 async function openSecuritySettings() {
   mfaStatus = await api("security/mfa");
   render();
@@ -771,7 +781,7 @@ function downloadRecovery() {
 
 function accountsPage() {
   const real = plaid?.environment === "production";
-  const live = livePanel(pilot,user,{esc,action,nav,note,usd});
+  const live = livePanel(pilot,user,{esc,action,nav,note,usd,mfaStatus});
   if (pilot?.live?.phase || source()==="live") return intro("Accounts") +
     `<div class="panels"><div class="stack">${live || note("Reload to check your private review.")}</div><div class="stack">${accountSettingsPanel()}
     ${source()==="live" ? section("Your plan",note("Your private plan uses only your selected accounts. Check your next payday, bills and checking cushion.") + action("settings","Plan settings","smallbtn secondary")) : ""}</div></div>`;
@@ -811,6 +821,8 @@ function accountsPage() {
             "btn",
           )
         : '<p class="availability">Bank enrollment is unavailable here.</p>');
+  const bankPanel = plaid?.connected || (!pilot?.live?.enabled && (plaid?.configured || !live))
+    ? section(real ? "Bank connection" : "Plaid Sandbox", linkContent) : "";
   const sampleAccounts = (state.accounts || []).filter((a) =>
     ["checking", "savings"].includes(a.kind),
   );
@@ -829,7 +841,7 @@ function accountsPage() {
       "Accounts",
       action("settings", "Plan settings", "smallbtn secondary"),
     ) +
-    `<div class="panels"><div class="stack">${accountSettingsPanel()}${live}${section(real ? "Bank connection" : "Plaid connection", linkContent)}${section("Sample accounts", sampleContent)}</div><div class="stack">${section("Planning account", note(source() === "plaid" ? "Recommendations use your selected checking account." : isSample() ? "Recommendations use the fictional household’s checking account." : "Choose a checking account to start your plan."))}${section("Credit connection", note(credit?.connected ? (credit.mode === "demo" ? "Fictional credit file connected." : "Credit monitoring connected.") : "Credit access is optional and requires separate consent.") + nav("credit", "Open credit →"))}${billing?.required ? billingPanel() : ""}</div></div>`
+    `<div class="panels"><div class="stack">${accountSettingsPanel()}${live}${bankPanel}${section("Sample accounts", sampleContent)}</div><div class="stack">${section("Planning account", note(source() === "plaid" ? "Recommendations use your selected checking account." : isSample() ? "Recommendations use the fictional household’s checking account." : "Choose a checking account to start your plan."))}${section("Credit connection", note(credit?.connected ? (credit.mode === "demo" ? "Fictional credit file connected." : "Credit monitoring connected.") : "Credit access is optional and requires separate consent.") + nav("credit", "Open credit →"))}${billing?.required ? billingPanel() : ""}</div></div>`
   );
 }
 function render() {
@@ -1251,13 +1263,15 @@ async function saveForm(form) {
       mfaStatus = {enabled: true, available: true};
       render();
       showRecoveryCodes(result.recoveryCodes);
+      // Never delay or replace the recovery dialog if the eligibility request fails.
+      await refreshEnrollment();
       break;
     }
     case "mfa-disable":
       await api("security/mfa/disable", {password: get("password"), code: get("code").trim()});
       mfaStatus = {enabled: false, available: true};
       closeEditor();
-      render();
+      await refreshEnrollment();
       announce("Two-step verification turned off.");
       break;
     case "settings":
