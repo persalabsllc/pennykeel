@@ -1,3 +1,4 @@
+import {alertBell,alertsPage,alertPrefs,alertPreview,deviceStatus,setupPush,sameDevice,subscribePush,unsubscribePush} from "./alerts.mjs";
 import {paydayPage,paydayPreview} from "./payday.mjs";
 import {pilotPage} from "./pilot.mjs";
 import {livePanel,picker} from "./live-setup.mjs";
@@ -12,6 +13,7 @@ const notice = document.getElementById("notice");
 const views = {
   plan: "Plan",
   payday: "Payday manager",
+  alerts: "Alerts",
   forecast: "Forecast",
   bills: "Bills",
   pilot: "Review",
@@ -123,7 +125,7 @@ let user = null,
   pilot = null,
   billing = null,
   view = "plan",
-  auth = "signup",
+  auth = location.hash==="#alerts"?"signin":"signup",
   busy = false,
   noticeTimer;
 let bankError = "",
@@ -153,6 +155,7 @@ function holdPlan() {
     plan.transactionsSyncedAt===bank.asOf && plan.providerUpdatedAt===bank.providerUpdatedAt &&
     (plan.source==="sample" || bank.historyStatus==="HISTORICAL_UPDATE_COMPLETE");
   plan = holdForUpdate(plan, aligned);
+  if (state?.alerts) state.alerts.items=state.alerts.items.filter(a=>!["savings","shortfall","spending"].includes(a.kind));
   if (pilot) pilot.ready=false;
 }
 function trackAge(started) {
@@ -190,6 +193,19 @@ function checkExpiry() {
 function resumeUpdates() {
   checkExpiry();
   scheduleUpdate();
+  if (view==="alerts") checkInbox();
+}
+let inboxTimer;
+function checkInbox() {
+  clearTimeout(inboxTimer);
+  inboxTimer=setTimeout(async()=>{
+    if (!user || !state || document.hidden || busy || inFlight || waiting || editor.open || view!=="alerts") return;
+    try {
+      if (await load(true)) render();
+    } catch(e) {
+      if(e.status===401) clearUser();
+    }
+  },180);
 }
 for (const event of ["input","click"]) document.addEventListener(event,checkExpiry,true);
 document.addEventListener("visibilitychange",resumeUpdates);
@@ -378,6 +394,7 @@ function openDialog(title, body, { showClose = true } = {}) {
 function navigate(key) {
   if (!Object.hasOwn(views, key)) key = "plan";
   view = key;
+  if (key==="alerts") checkInbox();
   notice.hidden = true;
   history.replaceState(null, "", "#" + view);
   render();
@@ -391,10 +408,10 @@ function login() {
   return `<div class="login-wrap"><header class="login-top">${mark}<span class="mode"><i></i>Read-only planner</span></header><main id="main" class="login-grid"><section class="login-card"><h1>${create ? "What can I spend?" : "Welcome back."}</h1><p class="muted">${create ? "See which bills need your next dollar and what’s left for you." : "Sign in to see your latest cash plan."}</p><div class="auth-tabs">${action("signup-tab", "Create account", "tab", 'aria-current="' + create + '"')}${action("signin-tab", "Sign in", "tab", 'aria-current="' + !create + '"')}</div><form class="form" id="auth"><label>Email address<input type="email" name="email" autocomplete="email" maxlength="254" required></label><label>Password<input type="password" minlength="${create ? 12 : 1}" maxlength="128" name="password" autocomplete="${create ? "new-password" : "current-password"}" required>${create ? '<span class="fieldnote">Use at least 12 characters.</span>' : ""}</label>${err}<button class="btn" type="submit">${create ? "Create my planner" : "Sign in"}</button></form><div class="demo-box">${action("demo", "Explore a sample household →", "quiet")}<p class="muted small">Try the full planner with fictional accounts in this browser.</p></div></section><aside class="poster" aria-label="Example household plan"><div><p class="eyebrow">A sample payday plan</p><h2>Room to breathe.</h2><p class="sub">Bills first. A cushion in checking. Then a spending allowance you can actually use.</p></div><div class="preview-slip"><div class="preview-total"><span class="small">Available in checking</span><b>$3,250</b></div><div class="meter" aria-hidden="true"><i style="width:54%"></i><i style="width:25%"></i><i style="width:21%"></i></div>${line("Bills coming due", "$1,750")}${line("Everyday needs and cushion", "$800")}${line("Left for spending and goals", "$700")}</div></aside></main></div>`;
 }
 function shell(content) {
-  return `<header class="app-top"><div class="bar">${mark}<div class="actions"><span class="mode"><i></i>${esc(originLabel())}</span>${action("signout", "Sign out")}</div></div></header><div class="shell"><nav class="nav" aria-label="Planner views">${Object.entries(
+  return `<header class="app-top"><div class="bar">${mark}<div class="actions"><span class="mode"><i></i>${esc(originLabel())}</span>${alertBell(state.alerts,view==="alerts")}${action("signout", "Sign out")}</div></div></header><div class="shell"><nav class="nav" aria-label="Planner views">${Object.entries(
     views,
   )
-    .filter(([key]) => key !== "payday")
+    .filter(([key]) => key !== "payday" && key !== "alerts")
     .map(([key, label]) =>
       action(
         "nav",
@@ -1047,6 +1064,7 @@ function render() {
   } : null;
   app.innerHTML = shell({
       plan: planPage,
+      alerts: () => alertsPage(state.alerts,source(),waiting,{intro,action,nav,section,note,esc}),
       payday: () => paydayPage(plan,bank,state,{intro,action,nav,section,note,when,usd,esc,line,err,actionRow}),
       forecast: () => forecastPage(plan,{intro,action,nav,section,note,entries,when,usd,esc}),
       bills: billPage,
@@ -1066,6 +1084,7 @@ function render() {
     if (focus) forecast.querySelector(focus)?.focus({preventScroll:true});
   }
   const spending = app.querySelector("[data-spending]");
+  if (view==="alerts") void deviceStatus(app,state.alerts).catch(()=>{});
   if (spending) wireSpending(spending,bank,spendingContext(),spendingSelection);
 }
 function sampleDialog() {
@@ -1207,6 +1226,16 @@ async function stripe(path) {
     throw Error("A valid billing link is unavailable.");
   location.assign(url.href);
 }
+const requestAlert = fields => api("alerts",{
+  source:source(),primaryAccountId:state.planning.primaryAccountId,deviceId:state.alerts.deviceId,...fields,
+});
+async function changeAlert(fields,message) {
+  const result=await requestAlert(fields);
+  await load();
+  if(editor.open) closeEditor();
+  render();
+  announce(result.cleanupPending?"Push is off. PennyKeel will ignore further bank notices.":message);
+}
 function clearUser() {
   clearTimeout(noticeTimer);
   notice.hidden = true;
@@ -1262,6 +1291,44 @@ const commands = {
     clearUser();
   },
   nav: (b) => navigate(b.dataset.view),
+  "alert-settings": () => openDialog("Alert preferences",alertPrefs(state.alerts,{esc,check,btns})),
+  "alert-preview": () => openDialog("Notification preview",alertPreview({action})),
+  "alert-read": (b) => changeAlert({action:"read",ids:b.dataset.id?[b.dataset.id]:
+    state.alerts.items.filter(a=>!a.read).map(a=>a.id)},"Marked as read."),
+  "push-start": () => setupPush(state.alerts,requestAlert,{action,openDialog,note,esc,err}),
+  "push-enable": async b => {
+    const publicKey=b.dataset.key;
+    try {
+      const endpoint=await subscribePush(publicKey);
+      await changeAlert({action:"enable",consent:true,publicKey,endpoint},"Notifications enabled. Send a test to check delivery.");
+    } catch(e) {
+      const field=editor.querySelector("[data-form-error]");
+      if (!field || e.status===401) throw e;
+      field.textContent=e.message;
+      if(e.code==="old-subscription") {
+        b.hidden=true;
+        b.insertAdjacentHTML("afterend",action("push-reset","Remove old subscription","smallbtn secondary"));
+      }
+    }
+  },
+  "push-reset": async b => {
+    const field=editor.querySelector("[data-form-error]");
+    try {
+      await unsubscribePush();
+      editor.querySelector('[data-action="push-enable"]').hidden=false;
+      b.remove();
+      field.textContent="Old subscription removed. Tap Enable notifications to continue.";
+    } catch {
+      field.textContent="Could not reset notifications. Check your browser settings and try again.";
+    }
+  },
+  "push-test": () => changeAlert({action:"test",confirm:true},"Test accepted. Check your enrolled device for a PennyKeel notification."),
+  "push-retry": () => changeAlert({action:"retry-hook"},"Bank alert status updated."),
+  "push-stop": async () => {
+    const local=await sameDevice(state.alerts.deviceId).catch(()=>false);
+    await changeAlert({action:"disable"},"Device notifications turned off.");
+    if(local) await unsubscribePush().catch(()=>announce("Push is off. You can also remove browser permission in device settings."));
+  },
   close: () => closeEditor(),
   "go-accounts": () => {
     closeEditor();
@@ -1455,12 +1522,16 @@ async function saveForm(form) {
     yes = (k) => data.has(k),
     id = form.dataset.id;
   switch (form.id) {
+    case "alerts-prefs":
+      await changeAlert({action:"settings",prefs:{kinds:data.getAll("kind"),quiet:yes("quiet"),
+        start:get("start"),end:get("end")}},"Alert preferences saved.");
+      break;
     case "auth":
       await authenticate(
         { email: get("email"), password: get("password") },
         auth === "signup",
       );
-      if (user) navigate(location.hash==="#payday" ? "payday" : "plan");
+      if (user) navigate(location.hash==="#alerts"?"alerts":location.hash==="#payday" ? "payday" : "plan");
       break;
     case "signin-factor": {
       const result = await api("auth/mfa", {challenge: signInChallenge, code: get("code").trim()});
@@ -1469,7 +1540,7 @@ async function saveForm(form) {
       useRecoveryCode = false;
       user = result.user;
       await load();
-      navigate(location.hash==="#payday" ? "payday" : "plan");
+      navigate(location.hash==="#alerts"?"alerts":location.hash==="#payday" ? "payday" : "plan");
       break;
     }
     case "contact-profile":

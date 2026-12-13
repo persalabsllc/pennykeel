@@ -1,4 +1,5 @@
 import {loadWorkspace,saveWorkspace,liveInputs,checkpoint,pilotRequest} from './pilot.mjs';
+import {alertCenter,alertRequest,receiveBankNotice,reservePush,deliverReserved} from './alerts.mjs';
 import {finishChallenge, manageMfa} from './mfa.mjs';
 import {handleIdentity} from './identity.mjs';
 import { buildAdvice } from './advisory.mjs';
@@ -162,11 +163,11 @@ function scopedAccounts(raw,planning) {
   return raw.filter(a=>a.kind==='checking' && a.id===planning.primaryAccountId ||
     a.kind==='savings' && planning.savingsAccountIds.includes(a.id));
 }
-async function planningInputs(env,id,state,{refresh=false,now}) {
+async function planningInputs(env,id,state,{refresh=false,now,activityOnly=false}) {
   const {planning}=state;
   const source=planning.source;
   if(!source || source==='sample'&&!state.connection.enabled) return {accounts:[],feed:null};
-  if(source==='live') return liveInputs(env,id,state,refresh,now);
+  if(source==='live') return liveInputs(env,id,state,refresh,now,activityOnly);
   const accountRows=source==='sample'?state.accounts:await readLinkedBalances(env,id,refresh);
   if(!accountRows.length || !accountRows.some(a=>a.id===planning.primaryAccountId)) return {accounts:[],feed:null};
   const feed=await (refresh?syncBankFeed:getBankFeed)(env,id,state,{source,nowISO:now});
@@ -181,18 +182,18 @@ function projectBills(state,now) {
   state.profile.horizonDays=Math.max(original,31,Math.min(365,paydayDays));
   try {populate(state,now);} finally {state.profile.horizonDays=original;}
 }
-async function planSnapshot(env,id,state,now,{refresh=false,model=false}={}) {
+async function planSnapshot(env,id,state,now,{refresh=false,model=false,activityOnly=false}={}) {
   projectBills(state,now);
-  const {accounts,feed}=await planningInputs(env,id,state,{refresh,now});
+  const {accounts,feed}=await planningInputs(env,id,state,{refresh,now,activityOnly});
   if(state.planning.source==='live') {
     // Live facts stay local to the rules engine. Never combine with demo credit or model requests.
     if(refresh) now=new Date(Math.max(Date.now(),Date.parse(now))).toISOString();
-    return {accounts,plan:await buildAdvice({state,accounts,feed,credit:null,now})};
+    return {accounts,feed,plan:await buildAdvice({state,accounts,feed,credit:null,now})};
   }
   const credit=await creditPlanContext(env,id,now);
   const facts={state,accounts,feed,credit,now};
   const base=await buildAdvice(facts);
-  if(!env.OPENAI_MODEL && !env.OPENAI_API_KEY) return {accounts,plan:base};
+  if(!env.OPENAI_MODEL && !env.OPENAI_API_KEY) return {accounts,feed,plan:base};
   // Keep only an opaque fingerprint and local bill IDs of validated deferrals across page reloads.
   const {asOf,observedAt,transactionsSyncedAt,...terms}=base;
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(terms)));
@@ -201,7 +202,7 @@ async function planSnapshot(env,id,state,now,{refresh=false,model=false}={}) {
     const plan=await buildAdvice({...facts,env});
     state.advisoryReview={key,engine:plan.engine,modelStatus:plan.modelStatus??null,
       deferredBillIds:base.actions.filter((a,i)=>a.decision==='pay' && plan.actions[i]?.decision==='wait').map(a=>a.billId)};
-    return {accounts,plan};
+    return {accounts,feed,plan};
   }
   if(state.advisoryReview?.key===key) {
     const review=state.advisoryReview;
@@ -210,13 +211,13 @@ async function planSnapshot(env,id,state,now,{refresh=false,model=false}={}) {
       action.decision='wait';action.reason='The additional advisory review deferred this payment.';
     }
   }
-  return {accounts,plan:base};
+  return {accounts,feed,plan:base};
 }
 function bankIsCurrent(source,now,checking,feed) {
   return bankLifetime({source,asOf:now,observedAt:checking?.observedAt,availableCents:checking?.availableCents,
     transactionsSyncedAt:feed?.asOf,providerUpdatedAt:feed?.providerUpdatedAt},feed)>0;
 }
-export async function runForTenant(env, memberId, {automatic=false, nowISO, begin, origin, background}={}) {
+export async function runForTenant(env, memberId, {automatic=false, nowISO, begin, origin, background, hook, alertsOnly=false}={}) {
   const db=memberDb(env);
   if(paidAccessRequired(env) && !await canUseFinance(env,memberId)) {
     if(automatic) return null;
@@ -224,6 +225,19 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO, begi
   }
   const now=nowISO||new Date().toISOString();
   const {revision,state}=await loadWorkspace(env,db,memberId,now,origin);
+  const noticeOnly=!!hook || alertsOnly;
+  if(noticeOnly) {
+    if(state.planning.source!=='live' || !state.history || !state.notices?.push) return null;
+    if(hook) {
+      if(!state.notices.push.registered || state.access.itemId!==hook.itemId ||
+        state.notices.hooks?.includes(hook.id)) return null;
+      state.notices.hooks=[hook.id,...(state.notices.hooks||[])].slice(0,40);
+      if(hook.kind==='error') {
+        state.readFailed=true;
+        state.accounts=state.accounts.map(a=>({...a,observedAt:null,currentCents:null,availableCents:null}));
+      }
+    }
+  }
   if(begin) assertThat(begin===state.planning.source && !state.reviewTrial && !state.history,409,'Review already started or accounts changed.');
   if(!state.planning.source || state.planning.source==='sample'&&!state.connection.enabled) {
     if(automatic) return null;
@@ -248,11 +262,18 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO, begi
     reviewWithModel = Boolean(email) && !isSampleAccount(email);
     if (!reviewWithModel) delete state.advisoryReview;
   }
-  const {accounts,plan}=await planSnapshot(env,memberId,state,now,{refresh:true,model:reviewWithModel});
+  const {accounts,plan,feed}=await planSnapshot(env,memberId,state,now,{
+    refresh:!noticeOnly || hook?.kind==='sync',activityOnly:!!hook,model:reviewWithModel
+  });
   state.decision=null;
-  addEvent(state,now,automatic?'Scheduled cash-flow review completed.':'Cash-flow review completed.');
-  await checkpoint(env,memberId,state,plan,plan.asOf||now,begin);
-  await saveWorkspace(env,db,memberId,revision,state);
+  if(!noticeOnly) {
+    addEvent(state,now,automatic?'Scheduled cash-flow review completed.':'Cash-flow review completed.');
+    await checkpoint(env,memberId,state,plan,plan.asOf||now,begin);
+  }
+  const job=await reservePush(env,state,plan,feed);
+  if(!alertsOnly || job) await saveWorkspace(env,db,memberId,revision,state);
+  // A push service outage must not turn a committed bank update into a failed sync.
+  if(job) await deliverReserved(env,memberId,origin,job).catch(()=>{});
   return publicState({...state,decision:plan},accounts);
 }
 async function selectPlan(env,id,state,f) {
@@ -269,6 +290,10 @@ async function dispatch(request,env) {
   const url=new URL(request.url), path=url.pathname, db=memberDb(env);
   assertThat(['GET','POST'].includes(request.method),405,'Method unavailable.');
   if(path==='/api/billing/webhook' && request.method==='POST') return handleBillingWebhook(request,env);
+  if(path==='/api/alerts/plaid' && request.method==='POST') {
+    await receiveBankNotice(env,request,runForTenant);
+    return json({ok:true});
+  }
   if(request.method==='POST') verifyPost(request);
   if(path==='/api/session' && request.method==='GET') return json({user:await currentUser(db,request),mode:'advisory'});
   if(path.startsWith('/api/auth/') && request.method==='POST') {
@@ -326,6 +351,10 @@ async function dispatch(request,env) {
   const now=new Date().toISOString();
   const {revision,state}=await loadWorkspace(env,db,user.id,now,url.origin);
   const live=state.planning.source==='live';
+  if(path==='/api/alerts' && request.method==='POST') {
+    return json(await alertRequest(env,db,user.id,url.origin,{state,revision},await payload(request),
+      ()=>planSnapshot(env,user.id,state,now)));
+  }
   if(request.method==='POST' && (live||state.privateBank))
     assertThat(live && ['/api/profile','/api/payday','/api/refresh','/api/bills','/api/templates','/api/bank/match'].includes(path),409,'Finish the private bank review in Accounts first.');
   if(state.reviewTrial && path==='/api/planning') throw new RequestError(409,'Erase your practice review before switching accounts.');
@@ -337,9 +366,9 @@ async function dispatch(request,env) {
   if(request.method==='GET') {
     if(path==='/api/bank/feed') return json(await getBankFeed(env,user.id,state,{source:choice(url.searchParams.get('source')||state.planning.source,['sample','plaid'],'bank source'),nowISO:now}));
     assertThat(['/api/state','/api/plan'].includes(path),404,'Route not found.');
-    const {accounts,plan}=await planSnapshot(env,user.id,state,now);
+    const {accounts,plan,feed}=await planSnapshot(env,user.id,state,now);
     state.decision=plan;
-    return json(path==='/api/plan'?plan:publicState(state,accounts));
+    return json(path==='/api/plan'?plan:{...publicState(state,accounts),alerts:await alertCenter(state,plan,feed)});
   }
   const f=await payload(request);
   if(live && path==='/api/bank/match') {

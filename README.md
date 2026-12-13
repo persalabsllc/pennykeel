@@ -31,6 +31,7 @@ The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an e
 | Area | Included in this release |
 | --- | --- |
 | 60-day review | Practice with a sample household or configure a single invited account for an opt-in, read-only review. See [Private review setup and checks](docs/private-review.md). |
+| Alerts | Open the bell for current reminders and cash-flow warnings. Choose categories and quiet hours, preview a generic lock screen message or opt into push during a private review. [Notification roadmap](docs/notification-roadmap.md) covers future SMS, email and native apps. |
 | Bank data | Optional Plaid Sandbox Link, balance reads, transaction sync, pending-to-posted updates, returns, monthly matches and recurring-bill suggestions. See [Plaid setup](docs/plaid.md). |
 | Spending | Review posted spending for the current and two preceding calendar months. Expand a category for the underlying charges and refunds. Subscriptions shows likely monthly services separately from other recurring charges. Estimates never create bills without confirmation. |
 | Payday manager | Open Plan → Payday manager to review likely posted pay by source and confirm the next expected date. During a live review, newly detected pay pauses extras until reviewed. Test one low or median check in Forecast without changing actual funding. |

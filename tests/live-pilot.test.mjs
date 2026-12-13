@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHmac, randomBytes} from 'node:crypto';
 import {openDatabase} from '../local/database.mjs';
 import {api} from '../src/api.mjs';
-import {getSnapshot} from '../src/store.mjs';
+import {digest,getSnapshot} from '../src/store.mjs';
 import {loadWorkspace,saveWorkspace} from '../src/pilot.mjs';
 import {runScheduled} from '../src/schedule.mjs';
 import {livePanel} from '../public/live-setup.mjs';
@@ -13,7 +13,7 @@ const credentials={email:'owner@example.test',password:'An example passphrase 12
 const start={source:'live',consent:true};
 const profile={name:'Test household',timeZone:'UTC',essentialsCents:14000,cushionCents:10000,horizonDays:14,
   goal:'balanced',nextPayday:'2027-03-17'};
-const secrets=/access-production-|public-production-|raw-provider-|fake-client-secret|fake-client-id/;
+const secrets=/access-production-|public-production-|raw-provider-|fake-client-secret|fake-client-id|web\.push\.apple\.com|privateKey|fixture-endpoint-|vapid t=/;
 const otp=secret=>{
   const bits=Array.from(secret,c=>'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5,'0')).join('');
   const key=Buffer.from(bits.match(/.{8}/g).map(b=>parseInt(b,2)));
@@ -40,6 +40,13 @@ function provider(){
       case '/link/token/create':return Response.json({link_token:'link-production-fake',expiration:new Date(Date.now()+60000)});
       case '/user/items/get':return Response.json({items:[item]});
       case '/item/public_token/exchange':return Response.json({...item,access_token:'access-production-fake'});
+      case '/item/webhook/update':
+        assert.equal(body.access_token,'access-production-fake');
+        bank.webhook=body.webhook;
+        return Response.json({item:{...item,webhook:body.webhook||''}});
+      case '/webhook_verification_key/get':
+        assert.equal(body.key_id,bank.verificationKey.kid);
+        return Response.json({key:bank.verificationKey});
       case '/accounts/get':
       case '/accounts/balance/get':return Response.json({item,accounts});
       case '/transactions/sync':return Response.json({
@@ -117,6 +124,162 @@ async function fixture(t){
   }
   return {env,DB,bank,ok,denied,request,activate,link,enroll,snapshot};
 }
+
+async function alertFixture(t) {
+  const f=await fixture(t),{env,bank,ok,enroll}=f;
+  const url=origin+'/api/alerts/plaid';
+  const endpoint='https://web.push.apple.com/fixture-endpoint-1234567890';
+  const pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+  bank.verificationKey={...await crypto.subtle.exportKey('jwk',pair.publicKey),kid:'fixture-key',alg:'ES256',use:'sig',expired_at:null};
+  const pushes=[];
+  env.PENNYKEEL_PUSH_FETCH=async(destination,options)=>{
+    pushes.push({destination,options});
+    return new Response(null,{status:201});
+  };
+  // This request is constructed outside the household cookie and Origin helper.
+  // The signature rather than the member's browser session authenticates it.
+  async function signed(item_id='raw-provider-item') {
+    const body=JSON.stringify({webhook_type:'TRANSACTIONS',webhook_code:'SYNC_UPDATES_AVAILABLE',
+      item_id,environment:'production'},null,2);
+    const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+    const header=encode({alg:'ES256',typ:'JWT',kid:bank.verificationKey.kid});
+    const claims=encode({iat:Math.floor(Date.now()/1000),request_body_sha256:await digest(body)});
+    const input=header+'.'+claims;
+    const signature=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},pair.privateKey,Buffer.from(input));
+    const token=input+'.'+Buffer.from(signature).toString('base64url');
+    return async(expected=200)=>{
+      const response=await api(new Request(url,{method:'POST',body,headers:{
+        'Content-Type':'application/json','Plaid-Verification':token
+      }}),env);
+      const text=await response.text();
+      assert.doesNotMatch(text,secrets);
+      assert.equal(response.status,expected,'Signed event '+response.status+' '+text);
+    };
+  }
+  await enroll();
+  await ok('pilot/start',start);
+  const {source,primaryAccountId}=(await ok('state')).planning;
+  const scope={source,primaryAccountId};
+  const {publicKey}=await ok('alerts',{...scope,action:'prepare'});
+  assert.match(publicKey,/^[A-Za-z0-9_-]{87}$/);
+  assert.equal(bank.webhook,undefined);
+  assert.equal(pushes.length,0);
+  const enable={...scope,action:'enable',publicKey,endpoint,consent:true};
+  const enabled=await ok('alerts',enable);
+  assert.equal(enabled.ok,true);
+  assert.equal(bank.webhook,url);
+  const {deviceId}=(await ok('state')).alerts;
+  assert.ok(deviceId);
+  assert.equal(pushes.length,0);
+  bank.calls.length=0;
+  return {...f,signed,pushes,endpoint,device:{...scope,deviceId}};
+}
+
+test('opted-in live alerts sync verified payroll once, avoid paid balance reads and stop on opt-out',async t=>{
+  const {bank,ok,denied,signed,pushes,endpoint,device,snapshot}=await alertFixture(t);
+  const payroll={...bank.debit,amount:-1185.25,name:'Willow Workshop Payroll',pending:false,
+    transaction_id:'raw-provider-pay1',personal_finance_category:{primary:'INCOME',detailed:'INCOME_WAGES'}};
+  bank.activity.push(payroll);
+  t.mock.timers.tick(20*60000);
+  await (await signed('raw-provider-other'))();
+  assert.equal(bank.calls.includes('/transactions/sync'),false);
+  assert.equal(pushes.length,0);
+  const deliver=await signed();
+  await deliver();
+  assert.ok(bank.calls.includes('/transactions/sync'));
+  assert.equal(pushes.length,1);
+  const state=await ok('state');
+  assert.equal((await ok('bank/feed?source=live')).payday.newIds.length,1);
+  assert.equal(state.alerts.items.filter(item=>item.kind==='payday').length,1);
+  assert.equal(state.decision.safeToSpendCents,0);
+  assert.doesNotMatch(JSON.stringify(await snapshot()),/Willow Workshop|fixture-endpoint/i);
+  const syncs=bank.calls.filter(path=>path==='/transactions/sync').length;
+  await deliver();
+  assert.equal(bank.calls.filter(path=>path==='/transactions/sync').length,syncs);
+  assert.equal(pushes.length,1);
+  // A fresh webhook covering exactly the same transaction must also be quiet.
+  t.mock.timers.tick(20*60000);
+  await (await signed())();
+  assert.equal(pushes.length,1);
+  await denied('alerts',{...device,action:'test'});
+  await ok('alerts',{...device,action:'test',confirm:true});
+  assert.equal(pushes.length,2);
+  for(const {destination,options} of pushes) {
+    assert.equal(destination,endpoint);
+    assert.equal(options.method,'POST');
+    assert.equal(options.body,undefined);
+    assert.match(options.headers.Authorization,/^vapid t=/);
+    assert.doesNotMatch(JSON.stringify(options),/Willow Workshop|raw-provider-|1185\.25/);
+  }
+  await ok('alerts',{...device,action:'disable'});
+  assert.equal(bank.webhook,null);
+  assert.ok(!(await ok('state')).alerts.deviceId);
+  assert.equal(bank.calls.includes('/accounts/balance/get'),false);
+  assert.equal(bank.calls.includes('/transactions/refresh'),false);
+  bank.calls.length=0;
+  t.mock.timers.tick(20*60000);
+  bank.activity.push({...payroll,transaction_id:'raw-provider-pay2'});
+  await (await signed())();
+  assert.equal(bank.calls.includes('/transactions/sync'),false);
+  assert.equal(pushes.length,2);
+});
+
+test('quiet hours keep a posted paycheck in the inbox and a revoked invitation prevents further webhook reads',async t=>{
+  const {bank,ok,signed,pushes,env}=await alertFixture(t);
+  t.mock.timers.tick(10*3600000); // 22:00 in the household's UTC time zone.
+  bank.activity.push({...bank.debit,amount:-890,name:'Willow Workshop Payroll',pending:false,
+    transaction_id:'raw-provider-late-pay',personal_finance_category:{primary:'INCOME',detailed:'INCOME_WAGES'}});
+  await (await signed())();
+  assert.ok(bank.calls.includes('/transactions/sync'));
+  assert.ok((await ok('state')).alerts.items.some(item=>item.kind==='payday'));
+  assert.equal(pushes.length,0);
+  bank.calls.length=0;
+  t.mock.timers.tick(14*3600000);
+  delete env.PENNYKEEL_LIVE_MEMBER_ID;
+  await (await signed())(404);
+  assert.equal(bank.calls.includes('/transactions/sync'),false);
+  assert.equal(bank.calls.includes('/accounts/balance/get'),false);
+  assert.equal(pushes.length,0);
+});
+
+test('a morning check delivers a quiet-hours paycheck once even with a daily snapshot already on file',async t=>{
+  const {bank,ok,signed,pushes,device,env}=await alertFixture(t);
+  await ok('alerts',{...device,action:'settings',prefs:{kinds:['payday'],quiet:true,start:'11:00',end:'13:00'}});
+  bank.activity.push({...bank.debit,amount:-890,name:'Willow Workshop Payroll',pending:false,
+    transaction_id:'raw-provider-quiet-pay',personal_finance_category:{primary:'INCOME',detailed:'INCOME_WAGES'}});
+  await (await signed())();
+  assert.equal(pushes.length,0);
+  bank.calls.length=0;
+  t.mock.timers.tick(2*3600000);
+  assert.equal((await runScheduled(env)).failed,0);
+  assert.equal(pushes.length,1);
+  assert.equal((await runScheduled(env)).failed,0);
+  assert.equal(pushes.length,1);
+  assert.deepEqual(bank.calls,[]);
+});
+
+test('read or muted alerts stay silent after quiet hours and across another bank update',async t=>{
+  const {bank,ok,denied,signed,pushes,device,env}=await alertFixture(t);
+  const prefs={kinds:['payday'],quiet:true,start:'11:00',end:'13:00'};
+  await denied('alerts',{...device,action:'settings',prefs:{...prefs,kinds:['bad-type']}});
+  await denied('alerts',{...device,action:'settings',prefs:{...prefs,end:prefs.start}});
+  await ok('alerts',{...device,action:'settings',prefs});
+  const payroll={...bank.debit,amount:-890,name:'Willow Workshop Payroll',pending:false,
+    transaction_id:'raw-provider-read-pay',personal_finance_category:{primary:'INCOME',detailed:'INCOME_WAGES'}};
+  bank.activity.push(payroll);
+  await (await signed())();
+  const {items}= (await ok('state')).alerts;
+  assert.deepEqual(items.map(a=>a.kind),['payday']);
+  await ok('alerts',{...device,action:'read',ids:[items[0].id]});
+  assert.equal((await ok('state')).alerts.items[0].read,true);
+  await ok('alerts',{...device,action:'settings',prefs:{...prefs,kinds:[]}});
+  bank.activity.push({...payroll,amount:-900,transaction_id:'raw-provider-muted-pay'});
+  t.mock.timers.tick(2*3600000);
+  await (await signed())();
+  assert.deepEqual((await ok('state')).alerts.items,[]);
+  assert.equal((await runScheduled(env)).failed,0);
+  assert.equal(pushes.length,0);
+});
 
 test('a tab opened under a different member cannot load a workspace or update it after a sign-in change',async t=>{
   const {request,env,bank}=await fixture(t);

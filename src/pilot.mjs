@@ -67,7 +67,7 @@ function lastCompletePaydays(cache,checking,zone) {
   return paydayBaseline(asOf,analyzePaydays(cache.rows,checking,householdDay(asOf,zone)));
 }
 
-export async function liveInputs(env,id,state,refresh,now) {
+export async function liveInputs(env,id,state,refresh,now,activityOnly=false) {
   const p=state.planning, ids=new Set([p.primaryAccountId,...p.savingsAccountIds]);
   assertThat(state[outer] && inWindow(state,now),409,'Bank access has expired.');
   const previous=state.feedCache;
@@ -76,7 +76,11 @@ export async function liveInputs(env,id,state,refresh,now) {
       checkWindow(state);
       const data=await pilotFeed(env,id,state.access,ids,()=>checkWindow(state));
       checkWindow(state);
-      const balances=(await readPilotAccounts(env,id,state.access)).filter(a=>ids.has(a.id));
+      // A bank webhook only reads the existing Transactions product. Invalidate
+      // cash guidance until a regular balance check covers the new activity.
+      const balances=activityOnly
+        ? state.accounts.map(a=>({...a,observedAt:null,availableCents:null,currentCents:null}))
+        : (await readPilotAccounts(env,id,state.access)).filter(a=>ids.has(a.id));
       checkWindow(state);
       assertThat(balances.length===ids.size,409,'An account is unavailable. Refresh your connection.');
       state.accounts=balances;
@@ -288,5 +292,7 @@ async function serviceBank(env,db,id,now,run) {
     if(last?.date!==householdDay(now,book.history.zone) ||
        (last.availableCents===null && Date.parse(now)-Date.parse(last.asOf)>=3600000))
       await run(env,id,{automatic:true,origin,nowISO:now});
+    else if(book.notices?.push)
+      await run(env,id,{automatic:true,origin,nowISO:now,alertsOnly:true});
   }
 }

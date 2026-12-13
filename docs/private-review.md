@@ -30,7 +30,7 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 
 ## What to measure
 
-The daily job is scheduled for 09:00 UTC. The private review runs independently of the sample queue. Check deployment logs for successful cron requests and the **Review** screen for gaps. Opening the app also updates stale or missing data. A successful check can fill today's entry. A household can choose **Check now** to request an extra update. An outage can leave a missed day. PennyKeel never fills a past day with a later balance. After 15 minutes the current spending plan needs fresh data. A provider transaction update older than 48 hours, missing balance or incomplete history puts the live plan on hold.
+The daily job is scheduled for 13:00 UTC (8 AM Eastern standard time, 9 AM Eastern daylight time). The private review runs independently of the sample queue. Check deployment logs for successful cron requests and the **Review** screen for gaps. Opening the app also updates stale or missing data. A successful check can fill today's entry. A household can choose **Check now** to request an extra update. An outage can leave a missed day. PennyKeel never fills a past day with a later balance. After 15 minutes the current spending plan needs fresh data. A provider transaction update older than 48 hours, missing balance or incomplete history puts the live plan on hold.
 
 | When | Review |
 | --- | --- |
@@ -43,6 +43,14 @@ The daily job is scheduled for 09:00 UTC. The private review runs independently 
 The comparison uses the first valid projected close for each day and the next day’s first fresh available balance. Overnight activity can affect the difference. The average absolute difference measures the size of misses across valid pairs. There are at most 59 pairs. A recorded spending allowance is historical. Open Plan and wait for current guidance before using a figure.
 
 Saved paychecks and transactions stay visible while new data loads. If only the age of a complete snapshot prevents guidance, Forecast offers a labeled what-if preview. This preview cannot authorize spending or supply a daily forecast. Incomplete updates retry after 1, 2, 5 and then 15 minutes while the app is visible. Returning to the app rechecks the timer. Each automatic update rechecks the member, funding source, account and current data before it contacts the bank. It cannot enroll a member in a review or request an AI analysis.
+
+## Alerts for the private review
+
+Open the bell and choose **Preview** to see the lock screen message without sending anything. On iPhone, add the site to the Home Screen from Safari and launch from the new icon. Sign in, tap the bell, choose **Set up notifications**, then **Enable notifications** and allow the device prompt. **Send test** requests a single generic notification, even during quiet hours. Check delivery on the enrolled device. The pilot supports one device at a time.
+
+Enabling push registers a signed Plaid callback at `/api/alerts/plaid` for the linked Item. The callback checks transaction updates and connection errors. It does not request an extra paid balance check. Cash suggestions wait for a current balance from a regular review. If registration fails, the normal daily and in-app checks still work. Choose **Retry bank alerts** to retry registration.
+
+Quiet hours default to 9 PM through 8 AM in the household time zone. The next eligible check reconsiders unread alerts. Delivery depends on the bank, the push service and the device. Signing out keeps push on. Choose **Turn off** to revoke it. Ending the review also stops sends. The endpoint, signing keys and delivery status are stored in the encrypted private workspace. See the [notification roadmap](notification-roadmap.md) for test cases and future channels.
 
 ## Stop, retention and recovery
 
