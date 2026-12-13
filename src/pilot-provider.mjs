@@ -11,10 +11,22 @@ function check(ok,status=502,message='The bank returned incomplete data. Refresh
   if(!ok) throw Object.assign(new Error(message),{status});
 }
 
+// Never forward a raw response, provider error message, request header or key to the browser or logs.
+const setupErrors=new Set(['INVALID_API_KEYS','INVALID_SECRET','INVALID_CLIENT_ID','MISSING_FIELDS',
+  'INVALID_FIELD','INVALID_HEADERS','INVALID_PRODUCT','UNAUTHORIZED_ENVIRONMENT','UNAUTHORIZED_IP_ADDRESS',
+  'ACCESS_NOT_GRANTED','USER_PERMISSION_DENIED','PRODUCTS_NOT_SUPPORTED','PRODUCT_NOT_ENABLED',
+  'RATE_LIMIT_EXCEEDED','INSTITUTIONS_GET_LIMIT','PLANNED_MAINTENANCE','INTERNAL_SERVER_ERROR']);
+function unavailable(reason) {
+  const message=reason==='INVALID_API_KEYS'
+    ? 'Plaid rejected the production credentials. Check the server settings before linking.'
+    : 'The bank connection is unavailable. Retry later.';
+  throw Object.assign(new Error(message),{status:502,setupReason:reason});
+}
+
 async function post(env,path,body) {
-  const client=env?.PLAID_PRODUCTION_CLIENT_ID, secret=env?.PLAID_PRODUCTION_SECRET;
+  const client=env?.PLAID_PRODUCTION_CLIENT_ID?.trim(), secret=env?.PLAID_PRODUCTION_SECRET?.trim();
   check(valid(client)&&valid(secret),503,'The live bank pilot is unavailable.');
-  let result,ok;
+  let result,ok,status;
   try {
     const signal=AbortSignal.timeout(12_000);
     const response=await (env.PLAID_PRODUCTION_FETCH??fetch)(origin+path,{
@@ -23,10 +35,21 @@ async function post(env,path,body) {
       body:JSON.stringify(body)
     });
     ok=response.ok;
+    status=response.status;
     result=await response.json();
-  } catch { check(false,502,'The bank connection is unavailable. Retry later.'); }
+  } catch(error) {
+    if(status) unavailable(status===403?'http-forbidden':'non-json-response');
+    if(error?.name==='TimeoutError') unavailable('timeout');
+    unavailable('connection-error');
+  }
   if(!ok && path==='/transactions/sync' && result?.error_code==='TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION') throw mutation;
-  check(ok && result && typeof result==='object' && !Array.isArray(result) && !result.error_code,502,'Plaid could not complete the request. Retry or reconnect.');
+  if(!ok || result?.error_code) {
+    if(setupErrors.has(result?.error_code)) unavailable(result.error_code);
+    if(status===401 || status===403) unavailable('http-access-denied');
+    if(status===429) unavailable('rate-limit');
+    unavailable(status>=500?'provider-error':'request-rejected');
+  }
+  check(result && typeof result==='object' && !Array.isArray(result));
   return result;
 }
 

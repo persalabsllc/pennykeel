@@ -31,5 +31,23 @@ test('readiness tests a single member and the institution directory, with no ide
   assert.deepEqual(calls,[['https://production.plaid.com/institutions/get',{count:1,offset:0,country_codes:['US']}]]);
   const dbStub=()=>({prepare:sql=>({bind:id=>({first:async()=>sql.startsWith('SELECT 1 AS ready')&&id==='test-member'?{ready:1}:null})})});
   env.PLAID_PRODUCTION_FETCH=async()=>{throw Error('private-error');};
-  assert.deepEqual(await checkSetup(env,dbStub),{origin:true,encryption:true,enrollment:'ready',plaid:'check-credentials-or-service'});
+  assert.deepEqual(await checkSetup(env,dbStub),{origin:true,encryption:true,enrollment:'ready',plaid:'connection-error'});
+});
+
+test('the check reports safe actionable results and never prints arbitrary provider fields',async()=>{
+  const env=setup();
+  env.PLAID_PRODUCTION_CLIENT_ID='a'.repeat(24);
+  const stub=()=>({prepare:()=>({bind:()=>({first:async()=>({ready:1})})})});
+  const reason=async(settings)=>(await checkSetup(settings,stub)).plaid;
+  assert.equal(await reason({...env,PLAID_PRODUCTION_SECRET:env.PLAID_PRODUCTION_CLIENT_ID}),'identical-fields');
+  assert.equal(await reason({...env,PLAID_PRODUCTION_SECRET:'fake secret with blanks'}),'secret-format');
+  env.PLAID_PRODUCTION_FETCH=async()=>Response.json({error_code:'INVALID_API_KEYS',error_message:'private'},{status:400});
+  assert.equal(await reason(env),'INVALID_API_KEYS');
+  assert.equal(await reason({...env,PLAID_PRODUCTION_CLIENT_ID:'wrong-field'}),'rejected-check-client-id');
+  env.PLAID_PRODUCTION_FETCH=async()=>Response.json({error_code:'private',error_message:'private'},{status:403});
+  assert.equal(await reason(env),'http-access-denied');
+  env.PLAID_PRODUCTION_FETCH=async()=>new Response('private',{status:503});
+  assert.equal(await reason(env),'non-json-response');
+  env.PLAID_PRODUCTION_FETCH=async(url,{headers})=>Response.json(headers['PLAID-SECRET']==='test-secret'?{institutions:[]}:{});
+  assert.equal(await reason({...env,PLAID_PRODUCTION_SECRET:' test-secret\n'}),'accepted');
 });
