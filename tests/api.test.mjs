@@ -32,7 +32,7 @@ async function signup(env,email=credentials.email) {
 }
 async function setup(env,scenario='steady') {
   const member=await signup(env);
-  const send=(path,body)=>request(env,path,{cookie:member.cookie,body});
+  const send=(path,body,headers={})=>request(env,path,{cookie:member.cookie,body,headers});
   await good(send('profile',profile));
   const connected=await good(send('connect',{scenario,consent:true}));
   return {...member,send,connected};
@@ -431,4 +431,68 @@ test('monthly bills can match full bank descriptions without relaxing display na
   assert.equal((await send('bills',{...bill,label:bankMerchant})).status,400);
   const added=await good(send('bills',bill));
   assert.equal(added.bills.find(b=>b.label===bill.label).bankMerchant,bankMerchant);
+});
+
+test('personalized check-in keeps names and notes private, ties the check to consent, and never funds a payment',async t=>{
+  const {env,ask,send,before}=await analystFixture(t,'tight');
+  const scope={expectedPayday:before.profile.nextPayday,expectedSource:'sample',expectedChecking:before.planning.primaryAccountId};
+  const headers={'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID};
+  const save=body=>send('coach',{...scope,...body},headers);
+  const personal={nickname:'Jules',tone:'casual',employer:'Cloudworks',changingJobs:true,nextEmployer:'Windworks',
+    changeDate:before.profile.nextPayday,payType:'draw',commuteMiles:21,priority:'Empanadas',commitments:'Music lessons'};
+  const about={version:0,tab:'about',personal};
+  assert.equal((await send('coach',{...scope,...about})).status,401);
+  assert.equal((await save({...about,expectedChecking:'wrong'})).status,409);
+  assert.equal((await save({...about,personal:{...personal,tone:'bogus'}})).status,400);
+  await good(save(about));
+  assert.equal((await save(about)).status,409);
+  const split={tab:'essentials',version:1,expectedEssentials:10000,
+    essentials:{gasCents:3500,groceriesCents:6000,otherCents:500}};
+  assert.equal((await save({...split,expectedEssentials:20})).status,409);
+  await good(save(split));
+  const state=await good(send('state'));
+  assert.equal(state.profile.essentialsCents,10000);
+  assert.deepEqual(state.coach.personal,personal);
+  assert.equal(state.decision.paycheck,undefined);
+  const date=scope.expectedPayday;
+  const followingDate=new Date(Date.parse(date)+14*86400000).toISOString().slice(0,10);
+  const income={baseCents:160000,commissionCents:55000,otherCents:0,date,followingDate,
+    label:'Privatelabel',lowCents:150000,highCents:220000};
+  const payload={tab:'income',version:2,expectedAsOf:state.decision.transactionsSyncedAt,income};
+  assert.equal((await save({...payload,income:{...income,lowCents:230000}})).status,400);
+  assert.equal((await save({...payload,income:{...income,followingDate:date}})).status,400);
+  assert.equal((await save({...payload,income:{...income,baseCents:-1}})).status,400);
+  await good(save(payload));
+  const after=await good(send('state'));
+  assert.equal(after.decision.safeToSpendCents,before.decision.safeToSpendCents);
+  assert.deepEqual(after.decision.actions,before.decision.actions);
+  assert.equal(after.decision.paycheck.incomeCents,215000);
+  assert.equal(after.decision.paycheck.stressIncomeCents,150000);
+  assert.equal((await ask({includePreview:true})).status,409);
+  let last;
+  env.FETCH=t.mock.fn(async(url,options)=>{
+    assert.doesNotMatch(options.body,/Privatelabel|Cloudworks|Windworks|Empanadas|Jules|Music lessons|commuteMiles|Household|Housing/);
+    last=JSON.parse(JSON.parse(options.body).input);
+    return responseWith({summary:'incomeTiming',watch:'Check whether the deposit has posted.'});
+  });
+  const params={snapshot:after.analyst.snapshot,focus:'today'};
+  await good(ask(params));
+  assert.equal(last.paycheckPreview,undefined);
+  assert.equal(last.tone,undefined);
+  const reply=await good(ask({...params,includePreview:true}));
+  assert.equal(last.tone,'casual');
+  assert.equal(last.paycheckPreview.expectedPay,215000);
+  assert.equal(last.paycheckPreview.gas,after.decision.paycheck.gasCents);
+  assert.equal(last.paycheckPreview.groceries,after.decision.paycheck.groceriesCents);
+  assert.match(reply.summary,/^Hey Jules,/);
+  assert.match(reply.summary,/\$2,150.00/);
+  assert.match(reply.summary,/for gas and .* for groceries/);
+  const stress=await good(ask({...params,includePreview:true,focus:'payday'}));
+  assert.match(stress.summary,/only \$1,500.00 lands/);
+  await good(send('profile',{...after.profile,...scope,nextPayday:followingDate}));
+  const next=await good(send('state'));
+  assert.equal(next.coach.income,null);
+  assert.equal(next.coach.version,4);
+  assert.deepEqual(next.coach.essentials,split.essentials);
+  assert.equal((await ask({...params,includePreview:true})).status,409);
 });

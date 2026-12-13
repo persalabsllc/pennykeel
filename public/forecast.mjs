@@ -13,6 +13,33 @@ export function restoreForecast(root,data) {
   if(data) simulations.get(root)?.restore(data);
 }
 
+// A saved check is only a starting point for the what-if calculator. Its
+// following payday defines the preview window, never another deposit.
+function initialPay(plan,calendar) {
+  const history=assumptions(calendar);
+  const early=!!plan.paydayReview || history.early;
+  const manual=plan.paycheck?.source==='manual' ? plan.paycheck : null;
+  if(!early && !plan.paycheckHold && !plan.previewOnly && plan.status==='ready' &&
+      manual && manual.date===calendar.nextPayday)
+    return {amountCents:manual.incomeCents,cadence:'once',manual};
+  if(early || plan.paycheckHold || calendar.manualPay || manual)
+    return {amountCents:0,cadence:'once',early};
+  return history;
+}
+
+function payBasis(plan,calendar,pay,usd) {
+  if(calendar.confirmPayday && !calendar.manualPay)
+    return 'New payroll detected. Confirm the date of your next check in Payday manager.';
+  if(pay.early) return 'Payroll may have arrived early. Check your next payday in Payday manager before including another deposit.';
+  if(plan.paycheckHold) return plan.paycheckHold;
+  if(pay.manual) return 'Starts with your saved take-home estimate for one check. No later deposits are assumed.';
+  if(calendar.manualPay) return 'Past pay isn’t projected automatically. Enter a check in Payday manager or test an amount below.';
+  const pattern=calendar.pattern;
+  if(!pattern) return 'No clear payroll pattern yet. Enter an estimate to test a paycheck.';
+  return 'Based on '+pattern.count+' posted checks. Median '+usd(pattern.amountCents)+
+    (pattern.lowCents!==pattern.highCents?' ('+usd(pattern.lowCents)+'–'+usd(pattern.highCents)+')':'')+'.';
+}
+
 // Use the same projection on both screens. Scenario inputs belong to this
 // view only. They are never serialized into the user's plan or into storage.
 export function forecastPage(plan,{intro,action,nav,section,note,entries,when,usd,esc}) {
@@ -23,16 +50,13 @@ export function forecastPage(plan,{intro,action,nav,section,note,entries,when,us
     const reason=plan?.issues?.[0] || plan?.creditHoldReasons?.[0] || 'Confirm your checking account, next payday and budget first.';
     return title+section('Forecast on hold',note(reason)+nav('plan','Review your plan →')+(plan?.source ? '<div>'+nav('payday','Open payday manager →')+'</div>':''));
   }
-  const pay=assumptions(f), pattern=f.pattern;
+  const pay=initialPay(plan,f);
   const extras=preview?0:plan.savingsCents+plan.investingCents+plan.debtCents;
   const stamp=value=>esc(when(value,{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}));
   const notice=preview?`<p class="fc-caption fc-warning" role="status"><strong>What-if preview</strong> · Saved balance as of ${stamp(plan.observedAt)}.
     Bank activity as of ${stamp(plan.providerUpdatedAt || plan.transactionsSyncedAt)}.
     Recent changes may be missing. Spending guidance will return when your plan is current.</p>`:'';
-  const basis=f.confirmPayday?'New payroll detected. Confirm the date of your next check in Payday manager.':pay.early?'Payroll may have arrived early. Check your next payday before including another deposit.':
-    !pattern?'No clear payroll pattern yet. Enter an estimate to test a paycheck.':
-    'Based on '+pattern.count+' posted checks. Median '+usd(pattern.amountCents)+
-    (pattern.lowCents!==pattern.highCents?' ('+usd(pattern.lowCents)+'–'+usd(pattern.highCents)+')':'')+'.';
+  const basis=payBasis(plan,f,pay,usd);
   const tabs=Object.entries(scenarios).map(([key,label])=>
     '<button type="button" data-scenario="'+key+'" aria-pressed="'+(key===(pay.amountCents?'expected':'none'))+'">'+label+'</button>').join('');
   return title+`<div class="fc" data-forecast>
@@ -114,7 +138,8 @@ export function wireForecast(root,plan,{usd,when,line,esc}) {
   const preview=!!plan.previewOnly || !plan.forecast;
   const f=preview?plan.previewForecast:plan.forecast;
   if(!f) return;
-  const original=assumptions(f);
+  const original=initialPay(plan,f);
+  const payKey=JSON.stringify([f.nextPayday,!!f.manualPay,!!original.early,!!plan.paycheckHold,original.manual?.incomeCents]);
   const q=sel=>root.querySelector(sel), pay=q('[data-pay]'), frequency=q('[data-frequency]'),
     purchase=q('[data-purchase]'), include=q('[data-include]'), slider=q('#fc-date'), buttons=root.querySelectorAll('[data-scenario]');
   const extras=preview?0:plan.savingsCents+plan.investingCents+plan.debtCents;
@@ -158,12 +183,20 @@ export function wireForecast(root,plan,{usd,when,line,esc}) {
       return;
     }
     const openingCents=f.openingCents-(include?.checked?extras:0);
-    result=simulate({...f,openingCents},{amountCents,purchaseCents,cadence:frequency.value,scenario});
+    // Mirror the paycheck preview when the user's own low estimate is
+    // smaller than the standard stress test. Never apply both reductions.
+    const saved=original.manual;
+    const useLow=scenario==='stress' && saved && frequency.value==='once' &&
+      amountCents===saved.incomeCents && saved.stressIncomeCents<Math.floor(amountCents*3/4);
+    result=useLow ? simulate({...f,openingCents,nextPayday:saved.stressDate},
+      {amountCents:saved.stressIncomeCents,purchaseCents,cadence:'once'}) :
+      simulate({...f,openingCents},{amountCents,purchaseCents,cadence:frequency.value,scenario});
     const {low,breach,headroomCents,closingCents,series}=result;
     const first=series.find(d=>d.payCents);
     const next=first?'Next deposit of '+usd(first.payCents)+' on '+when(first.date)+'.':'No deposit in these 90 days.';
     q('[data-caption]').textContent=({
-      expected:'Using your estimated deposits. ',stress:'Next check arrives '+f.delayDays+' days late and 25% smaller. ',
+      expected:'Using your estimated deposits. ',stress:useLow?'Testing your low estimate '+f.delayDays+' days late. ':
+        'Next check arrives '+f.delayDays+' days late and 25% smaller. ',
       missed:'Skip the next check only. ',none:'No future deposits counted. '
     })[scenario]+(scenario==='none'?(amountCents?'':'Enter take-home pay to compare scenarios.'):next);
     const warning=breach?'First below your cushion on '+when(breach.date)+'. Largest gap '+usd(-headroomCents)+'.':
@@ -190,10 +223,12 @@ export function wireForecast(root,plan,{usd,when,line,esc}) {
   simulations.set(root,{
     capture() {
       if(!Object.keys(edited).length) return null;
-      return {...edited,include:include?.checked?extras:0,
+      return {...edited,payKey,include:include?.checked?extras:0,
         scenario:edited.scenario||edited.pay!==undefined?scenario:undefined,previousScenario};
     },
     restore(data) {
+      // A new estimate, payday or hold invalidates the previous pay edits.
+      if(data.payKey!==payKey) data={purchase:data.purchase,include:data.include,day:data.day,previousScenario:'expected'};
       edited={...data};
       purchase.value=data.purchase??'';
       if(include) include.checked=!!extras && extras===data.include;

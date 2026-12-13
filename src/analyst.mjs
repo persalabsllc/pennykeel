@@ -1,5 +1,6 @@
 import {assertThat, digest, isSampleAccount, limitRequests, RequestError} from './store.mjs';
 import {bankLifetime} from '../public/bank-refresh.mjs';
+import {address,paycheckBrief} from '../public/coach-voice.mjs';
 import {structuredReply, ResponseFailure} from './responses.mjs';
 
 const focuses = {
@@ -24,9 +25,21 @@ const instructions = [
 
 // This is the entire model input. No transaction, account, credit, profile or
 // bill object (including user-entered labels) crosses the provider boundary.
-function factsFor({plan:p,state}) {
+function factsFor({plan:p,state},includePreview=false) {
   const goal=state.profile.goal;
+  const check=p.paycheck;
+  const tone=state.coach?.personal?.tone;
   return {
+    ...(includePreview?{
+      tone:['direct','warm','casual'].includes(tone)?tone:'casual',
+      paycheckPreview:check?{
+        expectedPay:check.incomeCents,expectedDate:check.date,through:check.followingDate,
+        bills:check.billsCents,livingCosts:check.essentialsCents,gas:check.gasCents,groceries:check.groceriesCents,
+        remainingAboveCushion:check.marginCents,lowBeforePay:check.beforePayCents,
+        smallerLatePay:check.stressIncomeCents,lateDate:check.stressDate,lateLow:check.stressLowCents,
+        lateRemainingAboveCushion:check.stressMarginCents
+      }:null
+    }:{}),
     goal:['stability','balanced','growth'].includes(goal)?goal:'unspecified',
     today:p.forecast.days[0].date, nextPayday:p.periodEnd, reservesThrough:p.protectThrough,
     amountsInCents:{
@@ -49,7 +62,7 @@ export async function analystStatus(env,user,context) {
   // Bind the consent to this view, including the account, synced data and plan
   // terms. The advancing wall clock alone does not change a current snapshot.
   const snapshot=await digest(JSON.stringify([user.id,revision,plan.source,state.planning.primaryAccountId,
-    plan.observedAt,plan.transactionsSyncedAt,plan.providerUpdatedAt,factsFor(context)]));
+    plan.observedAt,plan.transactionsSyncedAt,plan.providerUpdatedAt,factsFor(context,true)]));
   return {status:'ready',snapshot};
 }
 
@@ -71,11 +84,21 @@ function planFigures({amountsInCents:a,stressScenario:stress,nextPayday},focus) 
   return `Your checking balance is ${money(a.checking)}. Your plan allows ${money(a.funThroughPayday)} for extras through ${payday}.`;
 }
 
-function insightsFor({amountsInCents:a,reservesThrough,stressScenario:stress},focus) {
+function insightsFor({amountsInCents:a,reservesThrough,stressScenario:stress,paycheckPreview:check},focus) {
   const through=dayLabel(reservesThrough);
   // Order also determines which fact appears if the provider is unavailable.
   const insights=new Map();
-  if(a.gap>0) insights.set('gapWithoutDeposits',
+  if(check) {
+    if(check.lowBeforePay<0) insights.set('timingRisk',
+      'Let’s check which debits could clear before payday so there’s a plan for that gap.');
+    if(check.gas>0 && check.groceries>0) insights.set('protectEssentials',
+      'Let’s keep gas and groceries in the budget before we talk about extras.');
+    if(check.lateRemainingAboveCushion<0 && focus!=='payday') insights.set('smallerPay',
+      'In the smaller, late paycheck scenario, we’d end up '+money(-check.lateRemainingAboveCushion)+' short of the cushion by '+dayLabel(check.through)+'.');
+    if(focus==='spending') insights.set('nextCheck',
+      'The '+money(check.expectedPay)+' expected on '+dayLabel(check.expectedDate)+' hasn’t been added to that allowance.');
+  }
+  if(a.gap>0 && !check) insights.set('gapWithoutDeposits',
     `Without another deposit by ${through}, checking would be ${money(a.gap)} short of covering planned costs and keeping your ${money(a.cushion)} cushion.`);
   if(a.pendingDebits>0) insights.set('pendingDebits',
     `The plan accounts for ${money(a.pendingDebits)} in pending debits that may still reduce your balance.`);
@@ -83,7 +106,7 @@ function insightsFor({amountsInCents:a,reservesThrough,stressScenario:stress},fo
     `Your plan holds back ${money(a.heldForLater)} for later expenses in the forecast.`);
   if(focus!=='payday' && stress?.fallsBelowCushion) insights.set('paycheckRisk',
     `If your paycheck arrives three days late and a quarter smaller, checking could dip below your ${money(a.cushion)} cushion.`);
-  if(a.reservedForBills>0 || a.livingCosts>0) insights.set('plannedCosts',
+  if(!check && (a.reservedForBills>0 || a.livingCosts>0)) insights.set('plannedCosts',
     `Planned reserves through ${through} include ${money(a.reservedForBills)} for bills and ${money(a.livingCosts)} for living costs.`);
   if(a.cushion>0 && !(focus==='payday' && stress)) insights.set('checkingCushion',`The plan aims to keep ${money(a.cushion)} in checking after expenses.`);
   insights.set('incomeTiming','Expected pay won’t increase your spending allowance until the deposit posts.');
@@ -119,15 +142,24 @@ export async function requestBriefing(env,db,user,form,readPlan) {
       409,'Your plan changed or expired. Refresh it before requesting a briefing.');
     return context;
   };
-  const facts=factsFor(await current());
-  const figures=planFigures(facts,form.focus);
+  const context=await current();
+  // Older clients consented to the original fields only.
+  const facts=factsFor(context,form.includePreview===true);
+  const personal=context.state.coach?.personal;
+  const standard=planFigures(facts,form.focus);
+  const figures=facts.paycheckPreview && form.focus!=='spending'
+    ? paycheckBrief(context.plan.paycheck,personal,form.focus)
+    : facts.tone ? address(personal,standard) : standard;
   const insights=insightsFor(facts,form.focus);
   let briefing;
   try {
     await limitRequests(db,'analyst/'+user.id,3600,6);
     const reply=await structuredReply(env,{name:'cash_plan_briefing',schema:briefingSchema(insights),
       maxOutputTokens:700,timeoutMs:22000,input:facts,
-      instructions:instructions+' '+focuses[form.focus]});
+      instructions:instructions+' '+focuses[form.focus]+(facts.tone?
+        ' Use the requested tone for watch. Casual means friendly and candid, warm means encouraging, direct means concise. No greeting. '+
+        'The paycheck preview assumes just the expected check through the following payday. It is never spendable now. '+
+        'When cash could run short before payday, focus on the timing of debits. When essentials are tight, consider fuel or grocery spending. Never assume a deposit has arrived.':'')});
     if(!reply || Object.keys(reply).sort().join()!=='summary,watch') throw new ResponseFailure('format');
     if(!insights.has(reply.summary)) throw new ResponseFailure('reference');
     briefing={engine:'openai',summary:figures+' '+insights.get(reply.summary),watch:commentary(reply.watch)};

@@ -1,5 +1,8 @@
 import {alertBell,alertsPage,alertPrefs,alertPreview,deviceStatus,setupPush,sameDevice,subscribePush,unsubscribePush} from "./alerts.mjs";
 import {paydayPage,paydayPreview} from "./payday.mjs";
+import {coachEditor,wireCoachEditor,coachValues} from "./coach-editor.mjs";
+import {paycheckPanel} from "./paycheck.mjs";
+import {address,paycheckBrief} from "./coach-voice.mjs";
 import {pilotPage} from "./pilot.mjs";
 import {livePanel,picker} from "./live-setup.mjs";
 import {canUpdate,bankLifetime,holdForUpdate,retryDelay,bankUpdateMessage} from "./bank-refresh.mjs";
@@ -107,6 +110,8 @@ function when(iso, options = { month: "short", day: "numeric" }) {
         ...(iso.length === 10 ? { timeZone: "UTC" } : {}),
       });
 }
+const coachUI = {esc,action,nav,usd,when,entries,check,err,btns,dollars,cents,moneyField,dateField,line,note};
+const coachButton = (tab,label) => action("coach",label,"quiet",'data-tab="'+tab+'"');
 function firstOfNextMonth() {
   const d = new Date();
   d.setMonth(d.getMonth() + 1, 1);
@@ -443,7 +448,9 @@ function forecastPreview(p) {
   } else if (low) {
     text="If the next check is 3 days late and 25% smaller, checking could reach "+usd(low.amountCents)+" on "+when(low.date)+" before optional spending and set-asides.";
   } else {
-    text="No clear payroll pattern yet. Test different amounts or see how long your current cash could last.";
+    text=p.paycheck?.source==="manual" ? "Explore how your saved paycheck estimate affects the next 90 days." :
+      p.forecast.manualPay ? "Try different take-home amounts and dates to see how far your cash could stretch." :
+      "No clear payroll pattern yet. Test different amounts or see how long your current cash could last.";
   }
   return `<section class="panel fc-preview${warning?" fc-alert":""}"><span class="eyebrow">${warning?"Needs attention":"Looking ahead"}</span><p>${esc(text)}</p>${nav("forecast","Explore 90-day forecast →")}</section>`;
 }
@@ -452,19 +459,72 @@ const briefingTopics = {
   spending: "Spending room",
   payday: "Payday risk",
 };
+function essentialsPanel() {
+  const personal=state.coach?.personal, split=state.coach?.essentials;
+  if (!state.planning.confirmed) return "";
+  const total=state.profile.essentialsCents;
+  const budget=split ? line("Gas",usd(split.gasCents))+line("Groceries",usd(split.groceriesCents))+
+      line("Other essentials",usd(split.otherCents)) : note("Split your living expenses into gas, groceries and other essentials.");
+  const commute=personal?.commuteMiles>0 ? note(`Your commute is ${personal.commuteMiles} miles each way. Include the round trip in your gas budget.`) : "";
+  const notes=[["Your priority",personal?.priority],["Other commitments",personal?.commitments]]
+    .filter(([,value])=>value).map(([title,value])=>`<p class="briefing-watch"><strong>${title}</strong>${esc(value)}</p>`).join("");
+  return `<section class="panel briefing">
+    <div class="between"><h2>Essentials</h2>${coachButton("essentials",split?"Edit budget":"Set budget")}</div>
+    ${budget}${line("Every "+state.profile.horizonDays+" days",total==null?"Estimated from activity":usd(total))}
+    ${commute}${notes?`<div class="coach-reminders">${notes}</div>`:""}
+    ${notes?'<p class="small muted">Your notes are reminders. Only budgeted amounts count toward your plan.</p>':""}
+  </section>`;
+}
+function personalSummary() {
+  const personal=state.coach?.personal;
+  if (plan.paycheck) return paycheckBrief(plan.paycheck,personal);
+  if (plan.paycheckHold) return address(personal,"Let’s check the estimate before we count on that deposit.");
+  const transition=personal?.changingJobs;
+  const opening=transition?"With the job change, let’s check the next deposit date and take-home pay.":
+    personal?.payType==="draw"?"Let’s separate your draw from commission so we can plan around a smaller check.":
+    "Let’s see how far the next check will stretch.";
+  return address(personal,opening)+" "+
+    (plan.safeToSpendCents ? "There’s "+usd(plan.safeToSpendCents)+" for extras through "+when(plan.periodEnd)+"." :
+      "There’s no room for extras through "+when(plan.periodEnd)+". Let’s make sure gas and groceries are covered.");
+}
+function personalReminder(focus) {
+  const me=state.coach?.personal;
+  if (!me) return "";
+  let reminder;
+  if (focus==="payday" && me.changingJobs)
+    reminder="Check the first pay date"+(me.nextEmployer?" with "+me.nextEmployer:" at the new job")+" before counting on that schedule.";
+  else if (me.commuteMiles && (!state.coach.essentials?.gasCents || focus==="spending"))
+    reminder="Your round trip is "+(me.commuteMiles*2)+" miles. Check that the gas budget covers your workdays through payday.";
+  else if (me.priority) reminder="You said this comes first — "+me.priority;
+  return reminder ? `<p class="small muted">${esc(reminder)}</p>` : "";
+}
 function briefingPanel(ready) {
-  const analyst = state.analyst;
-  if (!analyst || temporarySampleLogin()) return "";
-  const enabled = ready && !waiting && analyst.status === "ready" && analyst.snapshot;
-  const description = analyst.status === "unconfigured"
+  const analyst = temporarySampleLogin()?null:state.analyst;
+  const personal=state.coach?.personal;
+  const current=ready && !waiting && !plan.previewOnly && bankLifetime(plan,bank)>0;
+  if (!current && !analyst) return "";
+  const enabled = current && analyst?.status === "ready" && analyst.snapshot;
+  const review=plan.paydayReview && !waiting;
+  const description = review
+    ? address(personal,bank?.payday?.newIds?.length
+      ? "Let’s review the new deposit in Payday manager before we count another check."
+      : "The next payday is close to a recent deposit. Let’s check the date in Payday manager so we don’t count your pay twice.")
+    : analyst?.status === "unconfigured"
     ? "OpenAI isn’t connected yet. PennyKeel still calculates your cash plan."
-    : enabled
-      ? "Choose a focus and see what to watch before your next paycheck."
-      : "Briefings will be available once your balance is current and any plan holds are resolved.";
+    : analyst && !enabled ? "AI briefings will be available once your balance is current and any plan holds are resolved." : "";
+  const transition=personal?.changingJobs ?
+    "Job change"+(personal.employer?" from "+personal.employer:"")+(personal.nextEmployer?" to "+personal.nextEmployer:"")+
+      (personal.changeDate?" · "+when(personal.changeDate):"")+". Your old pay schedule won’t be used for estimates." : "";
   return `<section class="panel briefing" aria-labelledby="briefing-title">
-    <div class="between"><h2 id="briefing-title">AI briefing</h2>
+    <div class="between"><h2 id="briefing-title">Your briefing</h2>
       ${enabled ? action("analyst", "Review my plan", "smallbtn", 'aria-haspopup="dialog"') : ""}</div>
-    <div data-briefing aria-live="polite"><p class="small muted">${esc(description)}</p></div>
+    <div data-briefing aria-live="polite">
+      ${current?`<p>${esc(personalSummary())}</p>`:""}
+      ${transition?`<p class="small muted">${esc(transition)}</p>`:""}
+      ${description ? `<p class="small muted">${esc(description)}</p>` : ""}
+      ${review ? nav("payday","Review payday →") : ""}
+      ${enabled?'<p class="small muted">Written from your plan. Choose “Review my plan” for an AI briefing.</p>':""}
+    </div>
   </section>`;
 }
 function briefingDialog() {
@@ -475,8 +535,8 @@ function briefingDialog() {
       <label>Briefing focus<select name="focus">${entries(briefingTopics, "today")}</select></label>
       <div class="briefing-details">
         <h3>${esc(label)}</h3>
-        <p>PennyKeel will send OpenAI your checking balance, selected plan totals, planning dates, goal and forecast risk for this briefing.</p>
-        <p class="small muted">Names, login details, individual bills, bill counts, transaction history and credit reports stay out of the request.</p>
+        <p>PennyKeel will send OpenAI your checking balance, selected plan totals, planning dates, goal and forecast risk. This includes your briefing style and, when available, estimated pay, gas and grocery totals, and a late paycheck scenario.</p>
+        <p class="small muted">Your name, employer, commute, notes, login details, individual bills, bill counts, transactions and credit reports stay private.</p>
         <p class="small muted">This can use OpenAI API credits. If AI is unavailable, PennyKeel will summarize your plan. Neither option can move money.</p>
       </div>
       ${check("consent", "I agree to share this information with OpenAI once.", false, true)}
@@ -536,7 +596,7 @@ async function requestBriefing(form) {
   focus.disabled = consent.disabled = true;
   button.textContent = "Preparing briefing…";
   try {
-    const result = await api("analyst", {consent: true, source: selected, snapshot, focus: focus.value, allowPlanSummary: true});
+    const result = await api("analyst", {consent: true, source: selected, snapshot, focus: focus.value, allowPlanSummary: true, includePreview: true});
     if (!form.isConnected) return;
     if (!current() || result.snapshot !== snapshot || result.focus !== focus.value)
       throw Error("Your plan changed. Refresh it before requesting a new briefing.");
@@ -547,6 +607,7 @@ async function requestBriefing(form) {
     slot.innerHTML = `<h3>${esc(briefingTopics[result.focus])}</h3>
       ${local ? `<p class="small muted">${esc(planSummaryNotice(result.reason))} This summary comes from your current PennyKeel plan.</p>` : ""}
       <p>${esc(result.summary)}</p>
+      ${personalReminder(result.focus)}
       <p class="briefing-watch"><strong>What to watch</strong> ${esc(result.watch)}</p>
       ${local ? "" : '<p class="small muted">AI can make mistakes. Check your plan and bank records before acting.</p>'}
       ${briefingBills()}`;
@@ -602,9 +663,10 @@ function planPage() {
     intro(
       "Your cash plan",
       action("sync", "Refresh bank data", "smallbtn secondary") +
+        (state.planning.confirmed ? coachButton("about","About me") : "") +
         action("settings", "Plan settings", "quiet"),
     ) +
-    `<div class="plan-columns"><div class="stack"><section class="hero"><span class="eyebrow">Safe to spend</span><h2 class="numeral">${ready ? usd(p.safeToSpendCents) : "On hold"}</h2><p>${ready ? "For fun through " + esc(when(p.periodEnd)) + ", after bills, essentials and your cushion." : waiting ? "Spending guidance will resume once your bank data and plan are current." : "Review the items below before relying on a spending allowance."}</p><div class="source-stamp">${esc(originLabel())} · ${p.observedAt ? "Balance as of " + esc(when(p.observedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) : "Balance date unavailable"}</div></section>${briefingPanel(ready)}${paydayPreview(p,bank,state,{nav,when,esc})}${notes ? section("Needs attention", '<ul class="issues">' + notes + "</ul>") : ""}${forecastPreview(p)}${section("Who to pay and when", list(items.map(actionRow), "There are no bills in this planning window.") + nav("bills", "Open bill register →", "quiet foot-action"))}</div><div class="stack">${section(month + " spending allowance", `<div class="month-value">${ready ? usd(p.monthlyFunRemainingCents) : "On hold"}</div>` + line("Funded this month", usd(p.monthlyFunCents)) + line("Known fun spending", usd(p.monthlyFunSpentCents)) + note("Remaining allowance uses the transactions available for this month. Future paychecks enter the plan when they post."))}${section("Suggested set-asides", '<div class="alloc-grid">' + metric("Savings", p.savingsCents) + metric("Investing", p.investingCents) + metric("Extra debt payment", p.debtCents) + "</div>" + debtTargets + note("Amounts adjust as your balance and obligations change. You decide which to carry out."))}${section("Checking breakdown", note("Cash protected through "+when(p.protectThrough)+", the later of month-end or three days after payday.") + line("Available checking", usd(p.availableCents)) + line("Reserved for bills", usd(p.billsReservedCents)) + (p.pendingOutflowCents ? line("Pending bank debits", usd(p.pendingOutflowCents)) : "") + (p.creditPaymentsReservedCents ? line("Collection payments awaiting posting", usd(p.creditPaymentsReservedCents)) : "") + line("Living expenses", usd(p.essentialsCents)) + line("Checking cushion", usd(p.cushionCents)) + (p.futureReserveCents ? line("Held for later bills", usd(p.futureReserveCents)) : "") + (p.shortfallCents ? line("Gap including cushion", usd(p.shortfallCents)) : ""))}</div></div><p class="source-note">PennyKeel calculates your plan from your goals, bills and available bank data.</p>`
+    `<div class="plan-columns"><div class="stack"><section class="hero"><span class="eyebrow">Safe to spend</span><h2 class="numeral">${ready ? usd(p.safeToSpendCents) : "On hold"}</h2><p>${ready ? "For fun through " + esc(when(p.periodEnd)) + ", after bills, essentials and your cushion." : waiting ? "Spending guidance will resume once your bank data and plan are current." : "Review the items below before relying on a spending allowance."}</p><div class="source-stamp">${esc(originLabel())} · ${p.observedAt ? "Balance as of " + esc(when(p.observedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) : "Balance date unavailable"}</div></section>${briefingPanel(ready)}${paycheckPanel(p,state,coachUI)}${paydayPreview(p,bank,state,{nav,when,esc})}${notes ? section("Needs attention", '<ul class="issues">' + notes + "</ul>") : ""}${forecastPreview(p)}${section("Who to pay and when", list(items.map(actionRow), "There are no bills in this planning window.") + nav("bills", "Open bill register →", "quiet foot-action"))}</div><div class="stack">${essentialsPanel()}${section(month + " spending allowance", `<div class="month-value">${ready ? usd(p.monthlyFunRemainingCents) : "On hold"}</div>` + line("Funded this month", usd(p.monthlyFunCents)) + line("Known fun spending", usd(p.monthlyFunSpentCents)) + note("Remaining allowance uses the transactions available for this month. Future paychecks enter the plan when they post."))}${section("Suggested set-asides", '<div class="alloc-grid">' + metric("Savings", p.savingsCents) + metric("Investing", p.investingCents) + metric("Extra debt payment", p.debtCents) + "</div>" + debtTargets + note("Amounts adjust as your balance and obligations change. You decide which to carry out."))}${section("Checking breakdown", note("Cash protected through "+when(p.protectThrough)+", the later of month-end or three days after payday.") + line("Available checking", usd(p.availableCents)) + line("Reserved for bills", usd(p.billsReservedCents)) + (p.pendingOutflowCents ? line("Pending bank debits", usd(p.pendingOutflowCents)) : "") + (p.creditPaymentsReservedCents ? line("Collection payments awaiting posting", usd(p.creditPaymentsReservedCents)) : "") + line("Living expenses", usd(p.essentialsCents)) + line("Checking cushion", usd(p.cushionCents)) + (p.futureReserveCents ? line("Held for later bills", usd(p.futureReserveCents)) : "") + (p.shortfallCents ? line("Gap including cushion", usd(p.shortfallCents)) : ""))}</div></div><p class="source-note">PennyKeel calculates your plan from your goals, bills and available bank data.</p>`
   );
 }
 const visibleBills = () =>
@@ -840,7 +902,7 @@ function settingsDialog() {
   const p = state.profile || {};
   openDialog(
     "Plan settings",
-    `<form id="settings" class="form" data-payday="${esc(p.nextPayday)}" data-source="${esc(source())}" data-checking="${esc(state.planning.primaryAccountId)}"><label>Household name<input name="name" value="${esc(p.name || "My household")}" maxlength="70" required></label>${dateField("nextPayday", "Next expected payday", p.nextPayday || "")}${moneyField("essentials", "Living expenses per " + (p.horizonDays || 14) + " days ($)", p.essentialsCents)}${moneyField("cushion", "Checking cushion ($)", p.cushionCents)}<label>Financial focus<select name="goal">${entries(goals, p.goal || "balanced")}</select></label>${btns("Save settings")}</form>`,
+    `<form id="settings" class="form" data-payday="${esc(p.nextPayday)}" data-source="${esc(source())}" data-checking="${esc(state.planning.primaryAccountId)}"><label>Household name<input name="name" value="${esc(p.name || "My household")}" maxlength="70" required></label>${dateField("nextPayday", "Next expected payday", p.nextPayday || "")}${state.coach?.income ? '<p class="fieldnote">Changing your payday removes the saved paycheck estimate.</p>' : ""}${state.coach?.essentials ? `<input type="hidden" name="essentials" value="${dollars(p.essentialsCents)}"><p>Living expenses · ${usd(p.essentialsCents)} every ${esc(p.horizonDays)} days. Edit these in About me → Essentials.</p>` : moneyField("essentials", "Living expenses per " + (p.horizonDays || 14) + " days ($)", p.essentialsCents)}${moneyField("cushion", "Checking cushion ($)", p.cushionCents)}<label>Financial focus<select name="goal">${entries(goals, p.goal || "balanced")}</select></label>${btns("Save settings")}</form>`,
   );
 }
 function creditPage() {
@@ -1097,7 +1159,7 @@ function accountsPage() {
   const live = livePanel(pilot,user,{esc,action,nav,note,usd,mfaStatus});
   if (pilot?.live?.phase || source()==="live") return intro("Accounts") +
     `<div class="panels"><div class="stack">${live || note("Reload to check your private review.")}</div><div class="stack">${accountSettingsPanel()}
-    ${source()==="live" ? section("Your plan",note("Your private plan uses only your selected accounts. Check your next payday, bills and checking cushion.") + action("settings","Plan settings","smallbtn secondary")) : ""}</div></div>`;
+    ${source()==="live" ? section("Your plan",note("Your private plan uses only your selected accounts. Check your next payday, bills and checking cushion.") + action("settings","Plan settings","smallbtn secondary")+coachButton("about","About me")) : ""}</div></div>`;
   const bankAccounts = plaid?.accounts || [];
   const linkContent = plaid?.connected
     ? note(
@@ -1382,6 +1444,11 @@ function clearUser() {
   render();
 }
 const commands = {
+  coach: b => {
+    if (!state?.planning?.confirmed) return;
+    openDialog("Personalize your plan", coachEditor(state,plan,bank,b.dataset.tab,coachUI));
+    wireCoachEditor(editor.querySelector("#coach"));
+  },
   analyst: briefingDialog,
   "account-profile": openContactProfile,
   "security-settings": openSecuritySettings,
@@ -1657,6 +1724,14 @@ async function saveForm(form) {
     yes = (k) => data.has(k),
     id = form.dataset.id;
   switch (form.id) {
+    case "coach": {
+      const payload=coachValues(form);
+      await mutate("coach",payload,payload.tab==="about"?"Personal details saved.":
+        payload.tab==="essentials"?"Essentials budget updated.":payload.income?"Paycheck estimate saved.":"Paycheck estimate removed.");
+      if (payload.income && plan?.paydayReview) announce("Estimate saved. Review recent deposits in Payday manager.");
+      else if (payload.income && plan?.paycheckHold) announce(plan.paycheckHold);
+      break;
+    }
     case "analyst":
       await requestBriefing(form);
       break;
@@ -1908,7 +1983,7 @@ async function guard(button, fn, form) {
 }
 editor.addEventListener("cancel", (e) => {
   e.preventDefault();
-  if (editor.querySelector("[data-recovery-code]") || (busy && editor.querySelector("#mfa-confirm, #analyst"))) return;
+  if (editor.querySelector("[data-recovery-code]") || (busy && editor.querySelector("#mfa-confirm, #analyst, #coach"))) return;
   closeEditor();
 });
 editor.addEventListener("close", () => {

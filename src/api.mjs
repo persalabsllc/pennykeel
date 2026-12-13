@@ -4,6 +4,7 @@ import {finishChallenge, manageMfa} from './mfa.mjs';
 import {handleIdentity} from './identity.mjs';
 import { analystStatus, requestBriefing } from './analyst.mjs';
 import { buildAdvice } from './advisory.mjs';
+import { paycheckPlan } from './paycheck.mjs';
 import { bankLifetime } from '../public/bank-refresh.mjs';
 import { materializeRecurring, householdDay } from './recurring.mjs';
 import { connectSandbox, refreshSandbox } from './providers.mjs';
@@ -72,8 +73,61 @@ function saveProfile(state, f) {
   let timeZone;
   try { timeZone=new Intl.DateTimeFormat('en-US',{timeZone:zone}).resolvedOptions().timeZone; }
   catch { throw new RequestError(400,'Choose a supported IANA time zone.'); }
+  if(state.coach?.essentials) assertThat(horizon===state.profile.horizonDays && f.essentialsCents===state.profile.essentialsCents,
+    409,'Your living costs are split into categories. Reload the plan and use Essentials to edit them.');
   state.profile={nextPayday:f.nextPayday===undefined?state.profile.nextPayday??null:(f.nextPayday?calendar(f.nextPayday):null),timeZone,name:label(f.name,'household name',true),essentialsCents:f.essentialsCents===null?null:money(f.essentialsCents,'essential expenses'),
     cushionCents:money(f.cushionCents,'checking cushion'),horizonDays:horizon,goal:choice(f.goal,['stability','balanced','growth'],'goal')};
+}
+// Keep these fields in the current household, separate from any external
+// provider or account profile. Live workspaces are sealed by saveWorkspace.
+function clearExpectedPay(state) {
+  if(state.coach?.income) {
+    state.coach.income=null;
+    state.coach.version++;
+  }
+}
+function saveCoach(state,f,now) {
+  const {source,primaryAccountId,confirmed}=state.planning;
+  const coach=state.coach??{version:0,personal:null,essentials:null,income:null};
+  assertThat(source && primaryAccountId && confirmed && f.expectedSource===source && f.expectedChecking===primaryAccountId &&
+    f.expectedPayday===(state.profile.nextPayday??null) && f.version===coach.version,
+    409,'Your plan changed. Reload PennyKeel before saving these details.');
+  const tab=choice(f.tab,['about','essentials','income'],'section');
+  const row=f[tab==='about'?'personal':tab];
+  assertThat((tab==='income' && row===null) || (row && typeof row==='object' && !Array.isArray(row)),400,'Check your entries.');
+  const text=(key,size)=>label(row[key]??'',key,true,size);
+  if(tab==='about') {
+    const changingJobs=flag(row.changingJobs,'job change');
+    assertThat(row.commuteMiles==null || (Number.isInteger(row.commuteMiles) && row.commuteMiles>=0 && row.commuteMiles<=1000),
+      400,'Enter your one-way commute in whole miles.');
+    coach.personal={
+      nickname:text('nickname',32),tone:choice(row.tone,['casual','warm','direct'],'tone'),
+      employer:text('employer',70),changingJobs,nextEmployer:changingJobs?text('nextEmployer',70):'',
+      changeDate:changingJobs && row.changeDate?calendar(row.changeDate,'job change date'):null,
+      payType:choice(row.payType,['regular','draw','variable','multiple'],'pay type'),
+      commuteMiles:row.commuteMiles??null,priority:text('priority',140),commitments:text('commitments',140)
+    };
+  } else if(tab==='essentials') {
+    assertThat(f.expectedEssentials===(state.profile.essentialsCents??null),409,'Your essentials changed. Reopen your budget.');
+    const gasCents=money(row.gasCents,'gas'),groceriesCents=money(row.groceriesCents,'groceries'),otherCents=money(row.otherCents,'other essentials');
+    state.profile.essentialsCents=money(gasCents+groceriesCents+otherCents,'total essentials');
+    coach.essentials={gasCents,groceriesCents,otherCents};
+  } else if(row===null) coach.income=null;
+  else {
+    const date=calendar(row.date,'expected payday'),followingDate=calendar(row.followingDate,'following payday');
+    const today=householdDay(now,state.profile.timeZone);
+    assertThat(date>=today && date<followingDate && Date.parse(followingDate)-Date.parse(today)<90*86400000,
+      400,'Choose a payday starting today or later and a following payday within the 90-day forecast.');
+    const baseCents=money(row.baseCents,'take-home pay'),commissionCents=money(row.commissionCents,'commission'),otherCents=money(row.otherCents,'other pay');
+    const total=money(baseCents+commissionCents+otherCents,'total expected pay',true);
+    const lowCents=row.lowCents==null?null:money(row.lowCents,'low estimate');
+    const highCents=row.highCents==null?null:money(row.highCents,'high estimate');
+    assertThat((lowCents??total)<=total && (highCents??total)>=total,400,'The expected take-home pay must fit inside the range.');
+    coach.income={date,followingDate,label:text('label',70),baseCents,commissionCents,otherCents,lowCents,highCents};
+    state.profile.nextPayday=date;
+  }
+  coach.version++;
+  state.coach=coach;
 }
 function populate(state,now) {
   try { materializeRecurring(state,now); }
@@ -157,8 +211,8 @@ function billSource(state,f,previous) {
     ...(f.creditAccountId||previous?.creditAccountId?{creditAccountId:label(f.creditAccountId??previous.creditAccountId,'credit account')}: {})};
 }
 function publicState(state,accounts) {
-  const {profile,bills,billTemplates,planning,connection,decision,activity}=state;
-  return {profile,bills,billTemplates,planning,connection,decision,activity,accounts};
+  const {profile,bills,billTemplates,planning,connection,decision,activity,coach}=state;
+  return {profile,bills,billTemplates,planning,connection,decision,activity,accounts,coach};
 }
 function scopedAccounts(raw,planning) {
   return raw.filter(a=>a.kind==='checking' && a.id===planning.primaryAccountId ||
@@ -190,6 +244,12 @@ async function planSnapshot(env,id,state,now,{refresh=false,...liveOptions}={}) 
   if(live && refresh) now=new Date(Math.max(Date.now(),Date.parse(now))).toISOString();
   const credit=live?null:await creditPlanContext(env,id,now);
   const plan=await buildAdvice({state,accounts,feed,credit,now});
+  // The hypothetical deposit can only enter a preview after the funded
+  // decisions have been finalized using current checking.
+  if(plan.forecast && plan.status==='ready' && !plan.paydayReview && !plan.creditHoldReasons.length) {
+    const preview=paycheckPlan(plan,state,feed,reason=>{plan.paycheckHold=reason;});
+    if(preview) plan.paycheck=preview;
+  }
   return {accounts,feed,plan};
 }
 function bankIsCurrent(source,now,checking,feed) {
@@ -310,6 +370,7 @@ async function dispatch(request,env) {
     if(path==='/api/plaid/disconnect' && request.method==='POST') {
       const {revision,state}=await getSnapshot(db,user.id);
       if(state.planning.source==='plaid') {
+        clearExpectedPay(state);
         state.planning={source:null,primaryAccountId:null,savingsAccountIds:[],confirmed:false};
         state.decision=null;
         await saveSnapshot(db,user.id,revision,state);
@@ -344,7 +405,7 @@ async function dispatch(request,env) {
       ()=>planSnapshot(env,user.id,state,now)));
   }
   if(request.method==='POST' && (live||state.privateBank))
-    assertThat(live && ['/api/profile','/api/payday','/api/refresh','/api/bills','/api/templates','/api/bank/match'].includes(path),409,'Finish the private bank review in Accounts first.');
+    assertThat(live && ['/api/profile','/api/coach','/api/payday','/api/refresh','/api/bills','/api/templates','/api/bank/match'].includes(path),409,'Finish the private bank review in Accounts first.');
   if(state.reviewTrial && path==='/api/planning') throw new RequestError(409,'Erase your practice review before switching accounts.');
   if(live && path==='/api/bank/feed' && request.method==='GET') {
     projectBills(state,now);
@@ -381,7 +442,21 @@ async function dispatch(request,env) {
     throw new RequestError(404,'Route not found.');
   }
   let message;
+  const originalSource=state.planning.source, originalAccount=state.planning.primaryAccountId;
   switch(path) {
+    case '/api/coach': {
+      assertThat(expectedMember===user.id,401,'Your sign-in changed. Reopen your plan.');
+      if(f.tab==='income' && f.income!==null) {
+        const {plan,feed}=await planSnapshot(env,user.id,state,now);
+        assertThat(feed?.connected && feed.asOf && feed.asOf===f.expectedAsOf && feed.payday?.accountId===state.planning.primaryAccountId &&
+          feed.payday.newIds.length===0 && bankLifetime(plan,feed)>0 && !plan.paydayReview && !plan.creditHoldReasons.length,
+          409,'Refresh your bank data and review any posted pay in Payday manager before saving an estimate.');
+      }
+      saveCoach(state,f,now);
+      message=f.tab==='income'?(f.income?'Paycheck estimate saved.':'Paycheck estimate removed.'):
+        f.tab==='essentials'?'Essentials budget updated.':'Personal preferences updated.';
+      break;
+    }
     case '/api/payday': {
       // Only the next date can be changed here. A stale tab must not acknowledge
       // a different deposit or overwrite a change made in Plan settings.
@@ -402,6 +477,7 @@ async function dispatch(request,env) {
           409,'The bank data changed or expired. Wait for the update before confirming payday.');
         state.feedCache.paydayIds=[];
       }
+      if(feed.payday.newIds.length || date!==state.profile.nextPayday) clearExpectedPay(state);
       state.profile.nextPayday=date;
       message='Next expected payday confirmed.';
       break;
@@ -464,6 +540,8 @@ async function dispatch(request,env) {
     }
     default:throw new RequestError(404,'Route not found.');
   }
+  if(originalSource!==state.planning.source || originalAccount!==state.planning.primaryAccountId ||
+    (state.coach?.income && state.coach.income.date!==state.profile.nextPayday)) clearExpectedPay(state);
   projectBills(state,now);
   state.decision=null;
   addEvent(state,now,message);

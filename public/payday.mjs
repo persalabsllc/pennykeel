@@ -1,3 +1,4 @@
+import {paycheckPanel} from "./paycheck.mjs";
 const cadence = {weekly:"Weekly",biweekly:"Every two weeks",semimonthly:"Twice a month",monthly:"Monthly"};
 const plus = (date,days) => new Date(Date.parse(date)+days*86400000).toISOString().slice(0,10);
 const full = {month:"short",day:"numeric",year:"numeric"};
@@ -67,7 +68,7 @@ function posted({pay,saved,partial},bank,{esc,usd,when,nav}) {
   </section>`;
 }
 
-function paydayForm(p,pay,saved,{esc,when,action,err}) {
+function paydayForm(p,pay,saved,{esc,when,action,err},hasEstimate) {
   const earliest=plus(pay.through,1), latest=plus(pay.through,365);
   const date=!p.paydayReview && saved>=earliest && saved<=latest ? saved : "";
   const prompt=pay.newIds.length ? "Check the deposits above and confirm the next check you still expect. Extras are paused until you review." :
@@ -87,7 +88,7 @@ function paydayForm(p,pay,saved,{esc,when,action,err}) {
       ${err}
       <button class="btn" type="submit">Confirm next payday</button>
     </form>
-    <p class="small">Updates your plan’s date. Future income only counts as available cash once it posts.</p>
+    <p class="small">${hasEstimate?"Changing the date or confirming posted pay clears this estimate. ":""}Future income only counts as available cash once it posts.</p>
   </section>`;
 }
 
@@ -160,15 +161,17 @@ export function paydayPage(p,bank,state,ui) {
   const snapshot=paySnapshot(p,bank,state);
   if(!snapshot) return title+section("Pay history",note("Posted pay will appear here once checking activity is available.")+nav("accounts","Review accounts →"));
   const {pay,saved}=snapshot, date=state.profile.nextPayday;
+  const personal=state.coach?.personal;
+  const manual=personal?.changingJobs || (personal?.payType && personal.payType!=="regular") || state.coach?.income;
   const next=saved ? `<section class="panel pd-next"><h2>Next payday</h2>
     ${ui.line("Saved date",date ? ui.when(date,full) : "Not set")}
     ${pay.newIds.length ? note("You have posted pay to review once the bank update is complete.") : ""}
-  </section>` : paydayForm(p,pay,date,ui);
+  </section>` : paydayForm(p,manual?{...pay,sources:[]}:pay,date,ui,!!state.coach?.income);
   const split=saved ? `<section class="panel pd-cash"><h2>Allocation on hold</h2>
     ${note("Payday confirmation and spending amounts will be available once your balance and activity are up to date.")}
     ${nav("plan","Review your plan →")}</section>` : cash(p,ui);
   return title+`<div class="pd-grid">
-    <div class="stack pd-main">${posted(snapshot,bank,ui)}${next}</div>
+    <div class="stack pd-main">${posted(snapshot,bank,ui)}${next}${paycheckPanel(p,state,ui)}</div>
     ${split}${pay.sources.length||pay.hasReversal ? history(snapshot,ui):""}
   </div>`;
 }

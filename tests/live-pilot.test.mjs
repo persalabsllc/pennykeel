@@ -403,6 +403,88 @@ test('fresh live data is required to start, rechecks update one summary and keep
     assert.equal(await DB.prepare('SELECT count(*) AS n FROM '+table).first('n'),0);
 });
 
+async function coachFixture(t) {
+  const f=await fixture(t);
+  await f.enroll();
+  await f.ok('pilot/start',start);
+  const member={'X-PennyKeel-Member':f.env.PENNYKEEL_LIVE_MEMBER_ID};
+  const save=async(state,fields,expected=200)=>{
+    const {status,data}=await f.request('coach',{
+      version:state.coach?.version??0,expectedSource:'live',expectedChecking:state.planning.primaryAccountId,
+      expectedPayday:state.profile.nextPayday,expectedEssentials:state.profile.essentialsCents,
+      expectedAsOf:state.decision.transactionsSyncedAt,...fields
+    },member);
+    assert.equal(status,expected,data.error);
+    return data;
+  };
+  return {...f,save,initial:await f.ok('state')};
+}
+
+test('live personal settings, essential costs and estimated pay stay inside the sealed household',async t=>{
+  const {bank,ok,denied,snapshot,save,initial}=await coachFixture(t);
+  const personal={nickname:'Finch',tone:'warm',employer:'Glassworks',changingJobs:true,nextEmployer:'Bookbindery',
+    changeDate:'2027-03-19',payType:'draw',commuteMiles:18,priority:'Cover transit',commitments:'Studio supplies'};
+  const essentials={gasCents:5600,groceriesCents:16800,otherCents:2800};
+  const income={date:profile.nextPayday,followingDate:'2027-03-31',label:'Spring draw',
+    baseCents:120000,commissionCents:35000,otherCents:1500,lowCents:120000,highCents:175000};
+  bank.calls.length=0;
+  await denied('coach',{tab:'about',personal},401);
+  const about=await save(initial,{tab:'about',personal});
+  await save(initial,{tab:'about',personal:{...personal,tone:'direct'}},409);
+  const budget=await save(about,{tab:'essentials',essentials});
+  assert.equal(budget.profile.essentialsCents,25200);
+  const full=await save(budget,{tab:'income',income});
+  assert.deepEqual(full.coach,{version:3,personal,essentials,income});
+  assert.equal(full.decision.paycheck.incomeCents,156500);
+  // The preview covers the 25 days through March 31. Each category is
+  // prorated from its 14-day budget and the old flat budget is replaced.
+  const p=full.decision.paycheck;
+  assert.deepEqual([p.gasCents,p.groceriesCents,p.otherCents,p.essentialsCents],[10000,30000,5000,45000]);
+  for(const key of ['availableCents','safeToSpendCents','savingsCents','investingCents','debtCents'])
+    assert.equal(full.decision[key],budget.decision[key],key);
+  assert.deepEqual((await ok('state')).coach,full.coach);
+  const raw=await snapshot();
+  assert.ok(raw.privateBank.box);
+  assert.equal(raw.coach,undefined);
+  assert.doesNotMatch(JSON.stringify(raw),/Finch|Glassworks|Bookbindery|Cover transit|Studio supplies|Spring draw/);
+  assert.deepEqual(bank.calls,[]);
+  await ok('pilot/erase',{confirm:true});
+  assert.equal((await ok('state')).coach,undefined);
+});
+
+test('live pay estimates expire with stale balances and pause when payroll may already be in checking',async t=>{
+  const {bank,ok,save,initial}=await coachFixture(t);
+  const entry={tab:'income',income:{date:'2027-03-09',followingDate:'2027-03-23',
+    baseCents:142500,commissionCents:0,otherCents:0}};
+  const planned=await save(initial,entry);
+  assert.equal(planned.decision.paycheck.incomeCents,142500);
+  t.mock.timers.tick(16*60000);
+  assert.equal((await ok('plan')).paycheck,undefined);
+  await save(planned,entry,409);
+  const credit={...bank.debit,name:'Orchard Payroll',amount:-1425,pending:true,
+    transaction_id:'raw-provider-expected',personal_finance_category:{primary:'INCOME',detailed:'INCOME_WAGES'}};
+  bank.activity.push(credit);
+  const pending=await ok('run',{});
+  assert.equal(pending.decision.paycheck,undefined);
+  assert.ok(pending.decision.paycheckHold);
+  assert.equal(pending.decision.paydayReview,false);
+  await save(planned,entry,409);
+  t.mock.timers.tick(60000);
+  bank.activity.push({...credit,pending:false,pending_transaction_id:credit.transaction_id,transaction_id:'raw-provider-arrived'});
+  bank.accounts[0].balances.available+=1425;
+  const posted=await ok('run',{});
+  assert.equal(posted.decision.paydayReview,true);
+  assert.equal(posted.decision.paycheck,undefined);
+  await save(posted,entry,409);
+  const feed=await ok('bank/feed?source=live');
+  const confirmed=await ok('payday',{source:'live',primaryAccountId:posted.planning.primaryAccountId,asOf:feed.asOf,
+    expectedPayday:entry.income.date,reviewIds:feed.payday.newIds,nextPayday:entry.income.followingDate});
+  assert.equal(confirmed.coach.income,null);
+  assert.equal(confirmed.decision.availableCents,292500);
+  assert.equal(confirmed.decision.paycheck,undefined);
+  assert.equal((await ok('state')).coach.income,null);
+});
+
 test('a new posted paycheck pauses extras until the current deposit and next date are reviewed',async t=>{
   const {env,bank,ok,denied,enroll,snapshot}=await fixture(t);
   const feed=()=>ok('bank/feed?source=live');

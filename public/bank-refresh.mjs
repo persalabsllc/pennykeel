@@ -48,7 +48,7 @@ export function holdForUpdate(p, allowPreview) {
   if (!p) return p;
   return {...p, status:"hold", previewOnly:true,
     previewForecast:allowPreview ? p.previewForecast ?? p.forecast : null,
-    forecast:null, stressLow:null, modelReason:null, safeToSpendCents:0,
+    forecast:null, paycheck:null, paycheckHold:null, stressLow:null, modelReason:null, safeToSpendCents:0,
     savingsCents:0, investingCents:0, debtCents:0, monthlyFunRemainingCents:0,
     monthlyFunCents:p.monthlyFunSpentCents, futureReserveCents:0,
     creditFlags:p.creditFlags?.map(f=>({...f, suggestedCents:0})),

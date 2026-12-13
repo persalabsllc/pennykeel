@@ -191,6 +191,16 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
   const stress=forecast && pay.amountCents ? simulate(forecast,{...pay,scenario:'stress'}) : null;
   const safeBase=forecast&&!pay.early?Math.max(0,Math.min(protectedSurplus,stress?.headroomCents??Infinity)):0;
   const futureReserveCents=stress?Math.max(0,protectedSurplus-safeBase):0;
+  // Keep the existing downside cap and early-pay guard even if a new job
+  // makes past pay unreliable. Never project that employer's checks in the
+  // UI or briefing. A saved estimate is evaluated separately after funding.
+  const personal=state.coach?.personal;
+  const manualPay=!!(state.coach?.income || personal?.changingJobs || personal?.payType && personal.payType!=='regular');
+  if(calendar && manualPay) {
+    calendar.pattern=null;
+    calendar.manualPay=true;
+    if(pay.early) calendar.confirmPayday=true;
+  }
   const eligibleCredit=creditFlags.filter(f=>{
     if(linkedBills(f).length) return false;
     if(f.status!=='verified' || f.type!=='collection') return false;
@@ -221,7 +231,7 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
   const plan={source,status:issues.length?'hold':'ready',engine:'policy',asOf:now,observedAt:primary?.observedAt??null,periodEnd:end,month,providerUpdatedAt:feed?.providerUpdatedAt??null,transactionsSyncedAt:feed?.asOf??null,
     ...(calendar && !forecast && source==='live' ? {previewOnly:true,previewForecast:calendar} : {}),
     forecast,protectThrough,delayDays:PAY_DELAY_DAYS,futureReserveCents,paydayReview:newPay||!!pay?.early,
-    stressLow:stress?{date:stress.low.date,amountCents:stress.low.lowCents,firstBreach:stress.breach?.date??null}:null,
+    stressLow:!manualPay && stress?{date:stress.low.date,amountCents:stress.low.lowCents,firstBreach:stress.breach?.date??null}:null,
     availableCents:amountAvailable,cushionCents:p.cushionCents,essentialsCents:daily===null?null:essentials(protectThrough),
     essentialsBasis:dollarsKnown(p.essentialsCents)?'household':'categorized_history',billsReservedCents:committed(protectThrough),pendingOutflowCents:pendingOutflow,creditPaymentsReservedCents,shortfallCents:amountAvailable===null||daily===null||p.cushionCents===null?0:Math.max(0,-protectedSurplus),
     safeToSpendCents:spendNow,monthlyFunCents:trends.fun+monthlyRemaining,monthlyFunSpentCents:trends.fun,
