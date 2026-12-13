@@ -3,33 +3,32 @@ import {bankLifetime} from '../public/bank-refresh.mjs';
 import {structuredReply, ResponseFailure} from './responses.mjs';
 
 const focuses = {
-  today: 'Identify the most important constraint or priority before the next payday.',
-  spending: 'Explain what limits near-term fun spending and how the monthly allowance relates to it.',
-  payday: 'Discuss sensitivity to a smaller, delayed paycheck. If there is no stress test, explain that uncertainty.'
+  today: 'The app shows checking and the allowance through payday. Explain the biggest constraint on that allowance.',
+  spending: 'The app shows the near-term and monthly allowances. Explain what limits optional spending.',
+  payday: 'The app shows the stress test result if available. Explain the risk of a smaller, delayed paycheck.'
 };
 const instructions = [
-  'Explain an existing read-only household cash plan. Speak directly to the person in plain English.',
-  'Use only facts in the input. Return a concise explanation in summary and a specific item to verify in watch.',
-  'Use at most two short sentences per field. No markdown, links, payment instructions, products or trades.',
-  'Never recalculate or change the plan. Do not promise future income or imply that any payment was made.',
-  'The fun allowance through payday is part of the remaining monthly fun budget. They do not add together.',
-  'Checking is before reserves. A gap is relative to the cushion and reserves, not necessarily an overdraft.',
-  'The stress scenario is hypothetical, with the next paycheck three days late and a quarter smaller.',
-  'Amounts are US cents. For any money, date or count use a listed placeholder, e.g. {funThroughPayday}.',
-  'Use only the short placeholder names without a prefix. The app inserts exact values and currency symbols.',
-  'Do not write any numbers or dates yourself. If a value is missing, omit it.'
+  'Explain an existing read-only household cash plan in plain English. Address the person directly.',
+  'In summary choose the most important reason from the available options for this plan and focus. Prioritize a gap when it constrains spending.',
+  'The app supplies all financial statements and exact figures. Amounts in the input are in cents.',
+  'In watch, give a specific check in under twenty words. Ask the person to verify something observable, like when a deposit posts or whether a debit has cleared.',
+  'Do not ask them to compare totals, recalculate a gap or check the plan itself. Use only facts in the input.',
+  'Leave all amounts, counts, dates and spending limits to the app. No digits, spelled-out numbers, placeholders or field names.',
+  'The app lists bills needing review separately. Do not repeat those tasks or infer any bill deadlines or payment status.',
+  'Never recalculate the plan, promise future income or suggest a payment, product or trade. No markdown or links.',
+  'The only allowance for extras through payday is funThroughPayday, which is part of remainingMonthlyFun.',
+  'Checking is the balance before reserves. Reserves are planned costs, not proof cash was set aside.',
+  'A gap assumes no new deposits through reservesThrough and includes the cushion. It does not imply an overdraft.',
+  'The stress scenario is hypothetical, with the next paycheck late and smaller than usual.'
 ].join(' ');
 
 // This is the entire model input. No transaction, account, credit, profile or
 // bill object (including user-entered labels) crosses the provider boundary.
 function factsFor({plan:p,state}) {
-  const count=kind=>p.actions.filter(a=>a.decision===kind).length;
   const goal=state.profile.goal;
   return {
     goal:['stability','balanced','growth'].includes(goal)?goal:'unspecified',
     today:p.forecast.days[0].date, nextPayday:p.periodEnd, reservesThrough:p.protectThrough,
-    billCounts:{fundedDueSoon:count('pay'), needVerification:count('verify'),
-      inProgress:p.actions.filter(a=>a.inFlight && a.decision!=='paid').length},
     amountsInCents:{
       checking:p.availableCents, reservedForBills:p.billsReservedCents, livingCosts:p.essentialsCents,
       cushion:p.cushionCents, pendingDebits:p.pendingOutflowCents, gap:p.shortfallCents,
@@ -58,55 +57,53 @@ const dollars=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const dates=new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
 const dayLabel=day=>dates.format(new Date(day+'T12:00:00Z'));
 
-// Use one allowlist for both the provider's schema and our own renderer.
-// Unknown dates, counts and amounts must never be inferred from model text.
-function referenceValues(facts) {
-  const values=new Map();
-  for(const [name,cents] of Object.entries(facts.amountsInCents))
-    if(Number.isSafeInteger(cents)) values.set(name,dollars.format(cents/100));
-  for(const [name,count] of Object.entries(facts.billCounts))
-    if(Number.isSafeInteger(count)) values.set(name,String(count));
-  for(const name of ['today','nextPayday','reservesThrough']) values.set(name,dayLabel(facts[name]));
-  if(facts.stressScenario?.lowDate) values.set('lowDate',dayLabel(facts.stressScenario.lowDate));
-  return values;
-}
-function briefingSchema(values) {
-  const pattern='^(?:[^0-9{}$%<>@]|\\{(?:'+[...values.keys()].join('|')+')\\})+$';
-  const field={type:'string',pattern};
-  return {type:'object',additionalProperties:false,required:['summary','watch'],properties:{summary:field,watch:field}};
-}
-function renderText(text,values) {
-  if(typeof text!=='string') throw new ResponseFailure('format');
-  const clean=text.replace(/[\t\r\n ]+/g,' ').trim();
-  if(!clean || clean.length>420 || /[\p{N}\p{Sc}\p{C}<>@%]|https?:|www\./iu.test(clean))
-    throw new ResponseFailure('format');
-  const result=clean.replace(/\{([a-zA-Z]+)\}/g,(_,key)=>{
-    if(!values.has(key)) throw new ResponseFailure('reference');
-    return values.get(key);
-  });
-  if(/[{}]/.test(result)) throw new ResponseFailure('reference');
-  return result;
+const money=cents=>dollars.format(cents/100);
+
+// Even a valid dollar placeholder can be given the wrong meaning. Build the
+// complete financial statements here, with the model limited to commentary.
+function planFigures({amountsInCents:a,stressScenario:stress,nextPayday},focus) {
+  const payday=dayLabel(nextPayday);
+  if(focus==='spending')
+    return `Your allowance for extras through ${payday} is ${money(a.funThroughPayday)}. That’s part of the ${money(a.remainingMonthlyFun)} remaining this month.`;
+  if(focus==='payday')
+    return !stress ? `Your next expected payday is ${payday}. There isn’t enough reliable pay history to model a delayed check.` :
+      `If your next check arrives three days late and a quarter smaller, the forecast ${stress.fallsBelowCushion?'dips below':'stays at or above'} your ${money(a.cushion)} cushion. The projected low is on ${dayLabel(stress.lowDate)}.`;
+  return `Your checking balance is ${money(a.checking)}. Your plan allows ${money(a.funThroughPayday)} for extras through ${payday}.`;
 }
 
-// This path runs on the checked snapshot without a retry or another bank read.
-function planSummary(facts,focus,values) {
-  const {amountsInCents:a,billCounts:b,stressScenario:stress}=facts;
-  const v=name=>values.get(name);
-  let summary;
-  if(focus==='spending') {
-    summary=`Your spending allowance through ${v('nextPayday')} is ${v('funThroughPayday')}. That’s part of the ${v('remainingMonthlyFun')} remaining this month.`;
-  } else if(focus==='payday') {
-    summary=!stress ? `Your next expected payday is ${v('nextPayday')}. There isn’t enough reliable pay history to model a delayed check.` :
-      `If your next check arrives three days late and a quarter smaller, the forecast ${stress.fallsBelowCushion?'dips below':'stays at or above'} your ${v('cushion')} cushion. The projected low is on ${v('lowDate')}.`;
-  } else {
-    summary=`Your plan reserves ${v('reservedForBills')} for bills and ${v('livingCosts')} for living costs through ${v('reservesThrough')}.`;
-    if(b.fundedDueSoon) summary+=` ${b.fundedDueSoon} funded ${b.fundedDueSoon===1?'bill is':'bills are'} due soon.`;
-  }
-  const watch=a.gap>0 ? `Your plan is ${v('gap')} short of covering reserves and the ${v('cushion')} cushion. Check the bill register and pending debits.` :
-    b.needVerification ? `Review ${b.needVerification===1?'the bill':v('needVerification')+' bills'} marked “Review first” in the bill register.` :
-    b.inProgress || a.pendingDebits ? 'Check which pending payments have posted before making another payment.' :
-    'Confirm the next deposit has posted before counting it as spending money.';
-  return {summary,watch};
+function insightsFor({amountsInCents:a,reservesThrough,stressScenario:stress},focus) {
+  const through=dayLabel(reservesThrough);
+  // Order also determines which fact appears if the provider is unavailable.
+  const insights=new Map();
+  if(a.gap>0) insights.set('gapWithoutDeposits',
+    `Without another deposit by ${through}, checking would be ${money(a.gap)} short of covering planned costs and keeping your ${money(a.cushion)} cushion.`);
+  if(a.pendingDebits>0) insights.set('pendingDebits',
+    `The plan accounts for ${money(a.pendingDebits)} in pending debits that may still reduce your balance.`);
+  if(a.heldForLater>0) insights.set('futureReserve',
+    `Your plan holds back ${money(a.heldForLater)} for later expenses in the forecast.`);
+  if(focus!=='payday' && stress?.fallsBelowCushion) insights.set('paycheckRisk',
+    `If your paycheck arrives three days late and a quarter smaller, checking could dip below your ${money(a.cushion)} cushion.`);
+  if(a.reservedForBills>0 || a.livingCosts>0) insights.set('plannedCosts',
+    `Planned reserves through ${through} include ${money(a.reservedForBills)} for bills and ${money(a.livingCosts)} for living costs.`);
+  if(a.cushion>0 && !(focus==='payday' && stress)) insights.set('checkingCushion',`The plan aims to keep ${money(a.cushion)} in checking after expenses.`);
+  insights.set('incomeTiming','Expected pay won’t increase your spending allowance until the deposit posts.');
+  return insights;
+}
+
+function briefingSchema(insights) {
+  return {type:'object',additionalProperties:false,required:['summary','watch'],properties:{
+    summary:{type:'string',enum:[...insights.keys()]},
+    watch:{type:'string',pattern:'^[^0-9{}$%<>@]{1,200}$'}
+  }};
+}
+function commentary(text) {
+  if(typeof text!=='string') throw new ResponseFailure('format');
+  const clean=text.replace(/[\t\r\n ]+/g,' ').trim();
+  if(!clean || clean.length>200 || /[\p{N}\p{Sc}\p{C}<>@%]|https?:|www\./iu.test(clean))
+    throw new ResponseFailure('format');
+  if(/[{}]|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[a-z]+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|dollars?|cents?|percent)\b/i.test(clean))
+    throw new ResponseFailure('reference');
+  return clean;
 }
 
 export async function requestBriefing(env,db,user,form,readPlan) {
@@ -123,15 +120,17 @@ export async function requestBriefing(env,db,user,form,readPlan) {
     return context;
   };
   const facts=factsFor(await current());
-  const values=referenceValues(facts);
+  const figures=planFigures(facts,form.focus);
+  const insights=insightsFor(facts,form.focus);
   let briefing;
   try {
     await limitRequests(db,'analyst/'+user.id,3600,6);
-    const reply=await structuredReply(env,{name:'cash_plan_briefing',schema:briefingSchema(values),
+    const reply=await structuredReply(env,{name:'cash_plan_briefing',schema:briefingSchema(insights),
       maxOutputTokens:700,timeoutMs:22000,input:facts,
-      instructions:[instructions,focuses[form.focus],'Allowed placeholders',...[...values.keys()].map(k=>'{'+k+'}')].join(' ')});
+      instructions:instructions+' '+focuses[form.focus]});
     if(!reply || Object.keys(reply).sort().join()!=='summary,watch') throw new ResponseFailure('format');
-    briefing={engine:'openai',summary:renderText(reply.summary,values),watch:renderText(reply.watch,values)};
+    if(!insights.has(reply.summary)) throw new ResponseFailure('reference');
+    briefing={engine:'openai',summary:figures+' '+insights.get(reply.summary),watch:commentary(reply.watch)};
   } catch (error) {
     const limited=error instanceof RequestError && error.code===429;
     if(!limited && !(error instanceof ResponseFailure)) throw error;
@@ -142,7 +141,10 @@ export async function requestBriefing(env,db,user,form,readPlan) {
       if(limited) throw error;
       throw new RequestError(503,'The AI briefing is unavailable. Reload PennyKeel for a plan summary.');
     }
-    briefing={engine:'plan',reason,...planSummary(facts,form.focus,values)};
+    const watch=facts.amountsInCents.pendingDebits
+      ? 'Check which pending payments have posted before making another payment.'
+      : 'Confirm the next deposit has posted before counting it as spending money.';
+    briefing={engine:'plan',reason,summary:figures+' '+insights.values().next().value,watch};
   }
   await current();
   return {snapshot:form.snapshot,focus:form.focus,...briefing};

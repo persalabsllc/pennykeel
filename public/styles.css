@@ -1055,6 +1055,13 @@ dialog .actions {
   padding-top: .9rem;
   border-top: 1px solid var(--line);
 }
+.briefing-bills .quiet {
+  min-height: 44px;
+  flex-shrink: 0;
+}
+.briefing-bills .row {
+  align-items: flex-start;
+}
 .briefing-watch {
   padding: .1rem 0 .1rem .8rem;
   border-left: 3px solid var(--sage);

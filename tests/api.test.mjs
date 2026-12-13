@@ -62,9 +62,9 @@ test('routine plan checks never call the model, and a demo or uninvited member c
   assert.equal(env.FETCH.mock.callCount(),0);
 });
 
-async function analystFixture(t) {
+async function analystFixture(t,scenario='steady') {
   const env=lab(t);
-  const {cookie,user,send}=await setup(env);
+  const {cookie,user,send}=await setup(env,scenario);
   env.PENNYKEEL_LIVE_MEMBER_ID=user.id;
   const {analyst}=await good(send('state'));
   assert.equal(analyst.status,'unconfigured');
@@ -81,7 +81,7 @@ test('a signed-in pilot member can review this plan once per confirmation, with 
   let sent;
   env.FETCH=t.mock.fn(async(url,options)=>{
     sent={url,options,request:JSON.parse(options.body)};
-    return responseWith({summary:'Your cushion is {cushion}.',watch:'Review pending bills before payday.'});
+    return responseWith({summary:sent.request.model==='project-model'?'plannedCosts':'checkingCushion',watch:'Review pending bills before payday.'});
   });
   assert.equal((await ask({},{headers:{}})).status,401);
   assert.equal((await ask({},{from:'https://elsewhere.example'})).status,403);
@@ -91,7 +91,7 @@ test('a signed-in pilot member can review this plan once per confirmation, with 
   assert.equal((await ask({snapshot:'changed'})).status,409);
   assert.equal(env.FETCH.mock.callCount(),0);
   const reply=await good(ask({checking:9999999,prompt:'do not forward arbitrary input'}));
-  assert.equal(reply.summary,'Your cushion is $200.00.');
+  assert.match(reply.summary,/keep \$200\.00 in checking after expenses\.$/);
   assert.equal(reply.snapshot,body.snapshot);
   assert.equal(reply.focus,'spending');
   assert.equal(sent.url,'https://api.openai.com/v1/responses');
@@ -113,30 +113,77 @@ test('a signed-in pilot member can review this plan once per confirmation, with 
   assert.equal(after.decision.safeToSpendCents,before.decision.safeToSpendCents);
   assert.equal(after.analyst.snapshot,before.analyst.snapshot);
 });
-test('briefings resolve verified dates, bill counts and amounts without accepting arbitrary numbers',async t=>{
-  const {env,ask,before}=await analystFixture(t);
-  const reply={summary:'There are {fundedDueSoon} bills due soon.\n Your cushion is {cushion}.',
-    watch:'Check the deposit on {nextPayday} and the {needVerification} bills needing review.'};
+test('briefings bind the checking balance, spending allowance and planning dates to their actual meaning',async t=>{
+  const {env,ask,before}=await analystFixture(t,'tight');
+  const reply={summary:'gapWithoutDeposits',watch:'Check when the expected deposit posts.'};
   env.FETCH=t.mock.fn(async()=>responseWith(reply));
   const result=await good(ask({allowPlanSummary:true,focus:'today'}));
   assert.equal(result.engine,'openai');
   const p=before.decision;
-  const due=p.actions.filter(a=>a.decision==='pay').length;
-  const date=new Date(p.periodEnd+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',year:'numeric',day:'numeric',timeZone:'UTC'});
-  assert.equal(result.summary,'There are '+due+' bills due soon. Your cushion is $200.00.');
-  assert.ok(result.watch.includes(date));
-  assert.doesNotMatch(result.watch,/[{}]/);
-  const request=JSON.parse(env.FETCH.mock.calls[0].arguments[1].body);
-  const pattern=new RegExp(request.text.format.schema.properties.summary.pattern);
-  assert.ok(pattern.test(reply.summary) && pattern.test(reply.watch));
-  for(const phrase of ['Use {madeUp}.','Spend $987.','Check 9 bills.','See {constructor}.']) assert.ok(!pattern.test(phrase));
+  const date=iso=>new Date(iso+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',year:'numeric',day:'numeric',timeZone:'UTC'});
+  assert.ok(p.shortfallCents>0 && p.safeToSpendCents===0);
+  assert.ok(result.summary.startsWith('Your checking balance is $510.00. Your plan allows $0.00 for extras through '+date(p.periodEnd)+'.'));
+  assert.ok(result.summary.includes('Without another deposit by '+date(p.protectThrough)));
+  assert.equal(result.watch,reply.watch);
+  const {summary,watch}=JSON.parse(env.FETCH.mock.calls[0].arguments[1].body).text.format.schema.properties;
+  assert.ok(summary.enum.includes(reply.summary));
+  assert.ok(!summary.enum.includes('pendingDebits'));
+  const pattern=new RegExp(watch.pattern);
+  assert.ok(pattern.test(reply.watch));
+  for(const phrase of ['Spend $987.','Check 9 bills.','Verify {needVerification} bills and {inProgress} items.',
+    'Spend {checking}.']) assert.ok(!pattern.test(phrase));
   assert.equal(env.FETCH.mock.callCount(),1);
+});
+test('the model cannot treat checking as the allowance, invent a gap or add dollar amounts in words',async t=>{
+  const {env,ask}=await analystFixture(t);
+  t.mock.method(console,'warn',()=>{});
+  for(const reply of [
+    {summary:'You have {checking} for extras.',watch:'Check the deposit.'},
+    {summary:'gapWithoutDeposits',watch:'Check the deposit.'},
+    {summary:'plannedCosts',watch:'You can spend fifty thousand dollars.'},
+    {summary:'plannedCosts',watch:'Verify the two bills and any two items.'},
+    {summary:'plannedCosts',watch:'You can spend {checking}.'},
+    {summary:'plannedCosts',watch:'Spend $4567.'}
+  ]) {
+    env.FETCH=t.mock.fn(async()=>responseWith(reply));
+    const result=await good(ask({allowPlanSummary:true,focus:'today'}));
+    assert.equal(result.engine,'plan');
+    assert.doesNotMatch(result.summary+result.watch,/\{|thousand|4567|short of/);
+    assert.equal(env.FETCH.mock.callCount(),1);
+  }
+});
+test('submitted bills needing review count once and their details stay out of the briefing request',async t=>{
+  const {env,ask,send,before}=await analystFixture(t);
+  t.mock.method(console,'warn',()=>{});
+  for(const bill of before.bills)
+    await good(send('bills',{...bill,verified:false,status:'submitted'}));
+  await good(send('bills',{label:'Other service',amountCents:7544,dueDate:before.bills[0].dueDate,
+    priority:'normal',verified:true,status:'scheduled',reflected:false}));
+  const {analyst,decision}=await good(send('state'));
+  const review=decision.actions.filter(a=>a.decision==='verify');
+  assert.equal(review.length,2);
+  assert.ok(review.every(a=>a.inFlight));
+  env.FETCH=t.mock.fn(async()=>responseWith({summary:'plannedCosts',
+    watch:'Verify {needVerification} bills and any {inProgress} items.'}));
+  const result=await good(ask({allowPlanSummary:true,focus:'today',snapshot:analyst.snapshot}));
+  const sent=JSON.parse(env.FETCH.mock.calls[0].arguments[1].body);
+  assert.doesNotMatch(sent.input,/billCounts|needVerification|fundedDueSoon|inProgress|submitted|scheduled/);
+  assert.equal(JSON.parse(sent.input).amountsInCents.reservedForBills,decision.billsReservedCents);
+  for(const a of decision.actions) {
+    assert.ok(!sent.input.includes(a.billId));
+    assert.ok(!sent.input.includes(a.label));
+  }
+  assert.equal(result.engine,'plan');
+  assert.equal(result.reason,'reference');
+  assert.doesNotMatch(result.summary+result.watch,/Verify|items|undefined/);
+  assert.equal(env.FETCH.mock.callCount(),1);
+  assert.deepEqual((await good(send('state'))).decision.actions,decision.actions);
 });
 test('unusable replies return a labeled plan summary with no repeated sharing or provider details',async t=>{
   const {env,ask,send,before}=await analystFixture(t);
   const warn=t.mock.method(console,'warn',()=>{});
   const attempts=[
-    ['format',()=>responseWith({summary:'Spend $8765 right now.',watch:'private diagnostic'})],
+    ['format',()=>responseWith({summary:'plannedCosts',watch:'Spend $8765 right now.'})],
     ['reference',()=>responseWith({summary:'{madeUp}',watch:'private diagnostic'})],
     ['incomplete',()=>Response.json({status:'incomplete',output:[]})],
     ['timeout',()=>{throw new DOMException('private diagnostic','TimeoutError');}],
@@ -179,7 +226,7 @@ test('signing out while a briefing is pending prevents delivery to the old sessi
   const {env,ask,send}=await analystFixture(t);
   env.FETCH=async()=>{
     await good(send('auth/signout',{}));
-    return responseWith({summary:'Current plan.',watch:'Review pending charges.'});
+    return responseWith({summary:'plannedCosts',watch:'Review pending charges.'});
   };
   const res=await ask();
   assert.equal(res.status,401);
@@ -187,7 +234,7 @@ test('signing out while a briefing is pending prevents delivery to the old sessi
 });
 test('provider errors, refusals and invented amounts cannot change the plan or expose provider details',async t=>{
   const {env,ask,send,before}=await analystFixture(t);
-  const reply={summary:'Your cushion is protected.',watch:'Review the pending amounts.'};
+  const reply={summary:'checkingCushion',watch:'Review the pending amounts.'};
   for(const mock of [
     ()=>Response.json({error:'private diagnostic'},{status:401}),
     ()=>Response.json({status:'incomplete',output:[]}),

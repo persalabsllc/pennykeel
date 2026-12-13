@@ -476,8 +476,8 @@ function briefingDialog() {
       <label>Briefing focus<select name="focus">${entries(briefingTopics, "today")}</select></label>
       <div class="briefing-details">
         <h3>${esc(label)}</h3>
-        <p>PennyKeel will send OpenAI your checking balance, selected plan totals, planning dates, goal, bill counts and forecast risk for this briefing.</p>
-        <p class="small muted">Names, login details, bill labels, transaction history and credit reports stay out of the request.</p>
+        <p>PennyKeel will send OpenAI your checking balance, selected plan totals, planning dates, goal and forecast risk for this briefing.</p>
+        <p class="small muted">Names, login details, individual bills, bill counts, transaction history and credit reports stay out of the request.</p>
         <p class="small muted">This can use OpenAI API credits. If AI is unavailable, PennyKeel will summarize your plan. Neither option can move money.</p>
       </div>
       ${check("consent", "I agree to share this information with OpenAI once.", false, true)}
@@ -494,6 +494,34 @@ function planSummaryNotice(reason) {
     case "incomplete": return "PennyKeel couldn’t verify the AI response.";
     default: return "The AI service is unavailable right now.";
   }
+}
+// Only the current plan supplies names, dates and links. The model never sees a bill.
+function briefingBills() {
+  const review = plan.actions.filter(item => item.decision === "verify");
+  if (!review.length) return "";
+  const bills = new Map(visibleBills().map(b => [b.id, b]));
+  const row = item => {
+    const bill = bills.get(item.billId);
+    const status = item.pendingCents > 0 ? "Pending debit"
+      : bill?.status === "paid" ? "Marked paid by you"
+      : item.inFlight && bill && bill.status !== "open" ? statuses[bill.status] : "";
+    const partial = item.postedCents > 0 && item.remainingCents < item.amountCents;
+    const reason = item.reason || "Check the statement amount and due date.";
+    const button = bill
+      ? action("bill", "Review", "quiet", idAttr(item.billId) + ' aria-label="Review ' + esc(item.label) + '"')
+      : nav("bills", "Bills");
+    return `<li class="row"><div><strong>${esc(item.label)}</strong>
+      <span class="small">${usd(item.amountCents)} total · Due ${esc(billDate(item))}</span>
+      ${partial ? `<span class="small">${usd(item.remainingCents)} remaining in your register</span>` : ""}
+      <span class="small">${status ? esc(status) + " · " : ""}${esc(reason)}</span>
+      ${item.inFlight ? '<span class="small">Check for an existing payment before paying again.</span>' : ""}
+      </div>${button}</li>`;
+  };
+  return `<div class="briefing-bills"><h3>${review.length} ${review.length === 1 ? "bill" : "bills"} to review</h3>
+    <p class="small muted">From your bill register</p>
+    ${list(review.slice(0, 3).map(row))}
+    ${review.length > 3 ? `<details class="more"><summary>Show ${review.length - 3} more</summary>${list(review.slice(3).map(row))}</details>` : ""}
+    </div>`;
 }
 async function requestBriefing(form) {
   const {snapshot, source: selected} = form.dataset;
@@ -521,7 +549,8 @@ async function requestBriefing(form) {
       ${local ? `<p class="small muted">${esc(planSummaryNotice(result.reason))} This summary comes from your current PennyKeel plan.</p>` : ""}
       <p>${esc(result.summary)}</p>
       <p class="briefing-watch"><strong>What to watch</strong> ${esc(result.watch)}</p>
-      ${local ? "" : '<p class="small muted">AI can make mistakes. Check your plan and bank records before acting.</p>'}`;
+      ${local ? "" : '<p class="small muted">AI can make mistakes. Check your plan and bank records before acting.</p>'}
+      ${briefingBills()}`;
   } catch (error) {
     if (error.status === 409 && form.isConnected) {
       closeEditor();

@@ -561,7 +561,7 @@ test('deleting one live monthly bill updates reserves and keeps other months aft
 
 test('live briefing shares only plan totals on request and discards a result if the plan changes',async t=>{
   const {env,bank,ok,request,enroll,snapshot}=await fixture(t);
-  const answer={summary:'Bills and your cushion reduce spending room.',watch:'Check pending debits before planning more spending.'};
+  const answer={summary:'pendingDebits',watch:'Check pending debits before planning more spending.'};
   const reply=()=>Response.json({status:'completed',output:[{type:'message',role:'assistant',
     content:[{type:'output_text',text:JSON.stringify(answer)}]}]});
   env.FETCH=t.mock.fn(reply);
@@ -581,13 +581,15 @@ test('live briefing shares only plan totals on request and discards a result if 
   assert.equal(env.FETCH.mock.callCount(),0);
   const result=await ask();
   assert.equal(result.status,200);
-  assert.deepEqual(result.data,{...answer,engine:'openai',snapshot:form.snapshot,focus:form.focus});
+  const summary='Your checking balance is $1,500.00. Your plan allows $109.41 for extras through Mar 17, 2027. '+
+    'The plan accounts for $15.25 in pending debits that may still reduce your balance.';
+  assert.deepEqual(result.data,{summary,watch:answer.watch,engine:'openai',snapshot:form.snapshot,focus:form.focus});
   assert.equal(env.FETCH.mock.callCount(),1);
   const [url,options]=env.FETCH.mock.calls[0].arguments;
   assert.equal(url,'https://api.openai.com/v1/responses');
   assert.equal(JSON.parse(options.body).store,false);
   assert.doesNotMatch(options.body,secrets);
-  assert.doesNotMatch(options.body,/Fixture|Maple Power|Pine Water|7463|6539|Test household|owner@example/i);
+  assert.doesNotMatch(options.body,/Fixture|Maple Power|Pine Water|7463|6539|Test household|owner@example|billCounts|needVerification/i);
   for(const id of [env.PENNYKEEL_LIVE_MEMBER_ID,before.planning.primaryAccountId,form.snapshot,...before.bills.map(b=>b.id)])
     assert.ok(!options.body.includes(id));
   assert.deepEqual((await ok('state')).decision,before.decision);
