@@ -1,6 +1,7 @@
 import {pilotPage} from "./pilot.mjs";
 import {livePanel,picker} from "./live-setup.mjs";
 import {forecastPage,wireForecast} from "./forecast.mjs";
+import {spendingPage,wireSpending,alreadyTracked} from "./spending.mjs";
 
 const brandName = "PennyKeel";
 const app = document.getElementById("app");
@@ -11,6 +12,7 @@ const views = {
   forecast: "Forecast",
   bills: "Bills",
   pilot: "Review",
+  spending: "Spending",
   activity: "Transactions",
   credit: "Credit",
   accounts: "Accounts",
@@ -391,6 +393,12 @@ function billPage() {
     `<div class="panels"><div class="stack">${section("Bills by due date", register)}${section("Monthly schedules", schedules)}</div><div class="stack">${section("Possible recurring bills", note("Confirm the due date and amount before adding a pattern from your bank.") + candidateRows)}${isSample() ? section("Try a bank update", note("Add a fictional bank event and see its effect on a bill and the spending plan.") + action("event", "Show a sample event", "smallbtn secondary")) : ""}</div></div>`
   );
 }
+function spendingContext() {
+  const templates = (state.billTemplates || []).filter(t =>
+    t.bankSource === source() || (isSample() && !t.bankSource));
+  return {intro, section, action, nav, note, when, usd, esc, accountName, source:source(),
+    primary:state.planning?.primaryAccountId, tracked:[...visibleBills(), ...templates]};
+}
 function txPage() {
   const tx = bank?.transactions || [],
     spending = bank?.spending || {};
@@ -424,7 +432,7 @@ function txPage() {
   return (
     intro(
       "Transactions",
-      source() ? action("sync", "Refresh bank data", "smallbtn secondary") : "",
+      source() ? action("sync", "Refresh bank data", "smallbtn secondary") + nav("spending","View spending →") : "",
     ) +
     `<div class="panels"><div>${section("Bank activity", (freshness ? note(freshness) : "") + rows)}</div><div class="stack">${section(
       "Spending by month",
@@ -491,6 +499,15 @@ function toggleBillDeletion(removing) {
   editor.querySelector(removing ? '[data-action="keep-bill"]' : '[data-action="delete-bill"]').focus();
   if (removing) editor.scrollTop = 0;
 }
+function setBillFrequency(form) {
+  const monthly = form.elements.recurrence.value === "monthly";
+  form.querySelector("[data-frequency]").hidden = !monthly;
+  form.querySelector("[data-monthly-status]").hidden = !monthly;
+  for (const field of [form.elements.status, form.elements.reflected]) {
+    field.disabled = monthly;
+    field.closest("label").hidden = monthly;
+  }
+}
 function showBill(id, candidate = null, creditAccount = null) {
   const existing = (state.bills || []).find((x) => x.id === id);
   if (!source()) {
@@ -502,7 +519,7 @@ function showBill(id, candidate = null, creditAccount = null) {
     return;
   }
   const b = existing || {
-    label: candidate?.merchant || creditAccount?.label || "",
+    label: candidate?.merchant?.slice(0,90).toWellFormed() || creditAccount?.label || "",
     amountCents: candidate?.amountCents,
     priority: "normal",
     status: "open",
@@ -526,9 +543,10 @@ function showBill(id, candidate = null, creditAccount = null) {
       : candidate
         ? "Confirm recurring bill"
         : "Add a bill",
-    `<div data-bill-details>${existing ? evidenceHtml(b) : ""}${creditAccount ? note("Enter the amount currently due and the due date from your creditor’s statement. This links the credit flag to the bill.") : ""}${candidate ? note("Observed about monthly. Last seen " + when(candidate.lastDate) + ". Confirm the due date from your biller.") : ""}<form id="bill" class="form" ${idAttr(existing?.id || "")} data-credit="${esc(creditAccount?.id || b.creditAccountId || "")}"><label>Bill name<input name="label" maxlength="90" value="${esc(b.label)}" required></label><div class="twocol">${moneyField("amount", "Bill amount ($)", b.amountCents)}${dateField("dueDate", "Due date", b.dueDate)}</div>${frequency}<label>Priority<select name="priority">${entries(priorities, b.priority)}</select></label><details class="more"><summary>Bank matching details</summary><label>Merchant as it appears at your bank<input name="merchant" maxlength="160" value="${esc(b.bankMerchant)}"></label><label>Account for matching<select name="account">${entries({ "": "Choose an account", ...available }, b.bankAccountId || "")}</select></label></details><label>Payment status you know<select name="status">${entries(statuses, b.status)}</select></label>${check("verified", "I checked the amount and due date.", !!b.verified)}${check("reflected", "The available bank balance already reflects this payment.", !!b.reflected)}${btns(existing ? "Save changes" : "Add to my bills")}</form>
+    `<div data-bill-details>${existing ? evidenceHtml(b) : ""}${creditAccount ? note("Enter the amount currently due and the due date from your creditor’s statement. This links the credit flag to the bill.") : ""}${candidate ? note("Observed about monthly. Last seen " + when(candidate.lastDate) + ". Confirm the due date from your biller.") : ""}<form id="bill" class="form" ${idAttr(existing?.id || "")} data-credit="${esc(creditAccount?.id || b.creditAccountId || "")}"><label>Bill name<input name="label" maxlength="90" value="${esc(b.label)}" required></label><div class="twocol">${moneyField("amount", "Bill amount ($)", b.amountCents)}${dateField("dueDate", "Due date", b.dueDate)}</div>${frequency}<label>Priority<select name="priority">${entries(priorities, b.priority)}</select></label><details class="more"><summary>Bank matching details</summary><label>Merchant as it appears at your bank<input name="merchant" maxlength="160" value="${esc(b.bankMerchant)}"></label><label>Account for matching<select name="account">${entries({ "": "Choose an account", ...available }, b.bankAccountId || "")}</select></label></details><p class="small muted" data-monthly-status hidden>Monthly bills start as unpaid. You can update each payment in Bills.</p><label>Payment status you know<select name="status">${entries(statuses, b.status)}</select></label>${check("verified", "I checked the amount and due date.", !!b.verified)}${check("reflected", "The available bank balance already reflects this payment.", !!b.reflected)}${btns(existing ? "Save changes" : "Add to my bills")}</form>
     ${existing ? billRemoval(b) : ""}</div>${existing ? deletionConfirmation(b) : ""}`,
   );
+  if (!existing) setBillFrequency(editor.querySelector("#bill"));
 }
 function templateDialog(id) {
   const t = state.billTemplates.find((x) => x.id === id);
@@ -902,11 +920,16 @@ function render() {
       action("sync","Refresh bank data","btn")));
     return;
   }
+  const spendingSelection = view === "spending" ? {
+    mode: app.querySelector('[data-mode][aria-pressed="true"]')?.dataset.mode,
+    month: app.querySelector('[data-month][aria-pressed="true"]')?.dataset.month,
+  } : null;
   app.innerHTML = shell({
       plan: planPage,
       forecast: () => forecastPage(plan,{intro,action,nav,section,note,entries,when,usd,esc}),
       bills: billPage,
       pilot: () => pilotPage(pilot,{intro,action,nav,section,note,entries,when,usd,esc,line}),
+      spending: () => spendingPage(bank,bankError,spendingContext()),
       activity: txPage,
       credit: creditPage,
       accounts: accountsPage,
@@ -915,6 +938,8 @@ function render() {
   if (needsFreshData) app.querySelector("main").setAttribute("data-current-plan", "");
   const forecast = app.querySelector("[data-forecast]");
   if (forecast) wireForecast(forecast,plan,{usd,when,line,esc});
+  const spending = app.querySelector("[data-spending]");
+  if (spending) wireSpending(spending,bank,spendingContext(),spendingSelection);
 }
 function sampleDialog() {
   if (state.connection?.enabled && !isSample()) {
@@ -1123,6 +1148,11 @@ const commands = {
   candidate: (b) => {
     const c = bank?.candidates?.find((x) => x.id === b.dataset.id);
     if (c) showBill(null, c);
+  },
+  "pattern-bill": (b) => {
+    const {primary,tracked} = spendingContext();
+    const item = bank?.spending?.patterns?.find(p => p.id === b.dataset.id && p.accountId === primary);
+    if (item && !alreadyTracked(item,tracked,primary)) showBill(null, item);
   },
   event: eventDialog,
   sample: sampleDialog,
@@ -1513,10 +1543,7 @@ document.addEventListener("change", (e) => {
   const f = e.target.form;
   if (!f) return;
   if (f.id === "bill" && e.target.name === "recurrence") {
-    const monthly = e.target.value === "monthly";
-    f.querySelector("[data-frequency]").hidden = !monthly;
-    f.elements.status.disabled = monthly;
-    f.elements.reflected.disabled = monthly;
+    setBillFrequency(f);
   }
   if (f.id === "sample-event" && e.target.name === "billId") {
     const b = visibleBills().find((b) => b.id === e.target.value);

@@ -1474,3 +1474,119 @@ dialog .actions {
     padding: .45rem .1rem;
   }
 }
+
+/* Spending */
+.spending {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+.sp-switch,
+.sp-months:not([hidden]) {
+  display: flex;
+  width: min(100%, 26rem);
+  gap: .25rem;
+}
+.sp-switch {
+  padding: .25rem;
+  border-radius: 10px;
+  background: #ecf0e7;
+}
+.sp-switch button,
+.sp-months button {
+  flex: 1 1 0;
+  min-height: 44px;
+  padding: .35rem .2rem;
+  font-size: .91rem;
+  color: var(--green);
+  font-weight: 650;
+  border: 0;
+  background: transparent;
+}
+.sp-switch button[aria-pressed="true"] {
+  background: var(--green);
+  color: white;
+  border-radius: 7px;
+}
+.sp-months button {
+  border-bottom: 2px solid var(--line);
+  font-size: .84rem;
+  color: var(--muted);
+}
+.sp-months button[aria-pressed="true"] {
+  border-color: var(--green);
+  color: var(--green);
+}
+.sp-grid {
+  display: grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.2fr);
+  gap: 1.25rem;
+  align-items: start;
+}
+.sp-grid .stack {min-width: 0; grid-template-columns: minmax(0,1fr);}
+.sp-grid h2 + .small {margin: .4rem 0 .65rem;}
+.sp-method {margin: 0 .3rem; max-width: 61ch;}
+.sp-warning {padding: .85rem 1rem; background: #fff2e4; color: #844225; border-radius: 9px;}
+.sp-item + .sp-item {border-top: 1px solid var(--line);}
+.sp-item summary {
+  position: relative;
+  padding: 1rem 1.55rem 1rem 0;
+  list-style: none;
+  cursor: pointer;
+}
+.sp-item summary::-webkit-details-marker {display: none;}
+.sp-item summary::after {
+  content: "";
+  position: absolute;
+  top: 1.35rem;
+  right: .2rem;
+  width: .46rem;
+  height: .46rem;
+  border-right: 2px solid var(--green);
+  border-bottom: 2px solid var(--green);
+  transform: rotate(45deg);
+}
+.sp-item[open] summary::after {top: 1.6rem; transform: rotate(225deg);}
+.sp-item[open] summary, .sp-item summary:hover {color: var(--green);}
+.sp-row,
+.sp-charges li,
+.sp-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: .65rem;
+  align-items: baseline;
+}
+.sp-row b, .sp-charges strong {white-space: nowrap;}
+.sp-rail, .sp-rail i {
+  display: block;
+  border-radius: 5px;
+  height: 6px;
+}
+.sp-rail {background: #ecf0e7; margin-top: .6rem;}
+.sp-rail i {background: var(--green);}
+.sp-rail .sp-refund {background: var(--sage);}
+.sp-charges {
+  padding: .25rem .75rem;
+  background: var(--paper);
+  border-radius: 8px;
+  list-style: none;
+  font-size: .9rem;
+  margin-bottom: 1rem;
+}
+.sp-charges li {padding: .6rem 0; overflow-wrap: anywhere;}
+.sp-charges li + li {border-top: 1px solid var(--line);}
+.sp-charges small {display: block; color: var(--muted); margin-top: .15rem;}
+.sp-history {padding-bottom: .6rem;}
+.sp-history .sp-charges {margin: .5rem 0;}
+.sp-foot {flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: .85rem;}
+.spending .quiet {min-height: 44px;}
+@media(max-width: 740px) {
+  .sp-grid {grid-template-columns: minmax(0,1fr);}
+  .spending .hero h2 {font-size: clamp(2.1rem, 10vw, 3rem);}
+}
+@media(max-width: 370px) {
+  .spending .panel {padding: 1rem;}
+  .sp-row, .sp-charges {font-size: .85rem;}
+  .sp-months button {font-size: .77rem;}
+}

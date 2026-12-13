@@ -135,8 +135,8 @@
   }
 }
 
-@media (max-width: 700px) {
-  .nav {display:flex; flex-wrap:wrap; justify-content:space-around; gap:0 .5rem;}
-  .navitem {min-height:44px; flex:1 0 20%; text-align:center;}
-  .navitem:nth-child(n+5) {flex-basis:28%;}
+@media (max-width: 800px) {
+  .nav {display:flex; flex-wrap:wrap; justify-content:space-around; gap:0 .35rem;}
+  .navitem {min-height:44px; flex:1 0 calc(25% - .35rem); text-align:center; font-size:clamp(.73rem,3.45vw,.9rem);}
+  .navitem:nth-child(n+5) {flex-basis:auto;}
 }

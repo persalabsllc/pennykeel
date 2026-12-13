@@ -232,3 +232,14 @@ test('derived credit details are removed on withdrawal and never mirrored into a
   await good(send('credit/disconnect',{}));
   assert.deepEqual((await good(send('plan'))).creditFlags,[]);
 });
+
+test('monthly bills can match full bank descriptions without relaxing display name validation',async t=>{
+  const {send,connected}=await setup(lab(t));
+  const bankMerchant='Monthly service '.repeat(10).trim()+'x';
+  const bill={...connected.bills[0],id:undefined,label:'Music plan',recurrence:'monthly',amountMode:'fixed',
+    bankMerchant,bankSource:'sample',bankAccountId:connected.accounts[0].id};
+  assert.equal((await send('bills',{...bill,bankMerchant:bankMerchant+'x'})).status,400);
+  assert.equal((await send('bills',{...bill,label:bankMerchant})).status,400);
+  const added=await good(send('bills',bill));
+  assert.equal(added.bills.find(b=>b.label===bill.label).bankMerchant,bankMerchant);
+});

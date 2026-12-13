@@ -153,23 +153,50 @@ export function matchBills(bills, transactions, overrides = {}, nowISO = new Dat
 }
 
 const BILL_CATEGORIES = /^(rent|utilities|loan|insurance|subscription|memberships|mortgage|telecom|bank fees|bills|credit card payment)( |$)/;
-const SHOPPING = /\b(food|restaurant|grocer|merchandise|shopping|gas station|fuel|retail|entertainment|travel|transportation)\b/;
+const SHOPPING = /\b(food|restaurants?|grocer(?:y|ies)?|merchandise|shopping|gas station|fuel|retail|entertainment|travel|transportation)\b/;
+function subscriptionSignal(tx) {
+  const category = categoryOf(tx);
+  if (/^(rent|utilities|loan|insurance|mortgage|telecom|bank fees|credit card|income|transfer|food|groceries|shopping|general merchandise|transportation)\b/.test(category)) return false;
+  // Recurrence alone is insufficient. Favor direct category signals and unambiguous service names.
+  return /\b(subscriptions?|memberships?|streaming|gyms?|fitness centers?)\b/.test(category) ||
+    /^(netflix|spotify|hulu|disney plus|youtube premium|apple music|planet fitness)( com| premium)?$|\b(subscription|membership|gym)$/.test(normalize(tx.merchant));
+}
+
 function median(values) {
   const ordered = [...values].sort((a,b) => a-b);
   const middle = Math.floor(ordered.length / 2);
   return ordered.length % 2 ? ordered[middle] : Math.round((ordered[middle - 1] + ordered[middle]) / 2);
 }
 
-export function recurringCandidates(transactions, nowISO = new Date().toISOString()) {
+export function recurringCandidates(transactions, nowISO) {
+  return recurringActivity(transactions, nowISO, false).candidates;
+}
+
+// The spending view includes possible subscriptions in categories excluded from bill suggestions.
+export function monthlyPatterns(transactions, nowISO) {
+  return recurringActivity(transactions, nowISO).patterns;
+}
+
+export function recurringActivity(transactions, nowISO = new Date().toISOString(), includePatterns = true) {
   const today = datePart(nowISO);
   const groups = new Map();
+  const refunded = new Set();
+  const latestRefund = new Map();
+  const groupKey = (tx, merchant) => 'recur:' + encodeURIComponent(tx.accountId) + ':' + encodeURIComponent(merchant);
   for (const tx of cleanTransactions(transactions, nowISO)) {
-    if (transfer(tx) || tx.pending || !normalize(tx.merchant)) continue;
-    const id = 'recur:' + encodeURIComponent(tx.accountId) + ':' + encodeURIComponent(normalize(tx.merchant));
+    if (transfer(tx) || tx.pending) continue;
+    // Preserve existing bill suggestions while withholding refunded charges from subscription estimates.
+    if (includePatterns && tx.amountCents < 0) {
+      if (reference(tx)) refunded.add(reference(tx));
+      if (isReturn(tx)) latestRefund.set(groupKey(tx, creditMerchant(tx)), tx.date);
+    }
+    const merchant = normalize(tx.merchant);
+    if (!merchant) continue;
+    const id = groupKey(tx, merchant);
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id).push(tx);
   }
-  const suggestions = [];
+  const candidates = [], patterns = [];
   for (const [id, observations] of groups) {
     const last = observations.at(-1);
     if (dayNumber(today) - dayNumber(last.date) > 45) continue;
@@ -190,23 +217,42 @@ export function recurringCandidates(transactions, nowISO = new Date().toISOStrin
     const anchor = median(sample.map(tx => Number(tx.date.slice(8))));
     const amount = median(sample.map(tx => tx.amountCents));
     const category = categoryOf(last);
-    if (!BILL_CATEGORIES.test(category) && SHOPPING.test(category)) continue;
+    const subscription = includePatterns && sample.every(tx =>
+      subscriptionSignal(tx) && Math.abs(tx.amountCents - amount) <= Math.max(1, amount * 0.05));
+    const candidate = BILL_CATEGORIES.test(category) || !SHOPPING.test(category);
+    if (!subscription && !candidate) continue;
     const maxVariation = BILL_CATEGORIES.test(category) ? 0.35 : 0.05;
     if (sample.some(tx => Math.abs(dayNumber(tx.date) - dayNumber(calendarDay(monthIndex(tx.date), anchor))) > 4 ||
         Math.abs(tx.amountCents - amount) > Math.max(1, amount * maxVariation))) continue;
-    suggestions.push({id, merchant: last.merchant, accountId: last.accountId, amountCents: amount,
-      lastDate: last.date, predictedDate: calendarDay(monthIndex(last.date) + 1, anchor), frequency: 'monthly', count: streak.length});
+    const entry = {id, merchant: last.merchant, accountId: last.accountId, amountCents: amount,
+      lastDate: last.date, predictedDate: calendarDay(monthIndex(last.date) + 1, anchor), frequency: 'monthly', count: streak.length};
+    if (candidate) candidates.push(entry);
+    if (!includePatterns || latestRefund.get(id) >= streak.at(-1).date || streak.some(tx => refunded.has(tx.id))) continue;
+    patterns.push({...entry, kind: subscription ? 'subscription' : 'other', lastAmountCents: last.amountCents,
+      transactionIds: streak.map(tx => tx.id).reverse()});
   }
-  return suggestions.sort((a,b) => a.predictedDate.localeCompare(b.predictedDate) || a.id.localeCompare(b.id));
+  const order = (a,b) => a.predictedDate.localeCompare(b.predictedDate) || a.id.localeCompare(b.id);
+  return {candidates:candidates.sort(order), patterns:patterns.sort(order)};
 }
 
 export function spendSummary(transactions, nowISO = new Date().toISOString()) {
   const today = datePart(nowISO);
   const data = cleanTransactions(transactions, nowISO).filter(tx => !transfer(tx) && !tx.pending);
+  // The feed has dates, not times. Match a same-day refund even when the
+  // bank's ID for the credit sorts before the corresponding debit.
+  data.sort((a,b) => a.date.localeCompare(b.date) || Number(a.amountCents < 0) - Number(b.amountCents < 0));
   if (!validDay(today)) throw new RangeError('Invalid date for cash-flow summary.');
   const index = monthIndex(today);
   const months = [-2, -1, 0].map(delta => ({month: calendarDay(index + delta, 1).slice(0, 7),
-    spendingCents: 0, incomeCents: 0, byCategory: Object.create(null), transactionCount: 0}));
+    spendingCents: 0, incomeCents: 0, byCategory: Object.create(null),
+    categoryIds: Object.create(null), transactionCount: 0}));
+  // The drill-down must explain the exact total, including refunds received in
+  // a different month. Reference existing feed rows, never copy bank details.
+  function record(month, bucket, tx) {
+    month.spendingCents += tx.amountCents;
+    month.byCategory[bucket] = (month.byCategory[bucket] || 0) + tx.amountCents;
+    (month.categoryIds[bucket] ??= []).push(tx.id);
+  }
   const buyers = new Map();
   for (const tx of data) {
     const key = JSON.stringify([tx.accountId, tx.amountCents < 0 ? creditMerchant(tx) : normalize(tx.merchant)]);
@@ -214,25 +260,23 @@ export function spendSummary(transactions, nowISO = new Date().toISOString()) {
     if (month) month.transactionCount++;
     if (tx.amountCents > 0) {
       const bucket = tx.category || 'Uncategorized';
-      buyers.set(tx.id, {key, tx, bucket});
-      if (month) {
-        month.spendingCents += tx.amountCents;
-        month.byCategory[bucket] = (month.byCategory[bucket] || 0) + tx.amountCents;
+      buyers.set(tx.id, {key, tx, bucket, remaining:tx.amountCents});
+      if (month) record(month, bucket, tx);
+    } else if (reference(tx) || isReturn(tx)) {
+      let original = buyers.get(reference(tx));
+      if (!reference(tx)) {
+        const inferred = [...buyers.values()].filter(debit => debit.key === key && debit.tx.amountCents === -tx.amountCents);
+        if (inferred.length === 1) original = inferred[0];
       }
+      if (!original || original.tx.accountId !== tx.accountId || original.remaining < -tx.amountCents) continue;
+      original.remaining += tx.amountCents;
+      if (month) record(month, original.bucket, tx);
     } else if (month && /^(income|payroll|salary|wages)( |$)/.test(categoryOf(tx))) {
       month.incomeCents -= tx.amountCents;
-    } else if (month && (reference(tx) || isReturn(tx))) {
-      const explicit = buyers.get(reference(tx));
-      const inferred = [...buyers.values()].filter(debit => debit.key === key && debit.tx.amountCents === -tx.amountCents);
-      const original = explicit || (inferred.length === 1 && inferred[0]);
-      if (original && original.tx.accountId === tx.accountId) {
-        month.spendingCents += tx.amountCents;
-        month.byCategory[original.bucket] = (month.byCategory[original.bucket] || 0) + tx.amountCents;
-      }
     }
   }
   const [previous, current] = months.slice(-2);
-  return {months, currentMonth: current.month, previousMonth: previous.month,
+  return {months, through: today, currentMonth: current.month, previousMonth: previous.month,
     changeCents: current.spendingCents - previous.spendingCents,
     coverageNote: 'Observed posted activity only. The current month is month to date. Transfers and pending activity are excluded. Recognized refunds reduce spending in the month received. Income includes identified income deposits only.'};
 }

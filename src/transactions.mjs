@@ -1,6 +1,6 @@
 import { assertThat, RequestError } from './store.mjs';
 import { plaidTransactionConnection } from './plaid.mjs';
-import { matchBills, recurringCandidates, spendSummary } from './matches.mjs';
+import { matchBills, recurringActivity, spendSummary } from './matches.mjs';
 import { householdDay } from './recurring.mjs';
 
 const feedWhere = 'owner_id=? AND source=?';
@@ -27,6 +27,7 @@ function sampleHistory(accountId, savingsId, anchorDay) {
   for (const offset of [-3,-2,-1,0]) {
     // The last recurring observation is within one month and its next estimate is in the current planning window.
     add(offset, Math.min(day+2,28), 'Cedarline Internet', 6200, 'Utilities');
+    add(offset, 7, 'Paper Moon Music', 999, 'Subscriptions');
     add(offset, 1, 'Harbor Works payroll', -218500, 'Income');
     add(offset, 3, 'Lake Market', 7350+offset*190, 'Groceries');
     add(offset, 8, 'Union Station Cafe', 1470+offset*60, 'Restaurants');
@@ -114,14 +115,15 @@ export function describe(stored, state, source, context, at) {
   const scoped = (state.bills || []).filter(b=>b.bankSource===source || (!b.bankSource && source==='sample'));
   const transactions=(stored?.rows || []).filter(t=>context?.accountIds.has(t.accountId)).sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
   const aliases = new Set(scoped.map(b => JSON.stringify([b.bankAccountId || context?.checking,(b.bankMerchant||b.label).trim().toLowerCase()])));
-  const candidates=recurringCandidates(transactions,now).filter(c=>!aliases.has(JSON.stringify([c.accountId,c.merchant.trim().toLowerCase()])));
+  const activity=recurringActivity(transactions,now);
+  const candidates=activity.candidates.filter(c=>!aliases.has(JSON.stringify([c.accountId,c.merchant.trim().toLowerCase()])));
   const matches=matchBills(scoped,transactions,stored?.choices || {},now);
   const sampleBalanceAdjustments=Object.create(null);
   if (source==='sample') for (const tx of transactions) {
     if (tx.simulatedEvent) sampleBalanceAdjustments[tx.accountId]=(sampleBalanceAdjustments[tx.accountId]||0)-tx.amountCents;
   }
   return {source,connected:Boolean(context),asOf:stored?.meta?.as_of||null,providerUpdatedAt:stored?.meta?.provider_updated_at||null,historyStatus:stored?.meta?.history_status||'waiting',
-    transactions,candidates,matches,spending:spendSummary(transactions,now),sampleBalanceAdjustments,
+    transactions,candidates,matches,spending:{...spendSummary(transactions,now),patterns:activity.patterns},sampleBalanceAdjustments,
     sampleBalanceAdjustmentCents:sampleBalanceAdjustments[context?.checking]||0};
 }
 

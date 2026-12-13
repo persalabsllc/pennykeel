@@ -5,6 +5,7 @@ import {openDatabase} from '../local/database.mjs';
 import {api} from '../src/api.mjs';
 import {getSnapshot} from '../src/store.mjs';
 import {runScheduled} from '../src/schedule.mjs';
+import {livePanel} from '../public/live-setup.mjs';
 
 const origin='https://pilot.example', day=86_400_000;
 const credentials={email:'owner@example.test',password:'An example passphrase 123'};
@@ -135,6 +136,37 @@ test('only the allowlisted MFA account on the configured origin can consent to l
   assert.deepEqual(bank.calls,[]);
 });
 
+test('Accounts shows the original setup deadline only while the invited member can still start a review',async t=>{
+  const {env,ok,link}=await fixture(t);
+  const render=pilot=>livePanel(pilot,{id:'member'},{
+    esc:String, note:String, usd:String, action:key=>'['+key+']', nav:key=>'['+key+']',
+  });
+  const deadline=new Date(Date.now()+day).toISOString();
+  const {checking}=await link();
+  const choose=await ok('pilot');
+  assert.equal(choose.live.setupExpiresAt,deadline);
+  const local=new Date(deadline).toLocaleString('en-US',{
+    month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short',
+  });
+  assert.ok(render(choose).includes(local));
+  t.mock.timers.tick(3600000);
+  await ok('pilot/select',{checking,savings:[],consent:true});
+  const selected=await ok('pilot');
+  assert.equal(selected.live.setupExpiresAt,deadline);
+  assert.ok(render(selected).includes(local));
+  assert.match(render(selected),/refresh manually/);
+  const owner=env.PENNYKEEL_LIVE_MEMBER_ID;
+  delete env.PENNYKEEL_LIVE_MEMBER_ID;
+  assert.equal(Object.hasOwn((await ok('pilot')).live,'setupExpiresAt'),false);
+  env.PENNYKEEL_LIVE_MEMBER_ID=owner;
+  await ok('profile',profile);
+  await ok('pilot/start',start);
+  const active=await ok('pilot');
+  assert.equal(Object.hasOwn(active.live,'setupExpiresAt'),false);
+  assert.match(render(active),/once a day.*15 minutes.*\[sync\]/s);
+  assert.ok(!render(active).includes(local));
+});
+
 test('unconfirmed, foreign and mismatched account choices never reach transaction sync',async t=>{
   const {env,ok,denied,bank,link,snapshot}=await fixture(t);
   const {checking,savings}=await link();
@@ -147,6 +179,7 @@ test('unconfirmed, foreign and mismatched account choices never reach transactio
   assert.ok(!bank.calls.includes('/transactions/sync'));
   bank.calls.length=0;
   t.mock.timers.tick(day);
+  assert.equal(Object.hasOwn((await ok('pilot')).live,'setupExpiresAt'),false);
   await denied('pilot/accounts',{},409);
   await runScheduled(env);
   assert.deepEqual(bank.calls,['/item/remove']);

@@ -7,6 +7,7 @@ export const pages = {
   '/app.js': {file:'app.js', type:'text/javascript; charset=utf-8'},
   '/projection.mjs': {file:'projection.mjs', type:'text/javascript; charset=utf-8'},
   '/forecast.mjs': {file:'forecast.mjs', type:'text/javascript; charset=utf-8'},
+  '/spending.mjs': {file:'spending.mjs', type:'text/javascript; charset=utf-8'},
   '/authenticator-qr.mjs': {file:'authenticator-qr.mjs', type:'text/javascript; charset=utf-8'},
   '/qr-generator-2.0.4.mjs': {file:'qr-generator-2.0.4.mjs', type:'text/javascript; charset=utf-8'},
   '/styles.css': {file:'styles.css', type:'text/css; charset=utf-8'},

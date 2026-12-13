@@ -27,8 +27,8 @@ function flag(value, label) {
   assertThat(typeof value === 'boolean', 400, 'Check the '+label+' setting.');
   return value;
 }
-function label(value, field, optional=false) {
-  assertThat(typeof value === 'string' && (optional || value.trim()) && value.trim().length<=120
+function label(value, field, optional=false, max=120) {
+  assertThat(typeof value === 'string' && (optional || value.trim()) && value.trim().length<=max
     && !/[\x00-\x1F]/.test(value), 400, 'Check '+field+'.');
   return value.trim();
 }
@@ -150,7 +150,7 @@ function billSource(state,f,previous) {
   if(source==='live') assertThat(accountId===state.planning.primaryAccountId,400,'Use the checking account selected for this review.');
   const alias=f.bankMerchant??previous?.bankMerchant;
   return {bankSource:source,bankAccountId:accountId,
-    ...(alias?{bankMerchant:label(alias,'statement merchant')}:{}),
+    ...(alias?{bankMerchant:label(alias,'statement merchant',false,160)}:{}),
     ...(f.creditAccountId||previous?.creditAccountId?{creditAccountId:label(f.creditAccountId??previous.creditAccountId,'credit account')}: {})};
 }
 function publicState(state,accounts) {

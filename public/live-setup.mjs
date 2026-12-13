@@ -1,6 +1,6 @@
 export function livePanel(pilot, user, {esc, action, nav, note, usd, mfaStatus}) {
   if (!pilot || !user?.id || pilot.disposable) return "";
-  const {enabled, phase, accounts = []} = pilot.live || {};
+  const {enabled, phase, accounts = [], setupExpiresAt} = pilot.live || {};
   const setup = `<details class="h-space"><summary>Single-person setup ID</summary>
     <div class="auth-key small">
       <p>Use this PennyKeel ID to enable the private review for this login only. Keep it private.</p>
@@ -29,8 +29,9 @@ export function livePanel(pilot, user, {esc, action, nav, note, usd, mfaStatus})
     return panel("Your 60-day review has ended. Your saved results stay available until you erase them.",
       view() + erase("Erase review"));
   if (phase === "active")
-    return panel("Your 60-day review is running. You still make all payments and transfers.",
-      view() + erase("Stop and erase review"));
+    return panel("Your 60-day review is running. PennyKeel checks your bank once a day unless today’s review is already recorded. You still make all payments and transfers.",
+      view() + action("sync", "Refresh balances & activity", "smallbtn secondary") + erase("Stop and erase review"),
+      note("If the balance or activity sync is over 15 minutes old, refresh before using your spending allowance."));
   if (!enabled && mfaStatus?.enabled)
     return panel("Two-step verification is on. Live enrollment is still unavailable for this login. Recheck after the server setup is complete.",
       action("retry", "Check enrollment again", "smallbtn secondary"));
@@ -40,9 +41,15 @@ export function livePanel(pilot, user, {esc, action, nav, note, usd, mfaStatus})
   if (pilot.sample || pilot.history?.source === "sample")
     return panel("Finish with your sample household before linking a bank. Erase any practice review, then disconnect the sample in Sample accounts.",
       pilot.history ? view() : "");
+  const deadline = Number.isFinite(Date.parse(setupExpiresAt))
+    ? "before " + new Date(setupExpiresAt).toLocaleString("en-US", {
+        month:"short", day:"numeric", hour:"numeric", minute:"2-digit", timeZoneName:"short",
+      })
+    : "within 24 hours of linking";
+  const reminder = note("Choose “Start 60-day review” " + deadline + " to turn on daily bank refreshes. Until then, refresh manually.");
   if (phase === "choose")
-    return panel("Bank linked. Complete setup within 24 hours of linking. Choose the checking account you pay bills from and any savings accounts to include.",
-      action("live-accounts", "Choose accounts", "btn") + erase("Disconnect bank"));
+    return panel("Bank linked. Choose the checking account you pay bills from and any savings accounts to include.",
+      action("live-accounts", "Choose accounts", "btn") + erase("Disconnect bank"), reminder);
   if (phase === "selected") {
     const balances = accounts.length ? `<ul class="list">${accounts.map(a =>
       `<li class="row"><div><strong>${esc(a.label)}</strong><span class="small">${esc(a.kind || a.subtype)} · Available</span></div>
@@ -51,7 +58,7 @@ export function livePanel(pilot, user, {esc, action, nav, note, usd, mfaStatus})
       (pilot.ready ? action("live-start", "Start 60-day review", "btn") : "") +
       nav("plan", "Review your plan", "smallbtn secondary") +
       action("sync", "Refresh balances & activity", "smallbtn secondary") + erase("Disconnect bank"),
-      balances + (pilot.ready ? "" : note("The review can start once your plan is ready.")));
+      balances + reminder + (pilot.ready ? "" : note("The review can start once your plan is ready.")));
   }
   return panel("Use Plaid to share US checking and savings balances and up to 120 days of transactions. Choose your planning accounts before starting the 60-day review. PennyKeel can’t move money.",
     action("live-link", phase === "link" ? "Resume Plaid setup" : "Connect with Plaid", "btn") + (phase === "link" ? erase("Cancel setup") : ""),

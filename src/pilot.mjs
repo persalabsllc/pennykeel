@@ -154,12 +154,15 @@ export async function pilotRequest(env,db,user,url,body,run) {
     }
     const history=book?.history || (raw.reviewTrial && await openIdentity(env,id,practice,raw.reviewTrial));
     const expired=book && (hasBook(row.phase)||row.phase==='choose') && !inWindow(book,now);
+    const settingUp=book && !expired && (row.phase==='choose'||row.phase==='selected');
     return {available:row?enabled:identityKeyConfigured(env),sample,disposable:isSampleAccount(user.email),
       mode:row?'live':history?'sample':null,history:history?reportHistory(history,now):null,
       issue:row&&!enabled?'Live access is locked. Disconnect in Accounts or restore private access.':
         expired&&!history?'Setup expired. Disconnect in Accounts to try again.':null,
       disconnectPending:row?.phase==='revoking'||!!row?.stopRequested,
-      live:{enabled,setupIssue,phase:expired?(history?'finished':'expired'):row?.phase||null,accounts:book&&!expired&&hasBook(row.phase)?book.accounts:[]}};
+      live:{enabled,setupIssue,phase:expired?(history?'finished':'expired'):row?.phase||null,
+        ...(settingUp?{setupExpiresAt:new Date(book.setupUntil).toISOString()}:{}),
+        accounts:book&&!expired&&hasBook(row.phase)?book.accounts:[]}};
   }
   assertThat(body,404,'Route not found.');
   if(action==='/start') {
