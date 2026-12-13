@@ -24,6 +24,11 @@ test('standalone HTTP entry serves the app and an isolated household without pro
   assert.equal(start.status,200);
   assert.match(await start.text(),/PennyKeel/i);
   assert.ok(start.headers.get('content-security-policy'));
+  for (const asset of ['app.js','forecast.mjs','projection.mjs']) {
+    const response=await fetch(location+'/'+asset);
+    assert.equal(response.status,200);
+    assert.match(response.headers.get('content-type'),/javascript/);
+  }
   const denied=await fetch(location+'/api/state');
   assert.equal(denied.status,401);
   const req=async(path,body,cookie)=>{
@@ -43,6 +48,8 @@ test('standalone HTTP entry serves the app and an isolated household without pro
   const workspace=await preview.json();
   assert.equal(workspace.decision.engine,'policy');
   assert.equal(workspace.decision.status,'ready');
+  assert.equal(workspace.decision.forecast.days.length,90);
+  assert.equal(workspace.decision.forecast.pattern?.cadence,'monthly');
   assert.equal((await req('/api/mandate',{enabled:true},cookie)).status,410);
   const bank=await fetch(location+'/api/bank/feed?source=sample',{headers:{Cookie:cookie}});
   assert.equal(bank.status,200);

@@ -4,11 +4,21 @@ A household selects one checking account and its relevant savings accounts. Upco
 
 ## Recommendations
 
-PennyKeel reserves outstanding bills, essential living costs and the checking cushion before suggesting discretionary amounts. It compares the time through payday and the remaining calendar month. The monthly fun-money budget includes spending already identified this month. The spendable amount through payday is the nearer-term figure. Savings balances inform the split between building reserves and setting money aside for investing.
+PennyKeel reserves outstanding bills, essential living costs and the checking cushion through the later of month-end or three calendar days after the next expected payday. It counts outstanding checks immediately and leaves out amounts already reflected in the checking balance. The monthly fun-money budget includes spending already identified this month. The spendable amount through payday is the nearer-term figure. Savings balances inform the split between building reserves and setting money aside for investing.
 
 Each bill has a due date, amount and funding source. Repeating monthly bills create a separate occurrence per month. The customer can correct amounts or dates and review uncertain matches. A pending observation can indicate an in-progress payment. A complete posted match settles the bank-side occurrence. A partial match leaves a balance, and a return or ambiguous match can put the occurrence back into review. The bank observation does not establish when a creditor credited the account.
 
 Show the observed balance and report times. Missing inputs or stale financial data can put a recommendation on hold. An unverified collection prompts a check with the creditor. A debt payoff recommendation depends on a verified figure and cash remaining after commitments. A reported balance can describe an older statement.
+
+## Forecast and purchase simulation
+
+Each forecast starts today in the household's time zone and covers 90 days. It includes one-time and monthly bills, respects skipped and rescheduled months, and rounds up cumulative essential costs to whole cents. The forecast generates missing future occurrences in memory. A bill due on payday reduces the daily low before that day's pay arrives.
+
+PennyKeel looks for at least three recent posted payroll deposits from one payer in up to 120 days of checking history. It uses a median amount, a recognizable cadence and the household's next payday. Amounts and timing can vary. The app omits automatic estimates when payroll history is ambiguous or stale. A possible early paycheck pauses extras pending a new payday. Twice-monthly dates are approximate, and the projection does not adjust for holidays.
+
+For a usable pattern, the first stress-test paycheck arrives three calendar days late at 75% of its usual amount, rounded down. Later checks stay on schedule. The lowest stressed balance above the cushion can lower the cash available to divide among goals. It can never increase the near-term cap. Without a pattern the plan uses the near-term reserve only. Missing or stale checking information puts the forecast on hold.
+
+The customer can also model skipping one check or all deposits. A purchase or set-aside simulation subtracts money on day one. Changes on the Forecast screen are temporary, stay in the browser and reset on navigation or refresh. They never change the ledger, send data to the optional model or create a payment instruction.
 
 ## Additional model review
 

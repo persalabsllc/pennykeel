@@ -1,4 +1,4 @@
-"use strict";
+import {forecastPage,wireForecast} from "./forecast.mjs";
 
 const brandName = "PennyKeel";
 const app = document.getElementById("app");
@@ -6,6 +6,7 @@ const editor = document.getElementById("editor");
 const notice = document.getElementById("notice");
 const views = {
   plan: "Plan",
+  forecast: "Forecast",
   bills: "Bills",
   activity: "Transactions",
   credit: "Credit",
@@ -96,9 +97,9 @@ function when(iso, options = { month: "short", day: "numeric" }) {
         ...(iso.length === 10 ? { timeZone: "UTC" } : {}),
       });
 }
-function afterDays(n) {
+function firstOfNextMonth() {
   const d = new Date();
-  d.setDate(d.getDate() + n);
+  d.setMonth(d.getMonth() + 1, 1);
   return [
     d.getFullYear(),
     String(d.getMonth() + 1).padStart(2, "0"),
@@ -123,6 +124,26 @@ let bankError = "",
 let signInChallenge = null;
 let useRecoveryCode = false;
 let mfaStatus = null;
+let expiryTimer, expiresAt = Infinity;
+
+// Base freshness on the server's clock, then use elapsed browser time.
+// A sleeping tab may miss its timer, so recheck on resume and before inputs.
+function checkExpiry() {
+  if (Date.now() >= expiresAt && app.querySelector("[data-current-plan]")) render();
+}
+function trackAge(started) {
+  clearTimeout(expiryTimer);
+  expiresAt = Infinity;
+  if (plan?.status !== "ready") return;
+  const oldest = Math.min(Date.parse(plan.observedAt),
+    plan.source === "plaid" ? Date.parse(plan.transactionsSyncedAt) : Infinity);
+  const age = Date.parse(plan.asOf) - oldest;
+  expiresAt = Number.isFinite(age) ? started + 15 * 60000 - Math.max(0, age) : 0;
+  expiryTimer = setTimeout(checkExpiry, Math.max(0, expiresAt - Date.now()) + 1);
+}
+for (const event of ["visibilitychange", "input", "click"]) document.addEventListener(event, checkExpiry, true);
+window.addEventListener("pageshow", checkExpiry);
+window.addEventListener("focus", checkExpiry);
 
 function temporarySampleLogin() {
   return /^sample-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}@example\.invalid$/i.test(user?.email || "");
@@ -175,6 +196,7 @@ const originLabel = () =>
         : "Plaid Sandbox"
       : "Personal workspace";
 async function load() {
+  const started = Date.now();
   try {
     state = await api("state");
   } catch (e) {
@@ -194,6 +216,7 @@ async function load() {
   ];
   const [p, c, l, s, b] = await Promise.allSettled(calls);
   plan = p.value || null;
+  trackAge(started);
   credit = c.value || null;
   plaid = l.value || null;
   billing = s.value || null;
@@ -223,6 +246,7 @@ function openDialog(title, body, { showClose = true } = {}) {
 function navigate(key) {
   if (!Object.hasOwn(views, key)) key = "plan";
   view = key;
+  notice.hidden = true;
   history.replaceState(null, "", "#" + view);
   render();
   window.scrollTo({ top: 0, behavior: "instant" });
@@ -253,6 +277,24 @@ function shell(content) {
 }
 const actionRow = (item) =>
   `<li class="row action-row"><div>${badge(recommendations[item.decision] || "Review")}<h3>${esc(item.label)}</h3><p class="small">${esc(when(item.dueDate))} · ${esc(item.reason || "Review the amount and due date.")}</p></div><div class="amount-side"><strong>${usd(item.remainingCents ?? item.amountCents)}</strong>${action("bill", "Details", "quiet", idAttr(item.billId))}</div></li>`;
+function forecastPreview(p) {
+  if (!p.forecast) return "";
+  const low=p.stressLow;
+  const warning=p.shortfallCents>0||!!low?.firstBreach||p.paydayReview;
+  let text;
+  if (p.paydayReview) {
+    text="A recent deposit may be the paycheck you’re expecting. Confirm your next payday in Plan settings before setting money aside.";
+  } else if (p.shortfallCents>0) {
+    text="Without another deposit, you’re "+usd(p.shortfallCents)+" short of covering bills, living costs and your cushion through "+when(p.protectThrough)+". Extras are paused.";
+  } else if (low?.firstBreach) {
+    text="With a smaller, delayed paycheck, checking could fall below your cushion on "+when(low.firstBreach)+". Extras are paused.";
+  } else if (low) {
+    text="If the next check is 3 days late and 25% smaller, checking could reach "+usd(low.amountCents)+" on "+when(low.date)+" before optional spending and set-asides.";
+  } else {
+    text="No clear payroll pattern yet. Test different amounts or see how long your current cash could last.";
+  }
+  return `<section class="panel fc-preview${warning?" fc-alert":""}"><span class="eyebrow">${warning?"Needs attention":"Looking ahead"}</span><p>${esc(text)}</p>${nav("forecast","Explore 90-day forecast →")}</section>`;
+}
 function planPage() {
   if (!source())
     return (
@@ -269,7 +311,7 @@ function planPage() {
       )
     );
   const p = plan,
-    ready = p.status === "ready",
+    ready = p.status === "ready" && !p.paydayReview && !p.creditHoldReasons?.length,
     items = p.actions || [];
   const notes = [...(p.issues || []), ...(p.creditHoldReasons || [])]
     .map((i) => "<li>" + esc(typeof i === "string" ? i : i.message) + "</li>")
@@ -290,7 +332,7 @@ function planPage() {
       action("sync", "Refresh bank data", "smallbtn secondary") +
         action("settings", "Plan settings", "quiet"),
     ) +
-    `<div class="plan-columns"><div class="stack"><section class="hero"><span class="eyebrow">Safe to spend</span><h2 class="numeral">${ready ? usd(p.safeToSpendCents) : "On hold"}</h2><p>${ready ? "For fun through " + esc(when(p.periodEnd)) + ", after bills, essentials and your cushion." : "Review the items below before relying on a spending allowance."}</p><div class="source-stamp">${esc(originLabel())} · ${p.observedAt ? "Balance as of " + esc(when(p.observedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) : "Balance date unavailable"}</div></section>${notes ? section("Needs attention", '<ul class="issues">' + notes + "</ul>") : ""}${section("Who to pay and when", list(items.map(actionRow), "There are no bills in this planning window.") + nav("bills", "Open bill register →", "quiet foot-action"))}</div><div class="stack">${section(month + " spending allowance", `<div class="month-value">${ready ? usd(p.monthlyFunRemainingCents) : "On hold"}</div>` + line("Funded this month", usd(p.monthlyFunCents)) + line("Known fun spending", usd(p.monthlyFunSpentCents)) + note("Remaining allowance uses the transactions available for this month. Future paychecks enter the plan when they post."))}${section("Suggested set-asides", '<div class="alloc-grid">' + metric("Savings", p.savingsCents) + metric("Investing", p.investingCents) + metric("Extra debt payment", p.debtCents) + "</div>" + debtTargets + note("Amounts adjust as your balance and obligations change. You decide which to carry out."))}${section("Checking breakdown", line("Available checking", usd(p.availableCents)) + line("Reserved for bills", usd(p.billsReservedCents)) + (p.pendingOutflowCents ? line("Pending bank debits", usd(p.pendingOutflowCents)) : "") + (p.creditPaymentsReservedCents ? line("Collection payments awaiting posting", usd(p.creditPaymentsReservedCents)) : "") + line("Living expenses", usd(p.essentialsCents)) + line("Checking cushion", usd(p.cushionCents)) + (p.shortfallCents ? line("Funding gap", usd(p.shortfallCents)) : ""))}</div></div>${p.modelReason ? section("Plan explanation", note(p.modelReason)) : `<p class="source-note">${p.engine === "model" ? "Cash-flow rules set the spending limits. An AI review also checked the timing of funded bills." : p.modelStatus === "unavailable" ? "The optional AI review was unavailable. Check the recommendations before making a payment." : "Cash-flow rules calculate amounts using your goals and the available bank evidence."}</p>`}`
+    `<div class="plan-columns"><div class="stack"><section class="hero"><span class="eyebrow">Safe to spend</span><h2 class="numeral">${ready ? usd(p.safeToSpendCents) : "On hold"}</h2><p>${ready ? "For fun through " + esc(when(p.periodEnd)) + ", after bills, essentials and your cushion." : "Review the items below before relying on a spending allowance."}</p><div class="source-stamp">${esc(originLabel())} · ${p.observedAt ? "Balance as of " + esc(when(p.observedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) : "Balance date unavailable"}</div></section>${notes ? section("Needs attention", '<ul class="issues">' + notes + "</ul>") : ""}${forecastPreview(p)}${section("Who to pay and when", list(items.map(actionRow), "There are no bills in this planning window.") + nav("bills", "Open bill register →", "quiet foot-action"))}</div><div class="stack">${section(month + " spending allowance", `<div class="month-value">${ready ? usd(p.monthlyFunRemainingCents) : "On hold"}</div>` + line("Funded this month", usd(p.monthlyFunCents)) + line("Known fun spending", usd(p.monthlyFunSpentCents)) + note("Remaining allowance uses the transactions available for this month. Future paychecks enter the plan when they post."))}${section("Suggested set-asides", '<div class="alloc-grid">' + metric("Savings", p.savingsCents) + metric("Investing", p.investingCents) + metric("Extra debt payment", p.debtCents) + "</div>" + debtTargets + note("Amounts adjust as your balance and obligations change. You decide which to carry out."))}${section("Checking breakdown", note("Cash protected through "+when(p.protectThrough)+", the later of month-end or three days after payday.") + line("Available checking", usd(p.availableCents)) + line("Reserved for bills", usd(p.billsReservedCents)) + (p.pendingOutflowCents ? line("Pending bank debits", usd(p.pendingOutflowCents)) : "") + (p.creditPaymentsReservedCents ? line("Collection payments awaiting posting", usd(p.creditPaymentsReservedCents)) : "") + line("Living expenses", usd(p.essentialsCents)) + line("Checking cushion", usd(p.cushionCents)) + (p.futureReserveCents ? line("Held for later bills", usd(p.futureReserveCents)) : "") + (p.shortfallCents ? line("Gap including cushion", usd(p.shortfallCents)) : ""))}</div></div>${p.modelReason ? section("Plan explanation", note(p.modelReason)) : `<p class="source-note">${p.engine === "model" ? "Cash-flow rules set the spending limits. An AI review also checked the timing of funded bills." : p.modelStatus === "unavailable" ? "The optional AI review was unavailable. Check the recommendations before making a payment." : "Cash-flow rules calculate amounts using your goals and the available bank evidence."}</p>`}`
   );
 }
 const visibleBills = () =>
@@ -795,15 +837,25 @@ function render() {
       "</main>";
     return;
   }
-  app.innerHTML = shell(
-    {
+  const needsFreshData = view === "plan" || view === "forecast";
+  if (needsFreshData && Date.now() >= expiresAt) {
+    app.innerHTML = shell(intro("Refresh your balance") + section("Plan on hold",
+      note("This information is over 15 minutes old. Refresh before relying on the forecast or spending allowance.") +
+      action("sync","Refresh bank data","btn")));
+    return;
+  }
+  app.innerHTML = shell({
       plan: planPage,
+      forecast: () => forecastPage(plan,{intro,action,nav,section,note,entries,when,usd,esc}),
       bills: billPage,
       activity: txPage,
       credit: creditPage,
       accounts: accountsPage,
     }[view](),
   );
+  if (needsFreshData) app.querySelector("main").setAttribute("data-current-plan", "");
+  const forecast = app.querySelector("[data-forecast]");
+  if (forecast) wireForecast(forecast,plan,{usd,when,line,esc});
 }
 function sampleDialog() {
   if (state.connection?.enabled && !isSample()) {
@@ -916,7 +968,7 @@ async function demo() {
       cushionCents: 40000,
       horizonDays: 14,
       goal: "balanced",
-      nextPayday: afterDays(14),
+      nextPayday: firstOfNextMonth(),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     });
     await api("connect", { scenario: "steady", consent: true });
@@ -943,6 +995,7 @@ function clearUser() {
   user = null;
   state = null;
   plan = null;
+  trackAge();
   credit = null;
   plaid = null;
   bank = null;
@@ -1013,9 +1066,8 @@ const commands = {
     navigate("plan");
   },
   sync: async () => {
-    const refreshed = await api("run", {});
+    await api("run", {});
     await load();
-    plan = refreshed.decision || plan;
     render();
     announce("Bank data refreshed and plan recalculated.");
   },

@@ -92,9 +92,11 @@ test('bank read consent, private workspaces, stale and revoked access',async t=>
   for(const a of st.accounts) a.observedAt='2000-01-01T00:00:00.000Z';
   await env.DB.prepare('UPDATE households SET snapshot=? WHERE member_id=?').bind(JSON.stringify(st),user.id).run();
   assert.equal((await good(send('plan'))).status,'hold');
+  assert.equal((await good(send('plan'))).forecast,null);
   assert.equal((await good(send('run',{}))).decision.status,'ready');
   await good(send('disconnect',{}));
   assert.equal((await good(send('state'))).accounts.length,0);
+  assert.equal((await good(send('plan'))).forecast,null);
   assert.equal((await good(send('bank/feed?source=sample'))).transactions.length,0);
   assert.equal((await send('run',{})).status,409);
   assert.equal(await runForTenant(env,user.id,{automatic:true}),null);

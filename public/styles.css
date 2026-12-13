@@ -1224,3 +1224,224 @@ dialog .actions {
 [data-copy-status]:empty {
   display: none;
 }
+
+/* Forecast and scenario controls */
+.fc-preview {
+  padding-block: 1.2rem;
+  background: #ecf3e8;
+}
+.fc-preview.fc-alert {
+  background: #fff2e4;
+  border-color: #e5c6aa;
+}
+.fc-preview p {
+  margin: .45rem 0 .35rem;
+}
+.fc {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr) minmax(285px, .51fr);
+  gap: 1.15rem;
+}
+.fc > *, .fc .form, .fc .form label, .fc .form input, .fc .form select {
+  min-width: 0;
+}
+.fc .form {
+  margin: .85rem 0;
+  gap: .85rem;
+}
+.fc .form input, .fc .form select {
+  font-weight: 450;
+  font-size: 1rem;
+}
+.fc-tabs {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  background: #eef1e9;
+  padding: .25rem;
+  gap: .18rem;
+  border-radius: .6rem;
+}
+.fc-tabs button {
+  border: 0;
+  border-radius: .4rem;
+  min-height: 44px;
+  color: var(--green);
+  background: transparent;
+  font-weight: 650;
+  font-size: .85rem;
+  padding: .35rem;
+}
+.fc-tabs button[aria-pressed=true] {
+  background: var(--green);
+  color: #fff;
+}
+.fc-tabs button:disabled {
+  cursor: default;
+}
+.fc-caption, .fc-foot, .fc-notes p {
+  color: var(--muted);
+  margin-top: .75rem;
+  font-size: .9rem;
+}
+.fc-foot {
+  font-size: .84rem;
+}
+.fc-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .58rem 2rem;
+  margin: 1.45rem 0 1rem;
+}
+.fc-summary span, .fc-key, .fc-day label {
+  font-size: .85rem;
+  color: var(--muted);
+}
+.fc-summary b {
+  display: block;
+  font-family: var(--serif);
+  letter-spacing: -.04em;
+  font-size: clamp(1.8rem,3.2vw,2.55rem);
+  line-height: 1.15;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.fc-summary p {
+  width: 100%;
+  font-size: .95rem;
+}
+.fc-check {
+  font-weight: 600;
+  color: var(--green);
+}
+.fc-warning, .fc-alert .eyebrow {
+  color: #914323;
+}
+.fc-plot {
+  display: flex;
+  gap: .75rem;
+  margin: .8rem 0 2rem;
+  height: 210px;
+}
+.fc-scale, .fc-axis {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+  font-size: .75rem;
+  color: var(--muted);
+}
+.fc-scale {
+  flex-direction: column;
+  text-align: right;
+  padding-block: 2px;
+}
+.fc-axis {
+  margin-top: .15rem;
+}
+.fc-area {
+  flex: 1;
+  margin-inline: 5px;
+  position: relative;
+  cursor: crosshair;
+}
+.fc-area svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.fc-area i {
+  position: absolute;
+  pointer-events: none;
+}
+.fc-area [data-guide] {
+  height: 92%;
+  top: 4%;
+  border-left: 1px solid var(--sage);
+}
+.fc-bottom {
+  width: 11px;
+  height: 11px;
+  transform: translate(-50%,-50%);
+  border: 2px solid var(--card);
+  border-radius: 50%;
+}
+.fc-key {
+  display: flex;
+  gap: .5rem 1.3rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.fc-key span::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 1.2rem;
+  margin-right: .4rem;
+  border-top: 2px solid var(--green);
+}
+.fc-key span + span::before {
+  border-top: 2px dashed var(--orange);
+}
+.fc-day {
+  border-top: 1px solid var(--line);
+  padding-top: 1.1rem;
+  margin-top: 1.25rem;
+}
+.fc-day output {
+  float: right;
+  font-weight: 650;
+}
+.fc-day input {
+  display: block;
+  width: 100%;
+  margin: 0;
+  min-height: 44px;
+  accent-color: var(--green);
+}
+.fc-day .value-line {
+  padding: .36rem 0;
+  overflow-wrap: anywhere;
+}
+.fc-notes {
+  grid-column: 1/-1;
+  padding-block: 1rem;
+}
+.fc-notes summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+@media(max-width:970px) {
+  .fc-tabs {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@media(max-width:760px) {
+  .fc {
+    grid-template-columns: minmax(0,1fr);
+  }
+  .fc .panel {
+    padding: 1rem;
+  }
+  .fc-summary {
+    margin-top: 1rem;
+    column-gap: 1.25rem;
+  }
+  .fc-summary span {
+    font-size: .79rem;
+  }
+  .fc-plot {
+    height: 172px;
+  }
+}
+@media(max-width:520px) {
+  .nav {
+    display: grid;
+    grid-template-columns: repeat(3,1fr);
+    gap: 0 .55rem;
+    margin-bottom: 1.2rem;
+  }
+  .navitem {
+    min-height: 44px;
+    padding: .45rem .1rem;
+  }
+}

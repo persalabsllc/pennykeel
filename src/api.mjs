@@ -312,7 +312,16 @@ async function dispatch(request,env) {
         state.accounts=refreshSandbox(state.accounts,now);
       } else {
         const seed=connectSandbox(scenario,now);
-        state.accounts=seed.accounts;state.bills.push(...seed.bills);
+        state.accounts=seed.accounts;
+        if(scenario==='steady' && isSampleAccount(user.email)) {
+          // In the disposable walkthrough housing and internet recur monthly.
+          // Never turn an existing household's one-time bills into a series.
+          for(const b of seed.bills) {
+            state.billTemplates.push({id:b.id,label:b.label,firstDueDate:householdDay(now,state.profile.timeZone),
+              amountCents:b.amountCents,priority:b.priority,provider:b.provider,bankSource:b.bankSource,
+              bankAccountId:b.bankAccountId,verified:true,amountMode:'fixed',enabled:true,revision:1});
+          }
+        } else state.bills.push(...seed.bills);
       }
       state.connection={enabled:true,scenario,provider:'sandbox',consentedAt:now};
       const primary=state.accounts.find(a=>a.kind==='checking');

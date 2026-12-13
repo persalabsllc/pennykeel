@@ -1,0 +1,196 @@
+import {assumptions, simulate} from './projection.mjs';
+
+const cadenceNames = {
+  once: 'Next check only', weekly: 'Every week', biweekly: 'Every two weeks',
+  semimonthly: 'Twice a month (est.)', monthly: 'Monthly'
+};
+const scenarios = {expected:'Expected', stress:'Late & smaller', missed:'Missed check', none:'No income'};
+const compact = new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',notation:'compact',maximumFractionDigits:1});
+const amount = value => (value/100).toFixed(2);
+
+// Use the same projection on both screens. Scenario inputs belong to this
+// view only. They are never serialized into the user's plan or into storage.
+export function forecastPage(plan,{intro,action,nav,section,note,entries,when,usd,esc}) {
+  const title=intro('90-day forecast',action('sync','Refresh bank data','smallbtn secondary') + action('settings','Plan settings'));
+  if(!plan?.forecast) {
+    const reason=plan?.issues?.[0] || plan?.creditHoldReasons?.[0] || 'Confirm your checking account, next payday and budget first.';
+    return title+section('Forecast on hold',note(reason)+nav('plan','Review your plan →'));
+  }
+  const f=plan.forecast, pay=assumptions(f), pattern=f.pattern;
+  const extras=plan.savingsCents+plan.investingCents+plan.debtCents;
+  const basis=pay.early?'Payroll may have arrived early. Check your next payday before including another deposit.':
+    !pattern?'No clear payroll pattern yet. Enter an estimate to test a paycheck.':
+    'Based on '+pattern.count+' posted checks. Median '+usd(pattern.amountCents)+
+    (pattern.lowCents!==pattern.highCents?' ('+usd(pattern.lowCents)+'–'+usd(pattern.highCents)+')':'')+'.';
+  const tabs=Object.entries(scenarios).map(([key,label])=>
+    '<button type="button" data-scenario="'+key+'" aria-pressed="'+(key===(pay.amountCents?'expected':'none'))+'">'+label+'</button>').join('');
+  return title+`<div class="fc" data-forecast>
+    <div class="fc-main stack">
+      <section class="panel">
+        <div class="fc-tabs" role="group" aria-label="Income scenarios">${tabs}</div>
+        <p class="fc-caption" data-caption></p>
+        <div class="fc-summary" aria-live="polite" aria-atomic="true" data-summary></div>
+        <div data-plot></div>
+        <div class="fc-key"><span>Checking</span><span>Cushion ${usd(f.cushionCents)}</span></div>
+        <div class="fc-day">
+          <label for="fc-date">Inspect a day</label>
+          <output for="fc-date" data-date></output>
+          <input id="fc-date" aria-label="Day in forecast" type="range" min="0" max="${f.days.length-1}" step="1" value="0">
+          <div data-detail></div>
+        </div>
+      </section>
+    </div>
+    <div class="stack fc-inputs">
+      <section class="panel">
+        <h2>Can I spend it?</h2>
+        <div class="form"><label>Purchase today ($)
+          <input type="number" inputmode="decimal" data-purchase min="0" max="1000000000" step=".01" placeholder="0.00">
+        </label>
+        ${extras?'<label class="check"><input data-include type="checkbox"> Also test '+usd(extras)+' in planned set-asides today</label>':''}
+        </div>
+        <p class="fc-check" data-check aria-live="polite"></p>
+        <div class="fc-foot">Your funded allowance through ${when(plan.periodEnd)} is ${usd(plan.safeToSpendCents)}. Simulated pay can’t increase it.</div>
+      </section>
+      <section class="panel">
+        <h2>Paycheck estimate</h2>
+        <p class="fc-caption">${esc(basis)}</p>
+        <div class="form">
+          <label>Take-home pay ($)<input type="number" inputmode="decimal" data-pay min="0" max="1000000000" step=".01" value="${pay.amountCents?amount(pay.amountCents):''}" placeholder="0.00"><span class="fc-warning" data-pay-error role="alert"></span></label>
+          <label>Pay frequency<select data-frequency>${entries(cadenceNames,pay.cadence)}</select></label>
+        </div>
+        <div class="value-line"><span>Next payday</span><strong>${when(f.nextPayday)}</strong></div>
+        <button class="quiet" type="button" data-reset>Reset simulation</button>
+        <p class="fc-foot">Edits here only change this simulation. Use Plan settings to change the payday.</p>
+      </section>
+    </div>
+    <details class="panel fc-notes">
+      <summary>What the forecast includes</summary>
+      <p>Starting cash of ${usd(f.openingCents)} reflects pending debits and collection payments. We reserve outstanding checks and overdue bills immediately, then subtract scheduled bills and daily living costs before adding that day’s estimated pay.</p>
+      <p>Only bills on this checking account are included. One-time bills appear once. Monthly bills repeat at their recorded amounts. Verify variable bills and any changes in pay. Pay dates follow the calendar without holiday adjustments.</p>
+      <p>Future fun spending is excluded. You can test today’s purchase and any suggested savings, investment contributions and extra debt payments. No money moves.</p>
+    </details>
+  </div>`;
+}
+
+function chart(result,cushion,when,usd) {
+  const {series,low}=result;
+  const top=Math.max(cushion,...series.map(d=>d.closingCents));
+  const bottom=Math.min(cushion,low.lowCents,0);
+  const y=v=>10+168*(top-v)/Math.max(1,top-bottom);
+  const x=i=>2+596*i/(series.length-1);
+  const points=series.map((d,i)=>x(i)+','+y(d.lowCents)+' '+x(i)+','+y(d.closingCents)).join(' ');
+  const guide=y(cushion);
+  const color=low.lowCents<cushion?'var(--orange)':'var(--green)';
+  return `<div class="fc-plot" role="img" aria-label="Checking from ${when(series[0].date)} to ${when(series.at(-1).date)}. Low of ${usd(low.lowCents)} on ${when(low.date)}.">
+    <div class="fc-scale">${[top,Math.round((top+bottom)/2),bottom].map(v=>'<span>'+compact.format(v/100)+'</span>').join('')}</div>
+    <div class="fc-area">
+      <svg viewBox="0 0 600 188" preserveAspectRatio="none" aria-hidden="true">
+        <defs><linearGradient id="pk-wash" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#68b297" stop-opacity=".31"/><stop offset="1" stop-color="#68b297" stop-opacity=".02"/></linearGradient></defs>
+        <path d="M2,10H598 M2,94H598 M2,178H598" stroke="var(--line)" stroke-width="1"/>
+        <polygon points="2,178 ${points} 598,178" fill="url(#pk-wash)"/>
+        <path d="M2,${guide}H598" stroke="var(--orange)" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
+        <polyline points="${points}" stroke="var(--green)" fill="none" stroke-width="2.2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <i data-guide></i><i class="fc-bottom" style="left:${x(series.indexOf(low))/6}%;top:${y(low.lowCents)/1.88}%;background:${color}"></i>
+      <div class="fc-axis">${[0,45,89].map(i=>'<span>'+when(series[i].date)+'</span>').join('')}</div>
+    </div>
+  </div>`;
+}
+
+export function wireForecast(root,plan,{usd,when,line,esc}) {
+  const f=plan.forecast, original=assumptions(f);
+  const q=sel=>root.querySelector(sel), pay=q('[data-pay]'), frequency=q('[data-frequency]'),
+    purchase=q('[data-purchase]'), include=q('[data-include]'), slider=q('#fc-date'), buttons=root.querySelectorAll('[data-scenario]');
+  const extras=plan.savingsCents+plan.investingCents+plan.debtCents;
+  let scenario=original.amountCents?'expected':'none', previousScenario='expected', result=null;
+  function inspect() {
+    if(!result) return;
+    const i=Number(slider.value), d=result.series[i];
+    q('[data-date]').textContent=when(d.date,{weekday:'short',month:'short',day:'numeric'});
+    slider.setAttribute('aria-valuetext',when(d.date)+' · '+usd(d.closingCents)+' closing');
+    q('[data-guide]').style.left=(2+596*i/(result.series.length-1))/6+'%';
+    q('[data-detail]').innerHTML=
+      line(i?'Previous close':'Starting cash',usd(i?result.series[i-1].closingCents:f.openingCents))+
+      (!i && Number(purchase.value)>0?line('Test purchase','−'+usd(Math.round(Number(purchase.value)*100))):'')+
+      (!i && include?.checked?line('Planned set-asides','−'+usd(extras)):'')+
+      d.bills.map(b=>line(b.label+' · '+b.kind,'−'+usd(b.amountCents))).join('')+
+      line('Living expenses','−'+usd(d.essentialsCents))+
+      (d.payCents?line('Before payroll',usd(d.lowCents))+line('Estimated pay','+'+usd(d.payCents)):'')+
+      line('Projected close',usd(d.closingCents));
+  }
+  function update() {
+    const invalid=!pay.validity.valid||!purchase.validity.valid;
+    const amountCents=Math.round(Number(pay.value)*100), purchaseCents=Math.round(Number(purchase.value)*100);
+    if(!amountCents && scenario!=='none') {
+      previousScenario=scenario;
+      scenario='none';
+    }
+    const rangeHint='Enter $0 to $1 billion with up to two decimal places, or leave blank.';
+    q('[data-pay-error]').textContent=pay.validity.valid?'':rangeHint;
+    for(const button of buttons) {
+      button.setAttribute('aria-pressed',String(button.dataset.scenario===scenario));
+      button.disabled=!amountCents && button.dataset.scenario!=='none';
+    }
+    q('.fc-day').hidden=q('.fc-key').hidden=invalid;
+    if(invalid) {
+      result=null;
+      q('[data-caption]').textContent='';
+      q('[data-summary]').textContent='Check the amounts to see the forecast.';
+      q('[data-plot]').replaceChildren();
+      q('[data-check]').classList.add('fc-warning');
+      q('[data-check]').textContent=purchase.validity.valid?'Check your take-home pay below.':rangeHint;
+      return;
+    }
+    const openingCents=f.openingCents-(include?.checked?extras:0);
+    result=simulate({...f,openingCents},{amountCents,purchaseCents,cadence:frequency.value,scenario});
+    const {low,breach,headroomCents,closingCents,series}=result;
+    const first=series.find(d=>d.payCents);
+    const next=first?'Next deposit of '+usd(first.payCents)+' on '+when(first.date)+'.':'No deposit in these 90 days.';
+    q('[data-caption]').textContent=({
+      expected:'Using your estimated deposits. ',stress:'Next check arrives '+f.delayDays+' days late and 25% smaller. ',
+      missed:'Skip the next check only. ',none:'No future deposits counted. '
+    })[scenario]+(scenario==='none'?(amountCents?'':'Enter take-home pay to compare scenarios.'):next);
+    const warning=breach?'First below your cushion on '+when(breach.date)+'. Largest gap '+usd(-headroomCents)+'.':
+      headroomCents===0?'Reaches your cushion exactly.':usd(headroomCents)+' above your cushion at the low point.';
+    q('[data-summary]').innerHTML=`<div><span>Lowest balance · ${when(low.date)}</span><b>${usd(low.lowCents)}</b></div>
+      <div><span>Ending · ${when(series.at(-1).date)}</span><b>${usd(closingCents)}</b></div>
+      <p class="${breach?'fc-warning':''}">${esc(warning)}</p>`;
+    const remaining=plan.safeToSpendCents-purchaseCents;
+    const check=q('[data-check]');
+    check.classList.toggle('fc-warning',!!breach||remaining<0);
+    check.textContent=breach?'Hold off. This scenario falls below your cushion on '+when(breach.date)+'.':
+      plan.paydayReview?'Spending is on hold. Confirm your next payday in Plan settings.':
+      remaining<0?'This is '+usd(-remaining)+' over your current allowance.':
+      purchaseCents?'Fits this scenario. '+usd(Math.min(remaining,headroomCents))+' left within both limits.':
+      usd(Math.min(remaining,headroomCents))+' fits both your allowance and this forecast.';
+    q('[data-plot]').innerHTML=chart(result,f.cushionCents,when,usd);
+    slider.value=series.indexOf(low);
+    inspect();
+  }
+  for(const button of buttons) button.onclick=()=>{
+    scenario=button.dataset.scenario;
+    previousScenario=scenario==='none'?'expected':scenario;
+    update();
+  };
+  pay.oninput=()=>{if(scenario==='none' && Number(pay.value)>0) scenario=previousScenario;update();};
+  frequency.onchange=purchase.oninput=update;
+  if(include) include.onchange=update;
+  slider.oninput=inspect;
+  q('[data-plot]').onclick=e=>{
+    const area=e.target.closest('.fc-area');
+    if(!area||!result) return;
+    const rect=area.getBoundingClientRect();
+    slider.value=Math.round((e.clientX-rect.left)/rect.width*(result.series.length-1));
+    inspect();
+  };
+  q('[data-reset]').onclick=()=>{
+    pay.value=original.amountCents?amount(original.amountCents):'';
+    frequency.value=original.cadence;
+    purchase.value='';
+    if(include) include.checked=false;
+    previousScenario='expected';
+    scenario=original.amountCents?'expected':'none';
+    update();
+  };
+  update();
+}

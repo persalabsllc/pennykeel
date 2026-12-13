@@ -24,13 +24,14 @@ The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an e
 2. Inspect a suggested recurring bill and confirm the payee, due date and amount. Use a fictional bank event to observe a pending debit, a posted payment or a return. Check the monthly bill and activity views after each change.
 3. Open Credit and consent to the fictional monitor. Review the report date, then load a sample update to see a reported delinquency and collection. Verify, dispute or leave a collection for review. Disconnect to remove the sample projection.
 4. For an integration test, configure the Plaid Sandbox secrets and connect test accounts. Select a checking account, approve the planning inputs and refresh the feed. The sample and Plaid connections have separate sources.
+5. Open Forecast and compare a typical paycheck with a smaller late check, a missed check or no deposits. Try a purchase and include the suggested set-asides. Tap the chart or move the slider to check each day's math. Changes here are temporary and never initiate payments.
 
 ## Integrations
 
 | Area | Included in this release |
 | --- | --- |
 | Bank data | Optional Plaid Sandbox Link, balance reads, transaction sync, pending-to-posted updates, returns, monthly matches and recurring-bill suggestions. See [Plaid setup](docs/plaid.md). |
-| Planning | Integer-cent calculations, separate payday and monthly views, a cash cushion and variable suggestions. See [Planning rules](docs/decision-engine.md). |
+| Planning | Integer-cent reserve checks, payroll pattern detection, a 90-day cash forecast and temporary purchase simulations. See [Planning rules](docs/decision-engine.md). |
 | Credit | Fictional opt-in enrollment and reports with periodic refresh, account alerts and revocation. A typed data boundary supports development of the approved bureau integration. See [Credit provider selection and requirements](docs/credit-partner.md). |
 | AI | Optional server-side configuration for additional advisory review. The default engine runs locally and is labeled in the app. |
 | Subscriptions | Optional Stripe test-mode billing infrastructure. See [Test configuration](docs/billing.md). |

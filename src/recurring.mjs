@@ -71,7 +71,8 @@ export function materializeRecurring(state, nowISO=new Date().toISOString()) {
   if (!templates.length) return { created:0, flagged:0 };
   const today = householdDay(nowISO,state.profile?.timeZone);
   const horizon = state.profile?.horizonDays;
-  if (!today || !Number.isInteger(horizon) || horizon<1 || horizon>366) {
+  // A one-year payday can require three more calendar days of reserve estimates.
+  if (!today || !Number.isInteger(horizon) || horizon<1 || horizon>368) {
     throw new RangeError('Check the planning horizon, time zone and clock before expanding monthly bills.');
   }
   if (templates.length>MAX_BILLS || !templates.every(validTemplate) ||

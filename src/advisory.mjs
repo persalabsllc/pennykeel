@@ -1,5 +1,7 @@
 import {householdDay} from './recurring.mjs';
 import {decide} from './model.mjs';
+import {cashCalendar,futureBills,PAY_DELAY_DAYS} from './forecast.mjs';
+import {assumptions,simulate} from '../public/projection.mjs';
 
 const DAY = 86400000;
 const dollarsKnown = n => Number.isSafeInteger(n) && n >= 0;
@@ -56,7 +58,11 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
   const month=today.slice(0,7), monthStart=new Date(dayMs(month+'-01'));
   monthStart.setUTCMonth(monthStart.getUTCMonth()+1);
   const monthEnd=iso(new Date(monthStart.getTime()-DAY));
-  const payday=p.nextPayday, end=payday && payday>=today?payday:plusDays(today,p.horizonDays-1);
+  const payday=p.nextPayday;
+  const validPayday=payday && payday>=today && dayMs(payday)-dayMs(today)<=365*DAY;
+  const end=validPayday?payday:plusDays(today,p.horizonDays-1);
+  const late=plusDays(end,PAY_DELAY_DAYS);
+  const protectThrough=late>monthEnd?late:monthEnd;
   const primary=accounts.find(a=>a.kind==='checking'&&a.id===planning.primaryAccountId);
   const bills=state.bills.filter(b=>b.bankSource===source && (!b.bankAccountId||b.bankAccountId===primary?.id));
   const matches=feed?.matches||[], byBill=new Map(matches.map(m=>[m.billId,m]));
@@ -71,7 +77,7 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
     const age=Date.parse(now)-Date.parse(feed.providerUpdatedAt);
     if(!Number.isFinite(age) || age < -60000 || age > 48*3600000) issues.push('Your bank’s transaction history needs a more recent provider update.');
   }
-  if(!payday || payday<today || dayMs(payday)-dayMs(today)>365*DAY) issues.push('Confirm your next expected payday.');
+  if(!validPayday) issues.push('Confirm your next expected payday.');
   if(daily===null || !dollarsKnown(p.cushionCents)) issues.push('Confirm essential spending and a checking cushion.');
   if(source==='plaid' && !planning.confirmed) issues.push('Confirm the bills and account selection for this plan.');
   const creditFlags=credit?.connected && (source==='sample'?credit.mode==='demo':source==='plaid'&&credit.mode!=='demo')
@@ -97,8 +103,20 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
   const attached=new Set(matches.flatMap(m=>(m.matches||[]).map(tx=>tx.id)));
   const pendingOutflow=(feed?.transactions||[]).filter(tx=>tx.accountId===primary?.id && tx.pending &&
     tx.amountCents>0 && tx.balanceReflected!==true && !attached.has(tx.id)).reduce((sum,tx)=>sum+tx.amountCents,0);
-  const committed=until=>actions.filter(a=>a.inFlight||a.dueDate<=until).reduce((n,a)=>n+a.reservedCents,0);
-  const essentials=until=>daily===null?0:Math.ceil(daily*daysBetween(today,until));
+  let estimates=[];
+  if(primary && validPayday) {
+    try {estimates=futureBills(state,now,today,protectThrough,primary.id);}
+    catch(error) {
+      if(!(error instanceof RangeError)) throw error;
+      issues.push('Review monthly bills before planning. The forecast could not include every occurrence.');
+    }
+  }
+  const obligations=actions.concat(estimates);
+  const committed=until=>obligations.filter(a=>a.inFlight||a.dueDate<=until).reduce((n,a)=>n+a.reservedCents,0);
+  const essentials=until=>{
+    const days=daysBetween(today,until);
+    return dollarsKnown(p.essentialsCents)?Math.ceil(p.essentialsCents*days/p.horizonDays):Math.ceil((daily??0)*days);
+  };
   const norm=s=>String(s??'').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
   const matchesCredit=(value,creditName)=>{
     const a=norm(value),b=norm(creditName);
@@ -138,15 +156,24 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
     const priorReserve=actions.filter(a=>linkedIds.has(a.billId)).reduce((sum,a)=>sum+a.reservedCents,0);
     creditPaymentsReservedCents+=Math.max(0,f.sentAmountCents-priorReserve);
   }
-  const fund=until=>(amountAvailable??0)-committed(until)-essentials(until)-(p.cushionCents??0)-pendingOutflow-creditPaymentsReservedCents;
-  const surplus=fund(end), monthly=fund(monthEnd);
+  const openingCents=(amountAvailable??0)-pendingOutflow-creditPaymentsReservedCents;
+  const fund=until=>openingCents-committed(until)-essentials(until)-(p.cushionCents??0);
+  const surplus=fund(end), protectedSurplus=fund(protectThrough);
   const risk=creditFlags.some(f=>f.type==='past_due' || f.type==='collection'&& !['verified','payment_sent'].includes(f.status));
   const savingBalances=accounts.filter(a=>a.kind==='savings');
   const hasSavings=savingBalances.length>0 && savingBalances.every(a=>dollarsKnown(a.availableCents)&&fresh(a.observedAt,now));
   const totalSaved=hasSavings?savingBalances.reduce((sum,a)=>sum+a.availableCents,0):0;
   const target=(p.cushionCents??0)+(daily??0)*30*({stability:3,balanced:2,growth:1}[p.goal]||3);
-  // One combined cap covers both windows using money that has already arrived.
-  const safeBase=issues.length || creditHoldReasons.length?0:Math.min(surplus,monthly);
+  const forecast=issues.length || creditHoldReasons.length ? null : cashCalendar({
+    today,openingCents,nextPayday:payday,cushionCents:p.cushionCents,obligations,essentials,
+    transactions:feed.transactions||[],accountId:primary.id
+  });
+  // Forecasts can only reduce the allocation from already-available funds.
+  // With no reliable pattern the short-term reserve still applies in full.
+  const pay=forecast && assumptions(forecast);
+  const stress=pay?.amountCents ? simulate(forecast,{...pay,scenario:'stress'}) : null;
+  const safeBase=forecast&&!pay.early?Math.max(0,Math.min(protectedSurplus,stress?.headroomCents??Infinity)):0;
+  const futureReserveCents=stress?Math.max(0,protectedSurplus-safeBase):0;
   const eligibleCredit=creditFlags.filter(f=>{
     if(linkedBills(f).length) return false;
     if(f.status!=='verified' || f.type!=='collection') return false;
@@ -161,20 +188,24 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
   const allocation=split(safeBase, p.goal, totalSaved, Math.ceil(target), eligibleCredit,trends.fun);
   if(allocation.collection) creditFlags.find(f=>f.accountId===allocation.collection.accountId).suggestedCents=allocation.debt;
   if(risk || !hasSavings) {allocation.savings+=allocation.investing;allocation.investing=0;}
-  // Deferrable extras are always bounded by both the payday and end-of-month cash plans.
+  // The spend-now share cannot exceed the part already funded this month.
   const monthlyRemaining=allocation.fun;
   const spendNow=end<monthEnd?Math.floor(monthlyRemaining*daysBetween(today,end)/daysBetween(today,monthEnd)):monthlyRemaining;
-  let budget=Math.max(0,(amountAvailable??0)-(p.cushionCents??0)-essentials(end)-pendingOutflow-creditPaymentsReservedCents-
-    actions.filter(a=>a.inFlight || a.decision!=='pay' && a.dueDate<=end).reduce((n,a)=>n+a.reservedCents,0));
+  // Immediate payment timing is separate from the stricter cap on extras.
+  let budget=Math.max(0,openingCents-(p.cushionCents??0)-essentials(end)-
+    obligations.filter(a=>a.inFlight || a.decision!=='pay' && a.dueDate<=end).reduce((n,a)=>n+a.reservedCents,0));
   for(const a of [...actions].sort((a,b)=>(a.priority==='essential'?0:1)-(b.priority==='essential'?0:1)||a.dueDate.localeCompare(b.dueDate))) {
     if(a.decision!=='pay') continue;
     if(issues.length || a.dueDate>end || a.reservedCents>budget || (surplus<0 && a.priority!=='essential')) {
-      a.decision='wait';a.reason=issues.length?'Update missing or stale information before paying.':'Protected cash is insufficient for this payment.';
+      a.decision='wait';a.reason=issues.length?'Update missing or stale information before paying.':
+        a.dueDate>end?'Recheck this bill on payday. Allow time for the payment to arrive.':'Protected cash is insufficient for this payment.';
     } else budget-=a.reservedCents;
   }
   const plan={source,status:issues.length?'hold':'ready',engine:'policy',asOf:now,observedAt:primary?.observedAt??null,periodEnd:end,month,providerUpdatedAt:feed?.providerUpdatedAt??null,transactionsSyncedAt:feed?.asOf??null,
-    availableCents:amountAvailable,cushionCents:p.cushionCents,essentialsCents:daily===null?null:essentials(end),
-    essentialsBasis:dollarsKnown(p.essentialsCents)?'household':'categorized_history',billsReservedCents:committed(end),pendingOutflowCents:pendingOutflow,creditPaymentsReservedCents,shortfallCents:amountAvailable===null||daily===null||p.cushionCents===null?0:Math.max(0,-surplus),
+    forecast,protectThrough,delayDays:PAY_DELAY_DAYS,futureReserveCents,paydayReview:!!pay?.early,
+    stressLow:stress?{date:stress.low.date,amountCents:stress.low.lowCents,firstBreach:stress.breach?.date??null}:null,
+    availableCents:amountAvailable,cushionCents:p.cushionCents,essentialsCents:daily===null?null:essentials(protectThrough),
+    essentialsBasis:dollarsKnown(p.essentialsCents)?'household':'categorized_history',billsReservedCents:committed(protectThrough),pendingOutflowCents:pendingOutflow,creditPaymentsReservedCents,shortfallCents:amountAvailable===null||daily===null||p.cushionCents===null?0:Math.max(0,-protectedSurplus),
     safeToSpendCents:spendNow,monthlyFunCents:trends.fun+monthlyRemaining,monthlyFunSpentCents:trends.fun,
     monthlyFunRemainingCents:monthlyRemaining,savingsCents:allocation.savings,investingCents:allocation.investing,
     debtCents:allocation.debt,actions,creditFlags,creditHoldReasons,issues};
