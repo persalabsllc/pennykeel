@@ -35,7 +35,7 @@ The daily job is scheduled for 09:00 UTC. The private review runs independently 
 | When | Review |
 | --- | --- |
 | Day 1 | Compare balances and every known commitment. Record any missing reserve or double count. |
-| First two paydays | Check actual deposits and adjust the next expected date in Plan settings. Flag a projected check counted as spendable, or a deposit counted twice. |
+| First two paydays | Open Plan → Payday manager after a refresh. Verify each new deposit, confirm the next expected date and compare the cash split with actual obligations. Flag a projected check counted as spendable, or a deposit counted twice. |
 | Each week | Review missing days, holds, duplicate or missed bill matches, and the largest balance differences. Confirm the biller credited each payment. |
 | Day 30 | Review the first month-end and recurring bill rollover. Record changes and dates before tuning the rules. |
 | Day 60 | Compare first and second month results. Treat any unsafe allowance, missed essential bill or duplicate payment suggestion as a release blocker. |

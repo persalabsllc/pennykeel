@@ -6,6 +6,7 @@ export const pages = {
   '/pilot.css': {file:'pilot.css', type:'text/css; charset=utf-8'},
   '/app.js': {file:'app.js', type:'text/javascript; charset=utf-8'},
   '/projection.mjs': {file:'projection.mjs', type:'text/javascript; charset=utf-8'},
+  '/payday.mjs': {file:'payday.mjs', type:'text/javascript; charset=utf-8'},
   '/forecast.mjs': {file:'forecast.mjs', type:'text/javascript; charset=utf-8'},
   '/spending.mjs': {file:'spending.mjs', type:'text/javascript; charset=utf-8'},
   '/authenticator-qr.mjs': {file:'authenticator-qr.mjs', type:'text/javascript; charset=utf-8'},

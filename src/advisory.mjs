@@ -173,6 +173,8 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
   });
   // Forecasts can only reduce the allocation from already-available funds.
   // With no reliable pattern the short-term reserve still applies in full.
+  const newPay=!!feed?.payday?.newIds?.length;
+  if(forecast && newPay) forecast.confirmPayday=true;
   const pay=forecast && assumptions(forecast);
   const stress=pay?.amountCents ? simulate(forecast,{...pay,scenario:'stress'}) : null;
   const safeBase=forecast&&!pay.early?Math.max(0,Math.min(protectedSurplus,stress?.headroomCents??Infinity)):0;
@@ -205,7 +207,7 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
     } else budget-=a.reservedCents;
   }
   const plan={source,status:issues.length?'hold':'ready',engine:'policy',asOf:now,observedAt:primary?.observedAt??null,periodEnd:end,month,providerUpdatedAt:feed?.providerUpdatedAt??null,transactionsSyncedAt:feed?.asOf??null,
-    forecast,protectThrough,delayDays:PAY_DELAY_DAYS,futureReserveCents,paydayReview:!!pay?.early,
+    forecast,protectThrough,delayDays:PAY_DELAY_DAYS,futureReserveCents,paydayReview:newPay||!!pay?.early,
     stressLow:stress?{date:stress.low.date,amountCents:stress.low.lowCents,firstBreach:stress.breach?.date??null}:null,
     availableCents:amountAvailable,cushionCents:p.cushionCents,essentialsCents:daily===null?null:essentials(protectThrough),
     essentialsBasis:dollarsKnown(p.essentialsCents)?'household':'categorized_history',billsReservedCents:committed(protectThrough),pendingOutflowCents:pendingOutflow,creditPaymentsReservedCents,shortfallCents:amountAvailable===null||daily===null||p.cushionCents===null?0:Math.max(0,-protectedSurplus),

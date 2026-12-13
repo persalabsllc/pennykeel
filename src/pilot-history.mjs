@@ -24,7 +24,7 @@ export function historyActive(history,nowISO) {
 function holds(plan,validBalance,date) {
   const reasons=new Set();
   if(!validBalance) reasons.add('Refresh the checking balance.');
-  if(plan.paydayReview) reasons.add('Check for an early paycheck and confirm the next payday.');
+  if(plan.paydayReview) reasons.add('Review posted pay and confirm the next payday in Payday manager.');
   for(const issue of plan.issues||[]) {
     if(/payday/i.test(issue)) reasons.add('Confirm the next payday.');
     else if(/essential|cushion/i.test(issue)) reasons.add('Review living expenses and the checking cushion.');

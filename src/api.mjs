@@ -32,9 +32,9 @@ function label(value, field, optional=false, max=120) {
     && !/[\x00-\x1F]/.test(value), 400, 'Check '+field+'.');
   return value.trim();
 }
-function calendar(value) {
+function calendar(value,description="bill date") {
   const day = typeof value==='string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && new Date(value+'T00:00:00Z');
-  assertThat(day && Number.isFinite(day.valueOf()) && day.toISOString().slice(0,10)===value, 400, 'Enter the bill date as YYYY-MM-DD.');
+  assertThat(day && Number.isFinite(day.valueOf()) && day.toISOString().slice(0,10)===value, 400, 'Enter the '+description+' as YYYY-MM-DD.');
   return value;
 }
 function verifyPost(request) {
@@ -303,7 +303,7 @@ async function dispatch(request,env) {
   const {revision,state}=await loadWorkspace(env,db,user.id,now,url.origin);
   const live=state.planning.source==='live';
   if(request.method==='POST' && (live||state.privateBank))
-    assertThat(live && ['/api/profile','/api/refresh','/api/bills','/api/templates','/api/bank/match'].includes(path),409,'Finish the private bank review in Accounts first.');
+    assertThat(live && ['/api/profile','/api/payday','/api/refresh','/api/bills','/api/templates','/api/bank/match'].includes(path),409,'Finish the private bank review in Accounts first.');
   if(state.reviewTrial && path==='/api/planning') throw new RequestError(409,'Erase your practice review before switching accounts.');
   if(live && path==='/api/bank/feed' && request.method==='GET') {
     projectBills(state,now);
@@ -339,8 +339,39 @@ async function dispatch(request,env) {
   }
   let message;
   switch(path) {
+    case '/api/payday': {
+      // Only the next date can be changed here. A stale tab must not acknowledge
+      // a different deposit or overwrite a change made in Plan settings.
+      const {source,primaryAccountId}=state.planning;
+      const conflict='Your plan or bank activity changed. Reload Payday and check the date again.';
+      assertThat(source && source===f.source && primaryAccountId===f.primaryAccountId &&
+        (state.profile.nextPayday??null)===f.expectedPayday,409,conflict);
+      const date=calendar(f.nextPayday,'payday'), today=householdDay(now,state.profile.timeZone);
+      assertThat(date>today && Date.parse(date)-Date.parse(today)<=365*86400000,400,
+        'Choose a future payday within the next 365 days.');
+      const {feed}=await planningInputs(env,user.id,state,{now});
+      assertThat(feed?.connected && feed.asOf && feed.asOf===f.asOf && feed.payday.accountId===primaryAccountId &&
+        Array.isArray(f.reviewIds) && f.reviewIds.length===feed.payday.newIds.length &&
+        f.reviewIds.every((id,i)=>id===feed.payday.newIds[i]),409,conflict);
+      if(live) {
+        const providerAge=Date.parse(now)-Date.parse(feed.providerUpdatedAt);
+        const syncAge=Date.parse(now)-Date.parse(feed.asOf);
+        assertThat(feed.historyStatus==='HISTORICAL_UPDATE_COMPLETE' && feed.providerUpdatedAt &&
+          providerAge>=-60000 && providerAge<=48*3600000 && syncAge>=-1000 &&
+          syncAge<=15*60000,409,'Refresh bank data before confirming payday.');
+        state.feedCache.paydayIds=[];
+      }
+      state.profile.nextPayday=date;
+      message='Next expected payday confirmed.';
+      break;
+    }
     case '/api/profile': {
       const zone=state.profile.timeZone;
+      if(Object.hasOwn(f,'expectedPayday')) {
+        assertThat(f.expectedPayday===(state.profile.nextPayday??null) &&
+          f.expectedSource===(state.planning.source??null) && f.expectedChecking===(state.planning.primaryAccountId??null),
+          409,'Your payday or account changed. Reload your plan before saving settings.');
+      }
       saveProfile(state,f);
       assertThat(!(state.reviewTrial||state.history)||zone===state.profile.timeZone,409,'End this review before changing the household time zone.');
       message='Household budget updated.';break;
@@ -395,6 +426,12 @@ async function dispatch(request,env) {
   projectBills(state,now);
   state.decision=null;
   addEvent(state,now,message);
+  if(path==='/api/payday' && live && state.history?.reviews.at(-1)?.date===householdDay(now,state.profile.timeZone)) {
+    const {plan}=await planSnapshot(env,user.id,state,now);
+    // Reconcile today's hold on confirmation. Preserve the first projection
+    // and never create a new day from a cached balance.
+    if(plan.status==='ready') await checkpoint(env,user.id,state,plan,now);
+  }
   await saveWorkspace(env,db,user.id,revision,state);
   const {accounts,plan}=await planSnapshot(env,user.id,state,now);
   state.decision=plan;

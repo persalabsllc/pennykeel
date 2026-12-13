@@ -3,6 +3,7 @@ import {identityKeyConfigured,sealIdentity,openIdentity} from './identity-crypto
 import {startHistory,recordReview,historyActive,reportHistory} from './pilot-history.mjs';
 import {pilotCredentialIssue,createPilotLink,exchangePilotLink,readPilotAccounts,pilotFeed,removePilot} from './pilot-provider.mjs';
 import {describe} from './transactions.mjs';
+import {analyzePaydays} from './pay-pattern.mjs';
 import {householdDay} from './recurring.mjs';
 
 const outer=Symbol('private workspace');
@@ -53,9 +54,23 @@ export async function saveWorkspace(env,db,id,revision,state) {
   await saveSnapshot(db,id,revision,raw||state);
 }
 
+const completeHistory='HISTORICAL_UPDATE_COMPLETE';
+function paydayBaseline(asOf,payday) {
+  return {asOf,ids:payday.sources.flatMap(source=>source.deposits.map(d=>d.id))};
+}
+function lastCompletePaydays(cache,checking,zone) {
+  if(cache?.paydayBaseline) return cache.paydayBaseline;
+  // Existing reviews can be upgraded from the last complete feed, including
+  // when the first refresh after the upgrade returns only partial history.
+  if(cache?.meta?.history_status!==completeHistory || !cache.meta.as_of) return null;
+  const asOf=cache.meta.as_of;
+  return paydayBaseline(asOf,analyzePaydays(cache.rows,checking,householdDay(asOf,zone)));
+}
+
 export async function liveInputs(env,id,state,refresh,now) {
   const p=state.planning, ids=new Set([p.primaryAccountId,...p.savingsAccountIds]);
   assertThat(state[outer] && inWindow(state,now),409,'Bank access has expired.');
+  const previous=state.feedCache;
   if(refresh) {
     try {
       checkWindow(state);
@@ -68,7 +83,8 @@ export async function liveInputs(env,id,state,refresh,now) {
       const prior=state.feedCache?.choices||{};
       const choices=Object.fromEntries(data.transactions.filter(t=>prior[t.id]).map(t=>[t.id,prior[t.id]]));
       state.feedCache={meta:{as_of:data.asOf,provider_updated_at:data.providerUpdatedAt,history_status:data.historyStatus},
-        rows:data.transactions,choices};
+        rows:data.transactions,choices,paydayIds:previous?.paydayIds||[],
+        paydayBaseline:lastCompletePaydays(previous,p.primaryAccountId,state.profile.timeZone)};
       delete state.readFailed;
     } catch(error) {
       checkWindow(state);
@@ -80,6 +96,22 @@ export async function liveInputs(env,id,state,refresh,now) {
   }
   const context={accountIds:ids,checking:p.primaryAccountId};
   const feed=describe(state.feedCache,state,'live',context,now);
+  if(refresh && !state.readFailed && feed.historyStatus===completeHistory) {
+    // Only complete reads advance the baseline. A recent credit can become
+    // recognizable as payroll without a change to its transaction ID.
+    const previousPay=state.feedCache.paydayBaseline;
+    if(state.history && previousPay) {
+      const since=householdDay(previousPay.asOf,state.profile.timeZone);
+      const seen=new Set(previousPay.ids);
+      const notices=new Set(feed.payday.newIds);
+      const cutoff=Math.max(Date.parse(since)-3*86400000,Date.parse(feed.payday.through)-7*86400000);
+      for(const source of feed.payday.sources) for(const deposit of source.deposits) {
+        if(!seen.has(deposit.id) && Date.parse(deposit.date)>=cutoff) notices.add(deposit.id);
+      }
+      state.feedCache.paydayIds=feed.payday.newIds=[...notices];
+    }
+    state.feedCache.paydayBaseline=paydayBaseline(feed.asOf,feed.payday);
+  }
   if(state.readFailed) feed.connected=false;
   feed.candidates=feed.candidates.filter(c=>c.accountId===p.primaryAccountId);
   return {accounts:state.accounts,feed};

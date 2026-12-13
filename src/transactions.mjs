@@ -2,6 +2,7 @@ import { assertThat, RequestError } from './store.mjs';
 import { plaidTransactionConnection } from './plaid.mjs';
 import { matchBills, recurringActivity, spendSummary } from './matches.mjs';
 import { householdDay } from './recurring.mjs';
+import { analyzePaydays } from './pay-pattern.mjs';
 
 const feedWhere = 'owner_id=? AND source=?';
 const writeGuard = 'EXISTS(SELECT 1 FROM bank_feeds WHERE owner_id=? AND source=? AND stamp=?)';
@@ -116,6 +117,12 @@ export function describe(stored, state, source, context, at) {
   const transactions=(stored?.rows || []).filter(t=>context?.accountIds.has(t.accountId)).sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
   const aliases = new Set(scoped.map(b => JSON.stringify([b.bankAccountId || context?.checking,(b.bankMerchant||b.label).trim().toLowerCase()])));
   const activity=recurringActivity(transactions,now);
+  const payday=analyzePaydays(transactions,context?.checking,now);
+  payday.accountId=context?.checking??null;
+  payday.through=now;
+  // Share only notices still backed by selected, posted payroll evidence.
+  const validPay=new Set(payday.sources.flatMap(s=>s.deposits.map(d=>d.id)));
+  payday.newIds=source==='live'?(stored?.paydayIds||[]).filter(id=>validPay.has(id)):[];
   const candidates=activity.candidates.filter(c=>!aliases.has(JSON.stringify([c.accountId,c.merchant.trim().toLowerCase()])));
   const matches=matchBills(scoped,transactions,stored?.choices || {},now);
   const sampleBalanceAdjustments=Object.create(null);
@@ -123,7 +130,7 @@ export function describe(stored, state, source, context, at) {
     if (tx.simulatedEvent) sampleBalanceAdjustments[tx.accountId]=(sampleBalanceAdjustments[tx.accountId]||0)-tx.amountCents;
   }
   return {source,connected:Boolean(context),asOf:stored?.meta?.as_of||null,providerUpdatedAt:stored?.meta?.provider_updated_at||null,historyStatus:stored?.meta?.history_status||'waiting',
-    transactions,candidates,matches,spending:{...spendSummary(transactions,now),patterns:activity.patterns},sampleBalanceAdjustments,
+    transactions,candidates,matches,payday,spending:{...spendSummary(transactions,now),patterns:activity.patterns},sampleBalanceAdjustments,
     sampleBalanceAdjustmentCents:sampleBalanceAdjustments[context?.checking]||0};
 }
 

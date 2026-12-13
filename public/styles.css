@@ -1590,3 +1590,51 @@ dialog .actions {
   .sp-row, .sp-charges {font-size: .85rem;}
   .sp-months button {font-size: .77rem;}
 }
+
+/* Payday is a detail view of the cash plan. */
+.pd-grid {
+  display: grid;
+  gap: 1.15rem;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.pd-grid > *, .pd-grid .form, .pd-grid label, .pd-grid input { min-width: 0; }
+.pd-grid, .pd-preview { overflow-wrap: anywhere; }
+.pd-grid .small, .pd-preview .small { color: var(--muted); }
+.pd-preview { padding-block: 1rem; background: #eff4ed; }
+.pd-preview h3 { font-size: 1rem; margin-bottom: .15rem; }
+.pd-main .pd-post h2 { font-size: clamp(2.2rem, 6vw, 3.85rem); }
+.pd-post .pd-compare { font-size: .88rem; color: var(--mint); margin-top: .35rem; }
+.pd-credit { border-top: 1px solid #538172; padding-top: .5rem; margin-top: .5rem; }
+.pd-grid .pd-next .form { margin-block: 1.1rem .7rem; gap: .8rem; }
+.pd-next input[type="date"] { display: block; max-width: 100%; appearance: none; }
+.pd-next .form label { grid-template-columns: minmax(0,1fr); }
+.pd-estimate { font-weight: 650; margin: .6rem 0; }
+.pd-estimate small { display: block; color: var(--muted); font-weight: 400; }
+.pd-history { grid-column: 1; }
+.pd-cash { grid-column: 2; grid-row: 1 / span 2; scroll-margin-top: 1rem; }
+.pd-cash .small { margin-top: .4rem; }
+.pd-grid .value-line strong { text-align: right; }
+.pd-grid summary { font-size: .92rem; color: var(--green); font-weight: 650; cursor: pointer; padding: .7rem 0; }
+.pd-bills { border-bottom: 1px solid var(--line); padding-left: .6rem; }
+.pd-bills .row { flex-wrap: wrap; }
+.pd-result {
+  background: #eaf2e6;
+  color: var(--green);
+  margin: 1rem 0 1.4rem;
+  padding: .8rem;
+  border-radius: .5rem;
+  font-weight: 650;
+}
+.pd-result .value-line { border: 0; padding: 0; }
+.pd-result p { font-size: .85rem; margin-top: .25rem; font-weight: 400; }
+.pd-alert { color: #883f20; background: #fff2e4; border-color: #e5c6aa; }
+.pd-allowance { margin: 1.45rem 0 1rem; }
+.pd-source { border-top: 1px solid var(--line); margin-block: 1rem; padding-top: 1rem; }
+.pd-source h3 { font-size: 1rem; }
+.pd-source .actions { margin-top: .5rem; }
+@media (max-width: 780px) {
+  .pd-grid { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .pd-cash { grid-column: 1; grid-row: auto; }
+  .pd-next .form input[type="date"] { font-size: 1rem; }
+}

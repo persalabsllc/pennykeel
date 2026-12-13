@@ -14,11 +14,11 @@ export function forecastPage(plan,{intro,action,nav,section,note,entries,when,us
   const title=intro('90-day forecast',action('sync','Refresh bank data','smallbtn secondary') + action('settings','Plan settings'));
   if(!plan?.forecast) {
     const reason=plan?.issues?.[0] || plan?.creditHoldReasons?.[0] || 'Confirm your checking account, next payday and budget first.';
-    return title+section('Forecast on hold',note(reason)+nav('plan','Review your plan →'));
+    return title+section('Forecast on hold',note(reason)+nav('plan','Review your plan →')+(plan?.source ? '<div>'+nav('payday','Open payday manager →')+'</div>':''));
   }
   const f=plan.forecast, pay=assumptions(f), pattern=f.pattern;
   const extras=plan.savingsCents+plan.investingCents+plan.debtCents;
-  const basis=pay.early?'Payroll may have arrived early. Check your next payday before including another deposit.':
+  const basis=f.confirmPayday?'New payroll detected. Confirm the date of your next check in Payday manager.':pay.early?'Payroll may have arrived early. Check your next payday before including another deposit.':
     !pattern?'No clear payroll pattern yet. Enter an estimate to test a paycheck.':
     'Based on '+pattern.count+' posted checks. Median '+usd(pattern.amountCents)+
     (pattern.lowCents!==pattern.highCents?' ('+usd(pattern.lowCents)+'–'+usd(pattern.highCents)+')':'')+'.';
@@ -60,7 +60,8 @@ export function forecastPage(plan,{intro,action,nav,section,note,entries,when,us
         </div>
         <div class="value-line"><span>Next payday</span><strong>${when(f.nextPayday)}</strong></div>
         <button class="quiet" type="button" data-reset>Reset simulation</button>
-        <p class="fc-foot">Edits here only change this simulation. Use Plan settings to change the payday.</p>
+        <p class="fc-foot">Edits here only change this simulation.</p>
+        ${nav('payday','Review pay history and next payday →')}
       </section>
     </div>
     <details class="panel fc-notes">
@@ -157,9 +158,9 @@ export function wireForecast(root,plan,{usd,when,line,esc}) {
       <p class="${breach?'fc-warning':''}">${esc(warning)}</p>`;
     const remaining=plan.safeToSpendCents-purchaseCents;
     const check=q('[data-check]');
-    check.classList.toggle('fc-warning',!!breach||remaining<0);
+    check.classList.toggle('fc-warning',!!breach||remaining<0||!!plan.paydayReview);
     check.textContent=breach?'Hold off. This scenario falls below your cushion on '+when(breach.date)+'.':
-      plan.paydayReview?'Spending is on hold. Confirm your next payday in Plan settings.':
+      plan.paydayReview?'Spending is on hold. Review your next payday in Payday manager.':
       remaining<0?'This is '+usd(-remaining)+' over your current allowance.':
       purchaseCents?'Fits this scenario. '+usd(Math.min(remaining,headroomCents))+' left within both limits.':
       usd(Math.min(remaining,headroomCents))+' fits both your allowance and this forecast.';

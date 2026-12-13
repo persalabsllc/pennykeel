@@ -10,6 +10,14 @@ Each bill has a due date, amount and funding source. Repeating monthly bills cre
 
 Show the observed balance and report times. Missing inputs or stale financial data can put a recommendation on hold. An unverified collection prompts a check with the creditor. A debt payoff recommendation depends on a verified figure and cash remaining after commitments. A reported balance can describe an older statement.
 
+## Payday manager
+
+The first complete checking import establishes a baseline. During the private review, successful manual and scheduled refreshes compare likely posted payroll against the last complete reading. A recent check can prompt a review if it posted within the last seven days and no more than three days before the previous complete reading. Incomplete history never advances the baseline. Pending deposits, transfers and likely reversals are excluded. A later bank correction can remove a notice.
+
+The manager groups likely checks by employer and shows amounts and dates separately for each. A stable interval over at least three checks may suggest a future date. The user confirms the next expected date across jobs. An estimate from a previous employer can be ignored. The forecast has stricter requirements for projecting repeated pay, including a consistent transaction description.
+
+New payroll pauses the allowance and optional set-asides. Confirming the next date acknowledges the displayed deposits and recalculates from available checking without adding those deposits again. A separate early-pay or data-quality hold can still apply. Testing a low or median amount sends a single hypothetical check to the browser's forecast. It never updates income, sends a payment, or changes the review period.
+
 ## Forecast and purchase simulation
 
 Each forecast starts today in the household's time zone and covers 90 days. It includes one-time and monthly bills, respects skipped and rescheduled months, and rounds up cumulative essential costs to whole cents. The forecast generates missing future occurrences in memory. A bill due on payday reduces the daily low before that day's pay arrives.

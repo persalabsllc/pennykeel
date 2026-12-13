@@ -4,6 +4,7 @@ import {createHmac, randomBytes} from 'node:crypto';
 import {openDatabase} from '../local/database.mjs';
 import {api} from '../src/api.mjs';
 import {getSnapshot} from '../src/store.mjs';
+import {loadWorkspace,saveWorkspace} from '../src/pilot.mjs';
 import {runScheduled} from '../src/schedule.mjs';
 import {livePanel} from '../public/live-setup.mjs';
 
@@ -27,7 +28,7 @@ function provider(){
     subtype,name:'Fixture '+subtype,balances:{available:i?300:1500,current:i?300:1500,iso_currency_code:'USD'}}));
   const debit={date:'2027-03-07',account_id:accounts[0].account_id,transaction_id:'raw-provider-transaction',
     amount:15.25,iso_currency_code:'USD',name:'Fixture pending debit',pending:true};
-  const bank={calls,accounts,debit,stale:false,failRemove:false,ready:true};
+  const bank={calls,accounts,debit,activity:[],stale:false,failRemove:false,status:'HISTORICAL_UPDATE_COMPLETE'};
   bank.fetch=async(url,options)=>{
     const path=new URL(url).pathname;
     calls.push(path);
@@ -42,8 +43,8 @@ function provider(){
       case '/accounts/get':
       case '/accounts/balance/get':return Response.json({item,accounts});
       case '/transactions/sync':return Response.json({
-        added:body.options.account_id===accounts[0].account_id?[debit]:[],
-        modified:[],removed:[],has_more:false,transactions_update_status:bank.ready?'HISTORICAL_UPDATE_COMPLETE':'NOT_READY'
+        added:[debit,...bank.activity].filter(row=>row.account_id===body.options.account_id),
+        modified:[],removed:[],has_more:false,transactions_update_status:bank.status
       });
       case '/item/get':return Response.json({item,status:{transactions:{
         last_successful_update:new Date(Date.now()-(bank.stale?4*day:60000))
@@ -190,9 +191,9 @@ test('fresh live data is required to start, rechecks update one summary and keep
   const {bank,ok,denied,enroll,snapshot,DB}=await fixture(t);
   await enroll();
   await denied('pilot/start',{...start,consent:false});
-  bank.ready=false;
+  bank.status='NOT_READY';
   await denied('pilot/start',start,409);
-  bank.ready=true;
+  bank.status='HISTORICAL_UPDATE_COMPLETE';
   bank.stale=true;
   await denied('pilot/start',start,409);
   assert.equal((await ok('pilot')).history,null);
@@ -224,6 +225,127 @@ test('fresh live data is required to start, rechecks update one summary and keep
   assert.ok(!JSON.stringify(await ok('pilot')).includes(box));
   for(const table of ['bank_feeds','bank_transactions','plaid_sandbox_connections'])
     assert.equal(await DB.prepare('SELECT count(*) AS n FROM '+table).first('n'),0);
+});
+
+test('a new posted paycheck pauses extras until the current deposit and next date are reviewed',async t=>{
+  const {env,bank,ok,denied,enroll,snapshot}=await fixture(t);
+  const feed=()=>ok('bank/feed?source=live');
+  const payroll={...bank.debit,name:'Windmill Studio Payroll',amount:-1288.75,pending:false,
+    transaction_id:'raw-provider-pay1',date:'2027-02-26',
+    personal_finance_category:{primary:'INCOME',detailed:'INCOME_WAGES'}};
+  const pending={...payroll,name:'Juniper Workshop Payroll',transaction_id:'raw-provider-pending',
+    date:'2027-03-07',amount:-654.25,pending:true};
+  bank.activity.push(payroll,pending);
+  await enroll();
+  await ok('pilot/start',start);
+  const baseline=(await ok('pilot')).history.latest;
+  const initial=await feed();
+  assert.deepEqual(initial.payday.newIds,[]);
+  assert.equal(initial.payday.sources.length,1);
+  assert.equal(initial.payday.sources[0].deposits[0].amountCents,128875);
+  assert.equal((await ok('plan')).paydayReview,false);
+
+  // A different employer's deposit posts with a new ID, replacing pending activity.
+  t.mock.timers.tick(day);
+  bank.activity.push({...pending,pending:false,date:'2027-03-08',transaction_id:'raw-provider-posted',
+    pending_transaction_id:pending.transaction_id},
+    {...payroll,date:'2027-03-08',transaction_id:'raw-provider-savings',account_id:bank.accounts[1].account_id});
+  bank.accounts[0].balances.available+=654.25;
+  await runScheduled(env);
+  const current=await ok('state'), received=await feed();
+  const {payday:{newIds,sources}}=received;
+  assert.equal(sources.length,2);
+  assert.equal(sources[0].deposits[0].amountCents,65425);
+  assert.deepEqual(newIds,[sources[0].deposits[0].id]);
+  assert.equal(current.decision.paydayReview,true);
+  for(const key of ['monthlyFunRemainingCents','safeToSpendCents','savingsCents','investingCents','debtCents'])
+    assert.equal(current.decision[key],0,key);
+  const review={source:'live',primaryAccountId:current.planning.primaryAccountId,asOf:received.asOf,
+    expectedPayday:current.profile.nextPayday,reviewIds:newIds,nextPayday:'2027-03-22'};
+  t.mock.timers.tick(60000);
+  await ok('run',{});
+  const repeated=await feed();
+  assert.deepEqual(repeated.payday.newIds,newIds);
+  bank.calls.length=0;
+  await denied('payday',review,409);
+  review.asOf=repeated.asOf;
+  for(const mismatch of [{source:'sample'},{expectedPayday:'2027-03-18'},{primaryAccountId:'other'},
+    {reviewIds:[]},{reviewIds:['unknown']}])
+    await denied('payday',{...review,...mismatch},409);
+  for(const nextPayday of ['2027-03-07','2027-02-29','2031-01-01'])
+    await denied('payday',{...review,nextPayday});
+  assert.deepEqual((await feed()).payday.newIds,newIds);
+  assert.deepEqual((await ok('state')).profile,current.profile);
+  const confirmed=await ok('payday',review);
+  assert.deepEqual(confirmed.profile,{...current.profile,nextPayday:review.nextPayday});
+  assert.equal(confirmed.decision.paydayReview,false);
+  assert.equal(confirmed.decision.availableCents,215425);
+  assert.equal(confirmed.decision.forecast.openingCents,215425-1525);
+  assert.ok(confirmed.decision.safeToSpendCents>0);
+  await denied('profile',{...current.profile,expectedPayday:current.profile.nextPayday,
+    expectedSource:'live',expectedChecking:review.primaryAccountId},409);
+  assert.deepEqual((await ok('state')).profile,confirmed.profile);
+  assert.deepEqual((await feed()).payday.newIds,[]);
+  await denied('payday',review,409);
+  assert.deepEqual(bank.calls,[]);
+  await ok('run',{});
+  assert.deepEqual((await feed()).payday.newIds,[]);
+  const {history}=await ok('pilot');
+  assert.equal(history.daysReviewed,2);
+  assert.equal(history.reviews.at(-1).expectedCloseCents,baseline.expectedCloseCents);
+  for(const result of [current,confirmed,history,await snapshot()]){
+    const serialized=JSON.stringify(result);
+    assert.doesNotMatch(serialized,/windmill|juniper/i);
+    assert.ok(!serialized.includes(newIds[0]));
+  }
+});
+
+test('incomplete reads neither replay old paychecks nor swallow new or reclassified deposits',async t=>{
+  const {env,DB,bank,ok,enroll,denied}=await fixture(t);
+  const feed=()=>ok('bank/feed?source=live');
+  const old={...bank.debit,name:'Elm Studio Payroll',amount:-800,pending:false,transaction_id:'raw-provider-old'};
+  const unclassified={...old,name:'Brook Workshop',date:'2027-03-04',amount:-645,transaction_id:'raw-provider-credit'};
+  bank.activity.push(old,unclassified);
+  await enroll();
+  await ok('pilot/start',start);
+  const original=(await feed()).payday.sources[0].deposits[0].id;
+  // Simulate an active review created before the encrypted baseline existed.
+  const id=env.PENNYKEEL_LIVE_MEMBER_ID;
+  const {revision,state}=await loadWorkspace(env,DB,id,new Date().toISOString(),origin);
+  delete state.feedCache.paydayBaseline;
+  await saveWorkspace(env,DB,id,revision,state);
+
+  bank.status='NOT_READY';
+  await ok('run',{});
+  assert.deepEqual((await feed()).payday.sources,[]);
+  bank.status='HISTORICAL_UPDATE_COMPLETE';
+  await ok('run',{});
+  assert.deepEqual((await feed()).payday.newIds,[]);
+
+  t.mock.timers.tick(day);
+  bank.status='INITIAL_UPDATE_COMPLETE';
+  bank.activity.push({...old,date:'2027-03-08',transaction_id:'raw-provider-new'});
+  unclassified.personal_finance_category={primary:'INCOME',detailed:'INCOME_WAGES'};
+  await ok('run',{});
+  const provisional=await feed();
+  assert.deepEqual(provisional.payday.newIds,[]);
+  const deposits=provisional.payday.sources.flatMap(s=>s.deposits);
+  assert.equal(deposits.length,3);
+  const expected=deposits.filter(d=>d.id!==original).map(d=>d.id);
+  assert.equal(expected.length,2);
+  bank.status='HISTORICAL_UPDATE_COMPLETE';
+  assert.equal((await ok('run',{})).decision.paydayReview,true);
+  assert.deepEqual((await feed()).payday.newIds,expected);
+  const current=await ok('state');
+  const confirmation={source:'live',primaryAccountId:current.planning.primaryAccountId,asOf:(await feed()).asOf,
+    expectedPayday:current.profile.nextPayday,reviewIds:expected,nextPayday:'2027-03-22'};
+  t.mock.timers.tick(16*60000);
+  await denied('payday',confirmation,409);
+  assert.deepEqual((await feed()).payday.newIds,expected);
+  bank.activity=[old];
+  await ok('run',{});
+  assert.deepEqual((await feed()).payday.newIds,[]);
+  assert.equal((await ok('plan')).paydayReview,false);
 });
 
 test('deleting one live monthly bill updates reserves and keeps other months after reload and sync',async t=>{

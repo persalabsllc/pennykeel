@@ -9,7 +9,7 @@ export function assumptions(calendar) {
   const {pattern,nextPayday}=calendar;
   // An early deposit might already be in available cash. Ask for a new
   // assumption instead of immediately counting it a second time.
-  const early=!!pattern && stamp(nextPayday)-stamp(pattern.lastDate)<periods[pattern.cadence]*DAY*.6;
+  const early=!!calendar.confirmPayday || (!!pattern && stamp(nextPayday)-stamp(pattern.lastDate)<periods[pattern.cadence]*DAY*.6);
   return {amountCents:early?0:pattern?.amountCents??0,cadence:pattern?.cadence??'once',early};
 }
 

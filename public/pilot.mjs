@@ -92,7 +92,8 @@ function changes(report, {section, when, esc, note, nav}) {
     ? note("No changes since the previous review.")
     : note("The first reading sets the baseline for future changes.");
   return section("Recent changes",note(caption) + holds + content +
-    (report.active ? nav("plan", "View current plan →", "quiet foot-action") : ""));
+    (report.active ? '<div class="actions">'+nav("plan","View current plan →","quiet foot-action")+
+      nav("payday","Review payday →","quiet foot-action")+'</div>' : ""));
 }
 
 function bills(row, {line}) {
