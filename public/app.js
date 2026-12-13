@@ -1,3 +1,5 @@
+import {pilotPage} from "./pilot.mjs";
+import {livePanel,picker} from "./live-setup.mjs";
 import {forecastPage,wireForecast} from "./forecast.mjs";
 
 const brandName = "PennyKeel";
@@ -8,6 +10,7 @@ const views = {
   plan: "Plan",
   forecast: "Forecast",
   bills: "Bills",
+  pilot: "Review",
   activity: "Transactions",
   credit: "Credit",
   accounts: "Accounts",
@@ -112,6 +115,7 @@ let user = null,
   bank = null,
   credit = null,
   plaid = null,
+  pilot = null,
   billing = null,
   view = "plan",
   auth = "signup",
@@ -136,7 +140,7 @@ function trackAge(started) {
   expiresAt = Infinity;
   if (plan?.status !== "ready") return;
   const oldest = Math.min(Date.parse(plan.observedAt),
-    plan.source === "plaid" ? Date.parse(plan.transactionsSyncedAt) : Infinity);
+    ["plaid","live"].includes(plan.source) ? Date.parse(plan.transactionsSyncedAt) : Infinity);
   const age = Date.parse(plan.asOf) - oldest;
   expiresAt = Number.isFinite(age) ? started + 15 * 60000 - Math.max(0, age) : 0;
   expiryTimer = setTimeout(checkExpiry, Math.max(0, expiresAt - Date.now()) + 1);
@@ -190,7 +194,7 @@ const isSample = () => source() === "sample";
 const originLabel = () =>
   isSample()
     ? "Sample household"
-    : source() === "plaid"
+    : source() === "live" ? "Private bank review" : source() === "plaid"
       ? plaid?.environment === "production"
         ? "Connected bank"
         : "Plaid Sandbox"
@@ -207,15 +211,17 @@ async function load() {
   }
   const calls = [
     state.decision ? Promise.resolve(state.decision) : api("plan"),
-    api("credit/status"),
+    source() === "live" ? Promise.resolve(null) : api("credit/status"),
     api("plaid/status"),
     api("billing/status"),
     source()
       ? api("bank/feed?source=" + encodeURIComponent(source()))
       : Promise.resolve(null),
+    api("pilot"),
   ];
-  const [p, c, l, s, b] = await Promise.allSettled(calls);
+  const [p, c, l, s, b, review] = await Promise.allSettled(calls);
   plan = p.value || null;
+  pilot = review.value ? {...review.value,ready:plan?.status==="ready"&&!plan.paydayReview&&!plan.creditHoldReasons?.length} : null;
   trackAge(started);
   credit = c.value || null;
   plaid = l.value || null;
@@ -473,7 +479,8 @@ function showBill(id, candidate = null, creditAccount = null) {
   const frequency = existing
     ? ""
     : `<label>Frequency<select name="recurrence">${entries({ once: "One time", monthly: "Monthly" }, candidate ? "monthly" : "once")}</select></label><label data-frequency ${candidate ? "" : "hidden"}>Monthly amount<select name="amountMode">${entries({ fixed: "Fixed amount", variable: "Changes each month" }, "fixed")}</select></label>`;
-  const accounts = isSample() ? state.accounts || [] : plaid?.accounts || [];
+  const accounts = source()==="live" ? (state.accounts||[]).filter(a=>a.id===state.planning.primaryAccountId)
+    : isSample() ? state.accounts || [] : plaid?.accounts || [];
   const available = Object.fromEntries(
     accounts
       .filter((a) => ["checking", "savings"].includes(a.kind || a.subtype))
@@ -522,6 +529,8 @@ function settingsDialog() {
   );
 }
 function creditPage() {
+  if (source()==="live") return intro("Credit") + section("Separate from this review",
+    note("The private bank review uses checking, savings and the bills you enter. Add your required debt payments in Bills.") + nav("bills", "Open bills →"));
   if (!credit)
     return (
       intro("Credit") +
@@ -762,6 +771,10 @@ function downloadRecovery() {
 
 function accountsPage() {
   const real = plaid?.environment === "production";
+  const live = livePanel(pilot,user,{esc,action,nav,note,usd});
+  if (pilot?.live?.phase || source()==="live") return intro("Accounts") +
+    `<div class="panels"><div class="stack">${live || note("Reload to check your private review.")}</div><div class="stack">${accountSettingsPanel()}
+    ${source()==="live" ? section("Your plan",note("Your private plan uses only your selected accounts. Check your next payday, bills and checking cushion.") + action("settings","Plan settings","smallbtn secondary")) : ""}</div></div>`;
   const bankAccounts = plaid?.accounts || [];
   const linkContent = plaid?.connected
     ? note(
@@ -816,7 +829,7 @@ function accountsPage() {
       "Accounts",
       action("settings", "Plan settings", "smallbtn secondary"),
     ) +
-    `<div class="panels"><div class="stack">${accountSettingsPanel()}${section(real ? "Bank connection" : "Plaid connection", linkContent)}${section("Sample accounts", sampleContent)}</div><div class="stack">${section("Planning account", note(source() === "plaid" ? "Recommendations use your selected checking account." : isSample() ? "Recommendations use the fictional household’s checking account." : "Choose a checking account to start your plan."))}${section("Credit connection", note(credit?.connected ? (credit.mode === "demo" ? "Fictional credit file connected." : "Credit monitoring connected.") : "Credit access is optional and requires separate consent.") + nav("credit", "Open credit →"))}${billing?.required ? billingPanel() : ""}</div></div>`
+    `<div class="panels"><div class="stack">${accountSettingsPanel()}${live}${section(real ? "Bank connection" : "Plaid connection", linkContent)}${section("Sample accounts", sampleContent)}</div><div class="stack">${section("Planning account", note(source() === "plaid" ? "Recommendations use your selected checking account." : isSample() ? "Recommendations use the fictional household’s checking account." : "Choose a checking account to start your plan."))}${section("Credit connection", note(credit?.connected ? (credit.mode === "demo" ? "Fictional credit file connected." : "Credit monitoring connected.") : "Credit access is optional and requires separate consent.") + nav("credit", "Open credit →"))}${billing?.required ? billingPanel() : ""}</div></div>`
   );
 }
 function render() {
@@ -848,6 +861,7 @@ function render() {
       plan: planPage,
       forecast: () => forecastPage(plan,{intro,action,nav,section,note,entries,when,usd,esc}),
       bills: billPage,
+      pilot: () => pilotPage(pilot,{intro,action,nav,section,note,entries,when,usd,esc,line}),
       activity: txPage,
       credit: creditPage,
       accounts: accountsPage,
@@ -891,8 +905,12 @@ function chooseAccounts() {
     `<form id="planning" class="form"><label>Checking account<select name="checking">${entries(Object.fromEntries(checking.map((a) => [a.id, a.label])), state.planning?.primaryAccountId)}</select></label>${savings.length ? "<h3>Include savings balances</h3>" + savings.map((a) => `<label class="check"><input name="savings" type="checkbox" value="${esc(a.id)}"${(state.planning?.savingsAccountIds || []).includes(a.id) ? " checked" : ""}>${esc(a.label)}</label>`).join("") : ""}${check("consent", "I reviewed the bills and expenses for these accounts and want to use them for planning.", false, true)}${btns("Use selected accounts")}</form>`,
   );
 }
-async function openPlaid() {
-  const { linkToken } = await api("plaid/link-token", {});
+async function showLiveAccounts() {
+  const {accounts}=await api("pilot/accounts",{});
+  openDialog("Select your accounts",picker(accounts,{esc,usd}));
+}
+async function openPlaid(live=false) {
+  const { linkToken } = live ? await api("pilot/link",{consent:true}) : await api("plaid/link-token", {});
   if (!linkToken) throw Error("Bank enrollment could not start.");
   if (!window.Plaid)
     await new Promise((resolve, reject) => {
@@ -909,17 +927,21 @@ async function openPlaid() {
     token: linkToken,
     onSuccess: async (token) => {
       try {
-        await api("plaid/exchange", { publicToken: token });
+        await api(live ? "pilot/exchange" : "plaid/exchange", { publicToken: token });
         await load();
         render();
-        chooseAccounts();
+        if(live) await showLiveAccounts();
+        else chooseAccounts();
       } catch (e) {
         announce(e.message);
       } finally {
         handler.destroy();
       }
     },
-    onExit: () => handler.destroy(),
+    onExit: async () => {
+      handler.destroy();
+      if(live && user) try { await load(); render(); } catch (error) { announce(error.message); }
+    },
   });
   handler.open();
 }
@@ -998,6 +1020,7 @@ function clearUser() {
   trackAge();
   credit = null;
   plaid = null;
+  pilot = null;
   bank = null;
   billing = null;
   sampleEventKey = null;
@@ -1069,7 +1092,7 @@ const commands = {
     await api("run", {});
     await load();
     render();
-    announce("Bank data refreshed and plan recalculated.");
+    announce(plan?.status==="ready" ? "Bank data refreshed and plan recalculated." : "Plan on hold. Open Plan to see what needs attention.");
   },
   "credit-bill": (b) => {
     const a = credit.accounts.find((a) => a.id === b.dataset.id);
@@ -1114,7 +1137,36 @@ const commands = {
       { source: source(), billId: b.dataset.bill, transactionId: b.dataset.id },
       "Bank match recorded.",
     ),
-  "plaid-link": openPlaid,
+  "plaid-link": () => openPlaid(false),
+  "practice-start": () => confirmAction("Start a practice review?",
+    "Save daily summaries for this fictional household for 60 calendar days. Practice stays separate from your live review. You can erase it at any time.",
+    "confirm-practice"),
+  "confirm-practice": () => mutate("pilot/start",{consent:true,source:"sample"},"Practice started. Your bank is still disconnected."),
+  "live-link": () => confirmAction("Connect for a private review?",
+    "Use Plaid on a desktop browser. Share only the accounts you want reviewed at the bank. PennyKeel can read balances for all shared accounts. It uses only your selected balances and up to 120 days of selected transactions in the plan. Setup expires in 24 hours. The review starts only after you confirm your plan. No payments or trades.",
+    "confirm-live-link"),
+  "confirm-live-link": async () => { closeEditor(); await openPlaid(true); },
+  "live-accounts": showLiveAccounts,
+  "live-start": () => confirmAction("Start your 60-day review?",
+    "Confirm your bills, expected payday and essential costs are complete. PennyKeel will refresh your bank data daily, keep recent transactions and save daily summaries. After day 60 it stops reading, requests disconnection and keeps only the report. You can stop and erase it earlier. Check every payment yourself.",
+    "confirm-live"),
+  "confirm-live": async () => {
+    await mutate("pilot/start",{consent:true,source:"live"},"Your 60-day review started.");
+    navigate("pilot");
+  },
+  "pilot-erase": () => confirmAction(pilot?.mode==="live" ? "Disconnect and erase?" : "Erase practice review?",
+    pilot?.mode==="live" ? "Stop reviews, remove the bank connection and erase your private plan and review history. This cannot be undone." :
+      "Erase all saved practice days. Your sample plan will stay available.",
+    "confirm-erase"),
+  "confirm-erase": async () => {
+    try { await mutate("pilot/erase",{confirm:true},"Review removed."); }
+    catch(error) {
+      closeEditor();
+      await load();
+      navigate("accounts");
+      throw error;
+    }
+  },
   "choose-account": chooseAccounts,
   "plaid-disconnect": () =>
     confirmAction(
@@ -1127,7 +1179,7 @@ const commands = {
   "sample-disconnect": () =>
     confirmAction(
       "Disconnect sample household?",
-      "The planner will stop reading the fictional accounts.",
+      "The planner will stop reading the fictional accounts and erase any practice review.",
       "confirm-sample-disconnect",
     ),
   "confirm-sample-disconnect": () =>
@@ -1214,7 +1266,7 @@ async function saveForm(form) {
         {
           name: get("name"),
           timeZone:
-            state.profile?.timeZone ||
+            (state.profile?.timeZone==="UTC" && !pilot?.history ? Intl.DateTimeFormat().resolvedOptions().timeZone : state.profile?.timeZone) ||
             Intl.DateTimeFormat().resolvedOptions().timeZone ||
             "UTC",
           horizonDays: state.profile?.horizonDays || 14,
@@ -1284,6 +1336,11 @@ async function saveForm(form) {
         "Sample accounts connected.",
       );
       navigate("plan");
+      break;
+    case "pilot-selection":
+      await mutate("pilot/select",{checking:get("checking"),savings:data.getAll("savings"),consent:yes("consent")},
+        "Accounts selected. Set your plan and bills, then refresh your bank data.");
+      navigate("accounts");
       break;
     case "planning":
       await mutate(

@@ -1,3 +1,4 @@
+import {loadWorkspace,saveWorkspace,liveInputs,checkpoint,pilotRequest} from './pilot.mjs';
 import {finishChallenge, manageMfa} from './mfa.mjs';
 import {handleIdentity} from './identity.mjs';
 import { buildAdvice } from './advisory.mjs';
@@ -137,9 +138,10 @@ function updateBill(state,f) {
 }
 
 function billSource(state,f,previous) {
-  const source=choice(f.bankSource??previous?.bankSource??state.planning.source,['sample','plaid'],'bill funding source');
+  const source=choice(f.bankSource??previous?.bankSource??state.planning.source,state.planning.source==='live'?['live']:['sample','plaid'],'bill funding source');
   const accountId=f.bankAccountId??previous?.bankAccountId??(state.planning.source===source?state.planning.primaryAccountId:null);
   if(accountId!==null) label(accountId,'funding account');
+  if(source==='live') assertThat(accountId===state.planning.primaryAccountId,400,'Use the checking account selected for this review.');
   const alias=f.bankMerchant??previous?.bankMerchant;
   return {bankSource:source,bankAccountId:accountId,
     ...(alias?{bankMerchant:label(alias,'statement merchant')}:{}),
@@ -157,6 +159,7 @@ async function planningInputs(env,id,state,{refresh=false,now}) {
   const {planning}=state;
   const source=planning.source;
   if(!source || source==='sample'&&!state.connection.enabled) return {accounts:[],feed:null};
+  if(source==='live') return liveInputs(env,id,state,refresh,now);
   const accountRows=source==='sample'?state.accounts:await readLinkedBalances(env,id,refresh);
   if(!accountRows.length || !accountRows.some(a=>a.id===planning.primaryAccountId)) return {accounts:[],feed:null};
   const feed=await (refresh?syncBankFeed:getBankFeed)(env,id,state,{source,nowISO:now});
@@ -174,6 +177,11 @@ function projectBills(state,now) {
 async function planSnapshot(env,id,state,now,{refresh=false,model=false}={}) {
   projectBills(state,now);
   const {accounts,feed}=await planningInputs(env,id,state,{refresh,now});
+  if(state.planning.source==='live') {
+    // Live facts stay local to the rules engine. Never combine with demo credit or model requests.
+    if(refresh) now=new Date(Math.max(Date.now(),Date.parse(now))).toISOString();
+    return {accounts,plan:await buildAdvice({state,accounts,feed,credit:null,now})};
+  }
   const credit=await creditPlanContext(env,id,now);
   const facts={state,accounts,feed,credit,now};
   const base=await buildAdvice(facts);
@@ -197,13 +205,15 @@ async function planSnapshot(env,id,state,now,{refresh=false,model=false}={}) {
   }
   return {accounts,plan:base};
 }
-export async function runForTenant(env, memberId, {automatic=false, nowISO}={}) {
+export async function runForTenant(env, memberId, {automatic=false, nowISO, begin, origin}={}) {
   const db=memberDb(env);
   if(paidAccessRequired(env) && !await canUseFinance(env,memberId)) {
     if(automatic) return null;
     throw new RequestError(402,'An active test subscription is required.');
   }
-  const {revision,state}=await getSnapshot(db,memberId), now=nowISO||new Date().toISOString();
+  const now=nowISO||new Date().toISOString();
+  const {revision,state}=await loadWorkspace(env,db,memberId,now,origin);
+  if(begin) assertThat(begin===state.planning.source && !state.reviewTrial && !state.history,409,'Review already started or accounts changed.');
   if(!state.planning.source || state.planning.source==='sample'&&!state.connection.enabled) {
     if(automatic) return null;
     throw new RequestError(409,'Select a connected funding source.');
@@ -211,7 +221,7 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO}={}) 
   if(!automatic) await limitRequests(db,'review/'+memberId,3600,60);
   if(state.planning.source==='sample') state.accounts=refreshSandbox(state.accounts,now);
   let reviewWithModel = false;
-  if (env.OPENAI_API_KEY || env.OPENAI_MODEL) {
+  if (state.planning.source!=='live' && (env.OPENAI_API_KEY || env.OPENAI_MODEL)) {
     const email = await db.prepare('SELECT email FROM members WHERE id=?').bind(memberId).first('email');
     reviewWithModel = Boolean(email) && !isSampleAccount(email);
     if (!reviewWithModel) delete state.advisoryReview;
@@ -219,7 +229,8 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO}={}) 
   const {accounts,plan}=await planSnapshot(env,memberId,state,now,{refresh:true,model:reviewWithModel});
   state.decision=null;
   addEvent(state,now,automatic?'Scheduled cash-flow review completed.':'Cash-flow review completed.');
-  await saveSnapshot(db,memberId,revision,state);
+  await checkpoint(env,memberId,state,plan,plan.asOf||now,begin);
+  await saveWorkspace(env,db,memberId,revision,state);
   return publicState({...state,decision:plan},accounts);
 }
 async function selectPlan(env,id,state,f) {
@@ -256,15 +267,19 @@ async function dispatch(request,env) {
   assertThat(user,401,'Sign in to continue.');
   if(path==='/api/account/profile') return handleIdentity(request,env,user,request.method==='POST'?await payload(request):undefined);
   if(path==='/api/security/mfa'||path.startsWith('/api/security/mfa/')) {
+    if(path==='/api/security/mfa/disable' && request.method==='POST')
+      assertThat(!(await getSnapshot(db,user.id)).state.privateBank,409,'Erase the private review in Accounts before disabling two-step sign-in.');
     const {sessionCookie,...status}=await manageMfa(env,db,user,request,request.method==='POST'?await payload(request):undefined);
     return json(status,200,sessionCookie?{'Set-Cookie':sessionCookie}:{});
   }
   if(path.startsWith('/api/billing/')) return handleBilling(request,env,user.id);
   if(['/api/mandate','/api/deposit'].includes(path)) throw new RequestError(410,'This planner supports read-only recommendations.');
   if(paidAccessRequired(env) && !await canUseFinance(env,user.id)) {
-    const revoke=request.method==='POST' && ['/api/disconnect','/api/plaid/disconnect','/api/credit/disconnect'].includes(path);
+    const revoke=request.method==='POST' && ['/api/disconnect','/api/plaid/disconnect','/api/credit/disconnect','/api/pilot/erase'].includes(path);
     assertThat(revoke,402,'An active test subscription is required.');
   }
+  if(path==='/api/pilot'||path.startsWith('/api/pilot/'))
+    return json(await pilotRequest(env,db,user,url,request.method==='POST'?await payload(request):null,runForTenant));
   if(path.startsWith('/api/credit/')) return handleCredit(request,env,user.id);
   if(path.startsWith('/api/plaid/')) {
     if(path==='/api/plaid/disconnect' && request.method==='POST') {
@@ -277,8 +292,17 @@ async function dispatch(request,env) {
     }
     return handlePlaid(request,env,user.id);
   }
-  if(path==='/api/run' && request.method==='POST') return json(await runForTenant(env,user.id));
-  const {revision,state}=await getSnapshot(db,user.id),now=new Date().toISOString();
+  if(path==='/api/run' && request.method==='POST') return json(await runForTenant(env,user.id,{origin:url.origin}));
+  const now=new Date().toISOString();
+  const {revision,state}=await loadWorkspace(env,db,user.id,now,url.origin);
+  const live=state.planning.source==='live';
+  if(request.method==='POST' && (live||state.privateBank))
+    assertThat(live && ['/api/profile','/api/refresh','/api/bills','/api/templates','/api/bank/match'].includes(path),409,'Finish the private bank review in Accounts first.');
+  if(state.reviewTrial && path==='/api/planning') throw new RequestError(409,'Erase your practice review before switching accounts.');
+  if(live && path==='/api/bank/feed' && request.method==='GET') {
+    projectBills(state,now);
+    return json((await liveInputs(env,user.id,state,false,now)).feed);
+  }
   projectBills(state,now);
   if(request.method==='GET') {
     if(path==='/api/bank/feed') return json(await getBankFeed(env,user.id,state,{source:choice(url.searchParams.get('source')||state.planning.source,['sample','plaid'],'bank source'),nowISO:now}));
@@ -288,6 +312,14 @@ async function dispatch(request,env) {
     return json(path==='/api/plan'?plan:publicState(state,accounts));
   }
   const f=await payload(request);
+  if(live && path==='/api/bank/match') {
+    const {feed}=await liveInputs(env,user.id,state,false,now);
+    const row=feed.matches.find(m=>m.billId===f.billId);
+    assertThat(typeof f.transactionId==='string' && row?.reviewIds.includes(f.transactionId),400,'Choose a flagged bank transaction for this bill.');
+    state.feedCache.choices[f.transactionId]=f.billId;
+    await saveWorkspace(env,db,user.id,revision,state);
+    return json({ok:true});
+  }
   if(path.startsWith('/api/bank/')) {
     const source=choice(f.source??state.planning.source,['sample','plaid'],'bank source');
     const opts={...f,source,nowISO:now};
@@ -301,7 +333,12 @@ async function dispatch(request,env) {
   }
   let message;
   switch(path) {
-    case '/api/profile': saveProfile(state,f);message='Household budget updated.';break;
+    case '/api/profile': {
+      const zone=state.profile.timeZone;
+      saveProfile(state,f);
+      assertThat(!(state.reviewTrial||state.history)||zone===state.profile.timeZone,409,'End this review before changing the household time zone.');
+      message='Household budget updated.';break;
+    }
     case '/api/planning': await selectPlan(env,user.id,state,f);message='Planning accounts confirmed.';break;
     case '/api/connect': {
       const scenario=choice(f.scenario,['steady','tight','variable'],'sample scenario');
@@ -331,9 +368,11 @@ async function dispatch(request,env) {
       message='Sample checking and savings connected for read-only planning.';break;
     }
     case '/api/refresh': {
-      return json(await runForTenant(env,user.id));
+      return json(await runForTenant(env,user.id,{origin:url.origin}));
     }
     case '/api/disconnect':
+      delete state.reviewTrial;
+      delete state.reviewUntil;
       state.connection.enabled=false;state.connection.revokedAt=now;
       if(state.planning.source==='sample') state.planning={source:null,primaryAccountId:null,savingsAccountIds:[],confirmed:false};
       message='Sample account access revoked.';break;
@@ -350,7 +389,7 @@ async function dispatch(request,env) {
   projectBills(state,now);
   state.decision=null;
   addEvent(state,now,message);
-  await saveSnapshot(db,user.id,revision,state);
+  await saveWorkspace(env,db,user.id,revision,state);
   const {accounts,plan}=await planSnapshot(env,user.id,state,now);
   state.decision=plan;
   return json(publicState(state,accounts));

@@ -30,6 +30,7 @@ The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an e
 
 | Area | Included in this release |
 | --- | --- |
+| 60-day review | Practice with a sample household or configure a single invited account for an opt-in, read-only review. See [Private review setup and checks](docs/private-review.md). |
 | Bank data | Optional Plaid Sandbox Link, balance reads, transaction sync, pending-to-posted updates, returns, monthly matches and recurring-bill suggestions. See [Plaid setup](docs/plaid.md). |
 | Planning | Integer-cent reserve checks, payroll pattern detection, a 90-day cash forecast and temporary purchase simulations. See [Planning rules](docs/decision-engine.md). |
 | Credit | Fictional opt-in enrollment and reports with periodic refresh, account alerts and revocation. A typed data boundary supports development of the approved bureau integration. See [Credit provider selection and requirements](docs/credit-partner.md). |
@@ -49,6 +50,6 @@ Set `PENNYKEEL_IDENTITY_KEY` as a server secret to enable encrypted account sett
 
 The repository's `main` branch is the production source. Run `npm ci` and `npm test` using Node 24. Vercel serves `public/` and routes `/api/*` to a Node function. The function uses a separate persistent SQL database across deployments. Personal financial data, database files and secrets do not belong in Git.
 
-The hosted pilot uses a dedicated D1 database. The Vercel project stores the database service credentials and a cron secret in its production environment. Customers sign into PennyKeel to open their own workspace. The sample household works without third-party credentials. The optional Plaid connection uses its Sandbox environment, and credit monitoring uses fictional records pending partner approval.
+The hosted pilot uses a dedicated D1 database. The Vercel project stores the database service credentials and a cron secret in its production environment. Customers sign into PennyKeel to open their own workspace. The sample household works without third-party credentials. The default Plaid connection uses Sandbox. The separate [private bank review](docs/private-review.md) stays disabled without explicit production configuration and enrollment. Credit monitoring uses fictional records pending partner approval.
 
 See [Vercel deployment and storage](docs/vercel.md) to rebuild this setup, rotate credentials or choose an independent SQL provider.

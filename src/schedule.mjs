@@ -41,11 +41,22 @@ async function processHousehold(db, row, execute, env, clock) {
 export async function runScheduled(env, options = {}) {
   const clock = options.clock ?? Date.now;
   const db = env.DB;
+  let pilotFailure=false;
+  if(env.PENNYKEEL_LIVE_MEMBER_ID||env.PENNYKEEL_LIVE_KEY) {
+    try {
+      const {privateTick}=await import('./pilot.mjs');
+      await privateTick(env,new Date(clock()).toISOString(),options.runTenant??(await import('./api.mjs')).runForTenant);
+    } catch { pilotFailure=true; }
+  }
   await (options.refreshCredit ?? refreshCreditMonitors)(env,new Date(clock()).toISOString());
   const { results } = await db.prepare(
-    'SELECT member_id, failures FROM agent_schedule WHERE next_due_ms <= ? ORDER BY next_due_ms, member_id LIMIT ?'
-  ).bind(clock(), BATCH_SIZE).all();
+    `SELECT s.member_id, s.failures FROM agent_schedule s JOIN households h ON h.member_id=s.member_id
+     WHERE s.next_due_ms <= ?
+     ORDER BY CASE WHEN json_extract(h.snapshot,'$.reviewUntil') >= ? THEN 0 ELSE 1 END,
+              s.next_due_ms, s.member_id LIMIT ?`
+  ).bind(clock(), new Date(clock()-86400000).toISOString().slice(0,10), BATCH_SIZE).all();
   const counters = { selected: results.length, completed: 0, skipped: 0, failed: 0 };
+  if(pilotFailure) counters.failed++;
   if (!results.length) return counters;
   const execute = options.runTenant ?? (await import('./api.mjs')).runForTenant;
   for (let i = 0; i < results.length; i += CONCURRENCY) {

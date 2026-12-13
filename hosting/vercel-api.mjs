@@ -94,6 +94,11 @@ export function createVercelHandler({settings = process.env, database = openStor
       for (const name of serverSettings) {
         if (settings[name]) env[name] = settings[name];
       }
+      // Private production enrollment is deliberately separate from the public sandbox.
+      if(settings.VERCEL_ENV==='production') {
+        for(const key of ['PENNYKEEL_LIVE_MEMBER_ID','PENNYKEEL_LIVE_KEY','PENNYKEEL_LIVE_ORIGIN',
+          'PLAID_PRODUCTION_CLIENT_ID','PLAID_PRODUCTION_SECRET']) if(settings[key]) env[key]=settings[key];
+      }
       const response = cron ? Response.json(await runScheduled(env)) : await api(input, env);
       return protect(response);
     } catch {

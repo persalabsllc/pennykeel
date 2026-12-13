@@ -1,0 +1,179 @@
+// Server only. The caller gates enrollment, MFA, owner, consent and expiry.
+// No sandbox credentials, persistent cursors, account access grants or payment endpoints.
+const origin='https://production.plaid.com';
+const days=120;
+const valid=value=>typeof value==='string' && value.trim().length>0 && value.length<=512;
+const timestamp=value=>valid(value)&&Number.isFinite(Date.parse(value))?new Date(value).toISOString():null;
+const cents=value=>typeof value==='number'&&Number.isSafeInteger(Math.round(value*100))?Math.round(value*100):null;
+const token=(value,kind)=>valid(value)&&value.startsWith(kind+'-production-')&&/^[a-zA-Z0-9_-]+$/.test(value)&&value.length>kind.length+12;
+const mutation=Symbol('retry sync');
+function check(ok,status=502,message='The bank returned incomplete data. Refresh to retry.') {
+  if(!ok) throw Object.assign(new Error(message),{status});
+}
+
+async function post(env,path,body) {
+  const client=env?.PLAID_PRODUCTION_CLIENT_ID, secret=env?.PLAID_PRODUCTION_SECRET;
+  check(valid(client)&&valid(secret),503,'The live bank pilot is unavailable.');
+  let result,ok;
+  try {
+    const signal=AbortSignal.timeout(12_000);
+    const response=await (env.PLAID_PRODUCTION_FETCH??fetch)(origin+path,{
+      method:'POST',redirect:'error',signal,
+      headers:{'Content-Type':'application/json','PLAID-CLIENT-ID':client,'PLAID-SECRET':secret,'Plaid-Version':'2020-09-14'},
+      body:JSON.stringify(body)
+    });
+    ok=response.ok;
+    result=await response.json();
+  } catch { check(false,502,'The bank connection is unavailable. Retry later.'); }
+  if(!ok && path==='/transactions/sync' && result?.error_code==='TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION') throw mutation;
+  check(ok && result && typeof result==='object' && !Array.isArray(result) && !result.error_code,502,'Plaid could not complete the request. Retry or reconnect.');
+  return result;
+}
+
+async function scoped(owner,item,kind,id) {
+  check(valid(owner)&&valid(item)&&valid(id));
+  const bytes=new TextEncoder().encode(JSON.stringify(['pennykeel-production',owner,item,kind,id]));
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+}
+
+function access(connection) {
+  check(token(connection?.accessToken,'access')&&valid(connection.itemId)&&valid(connection.providerUser),409,'Reconnect the pilot institution.');
+  return {access_token:connection.accessToken};
+}
+
+export async function createPilotLink(env,owner) {
+  check(valid(owner)&&!owner.includes('@'),401,'Sign in to continue.');
+  const {user_id:providerUser}=await post(env,'/user/create',{client_user_id:owner});
+  check(valid(providerUser));
+  // Desktop web Link uses a popup. Embedded webviews require a redirect handler.
+  const {link_token:linkToken,expiration}=await post(env,'/link/token/create',{
+    user_id:providerUser,client_name:'PennyKeel',language:'en',country_codes:['US'],
+    products:['transactions'],transactions:{days_requested:days},
+    account_filters:{depository:{account_subtypes:['checking','savings']}}
+  });
+  const expiresAt=timestamp(expiration);
+  check(token(linkToken,'link')&&Date.parse(expiresAt)>Date.now());
+  return {linkToken,expiresAt,providerUser};
+}
+
+async function userItems(env,providerUser) {
+  check(valid(providerUser),409,'Start a new bank connection.');
+  const {items}=await post(env,'/user/items/get',{user_id:providerUser});
+  check(Array.isArray(items)&&items.every(i=>valid(i?.item_id)));
+  return items.map(i=>i.item_id);
+}
+
+export async function exchangePilotLink(env,providerUser,publicToken) {
+  check(token(publicToken,'public'),400,'Complete a new live Link session.');
+  const ids=await userItems(env,providerUser);
+  check(ids.length,409,'Waiting for Plaid to confirm the connection. Try again.');
+  const {access_token:accessToken,item_id:itemId}=await post(env,'/item/public_token/exchange',{public_token:publicToken});
+  check(ids.includes(itemId)&&token(accessToken,'access'),403,'The connection could not be verified for this household.');
+  return {accessToken,itemId,providerUser};
+}
+
+async function accountsFor(env,owner,connection,path) {
+  check(valid(owner),401,'Sign in to continue.');
+  const {item,accounts}=await post(env,path,access(connection));
+  check(item?.item_id===connection.itemId&&!item.error&&Array.isArray(accounts));
+  const candidates=accounts.filter(a=>a?.type==='depository'&&['checking','savings'].includes(a.subtype)&&a.balances?.iso_currency_code==='USD');
+  const pairs=await Promise.all(candidates.map(async a=>[await scoped(owner,item.item_id,'account',a.account_id),a]));
+  check(new Map(pairs).size===pairs.length);
+  return new Map(pairs);
+}
+
+export async function readPilotAccounts(env,owner,connection) {
+  const rows=await accountsFor(env,owner,connection,'/accounts/balance/get');
+  const observed=new Date().toISOString();
+  return Array.from(rows,([id,a])=>{
+    const b=a.balances,sourceUpdatedAt=timestamp(b.last_updated_datetime);
+    check(b.last_updated_datetime==null||sourceUpdatedAt);
+    return {id,label:valid(a.name)?a.name.slice(0,160):'Linked account',type:a.type,kind:a.subtype,
+      subtype:a.subtype,currency:'USD',availableCents:cents(b.available),currentCents:cents(b.current),
+      observedAt:sourceUpdatedAt??observed,sourceUpdatedAt};
+  });
+}
+
+const statuses=['unknown','NOT_READY','INITIAL_UPDATE_COMPLETE','HISTORICAL_UPDATE_COMPLETE'];
+async function stream(env,connection,account,checkWindow) {
+  // A changed page invalidates all earlier pages. Start over exactly once.
+  for(let attempt=0;attempt<2;attempt++) {
+    const rows=new Map(),seen=new Set();
+    let cursor;
+    try {
+      for(let i=0;i<12;i++) {
+        checkWindow();
+        const page=await post(env,'/transactions/sync',{...access(connection),cursor,count:500,options:{account_id:account}});
+        check(typeof page.has_more==='boolean' && [page.added,page.modified,page.removed].every(Array.isArray));
+        for(const row of [...page.added,...page.modified]) {
+          check(row?.account_id===account && valid(row.transaction_id));
+          rows.set(row.transaction_id,row);
+        }
+        for(const row of page.removed) {
+          check(valid(row?.transaction_id)&&(!row.account_id||row.account_id===account));
+          rows.delete(row.transaction_id);
+        }
+        check(rows.size<=6000);
+        if(!page.has_more) return {rows,status:Math.max(0,statuses.indexOf(page.transactions_update_status))};
+        cursor=page.next_cursor;
+        check(typeof cursor==='string'&&cursor.length&&cursor.length<=8192&&!seen.has(cursor));
+        seen.add(cursor);
+      }
+      check(false,409,'Too many transactions to complete a reliable pilot review.');
+    } catch(error) {
+      if(error!==mutation) throw error;
+    }
+  }
+  check(false,409,'Bank activity changed during the review. Please refresh.');
+}
+
+async function normalize(tx,accountId,hash) {
+  const amountCents=cents(tx.amount),name=tx.merchant_name||tx.name;
+  check(amountCents!==null&&typeof tx.pending==='boolean'&&typeof name==='string');
+  const primary=tx.personal_finance_category?.primary;
+  const category=String(tx.personal_finance_category?.detailed||primary||tx.category?.[0]||'Uncategorized');
+  return {id:await hash(tx.transaction_id),accountId,date:tx.date,merchant:name.slice(0,160),amountCents,
+    category:category.slice(0,100).replaceAll('_',' '),transfer:/^TRANSFER_(IN|OUT)$/.test(primary),
+    pending:tx.pending,balanceReflected:null,
+    ...(tx.pending_transaction_id?{pendingTransactionId:await hash(tx.pending_transaction_id)}:{})};
+}
+
+export async function pilotFeed(env,owner,connection,selectedIds,checkWindow=()=>{}) {
+  const ids=selectedIds instanceof Set?[...selectedIds]:selectedIds;
+  check(Array.isArray(ids)&&ids.length>0&&ids.length<=16&&new Set(ids).size===ids.length,400,'Select the accounts for this pilot.');
+  const accounts=await accountsFor(env,owner,connection,'/accounts/get');
+  check(ids.every(id=>accounts.has(id)),409,'The selected bank accounts changed. Review your selection.');
+  const from=new Date(Date.now()-days*86400000).toISOString().slice(0,10);
+  const latest=new Date().toISOString().slice(0,10);
+  const hash=id=>scoped(owner,connection.itemId,'transaction',id);
+  let status=statuses.length-1;
+  const transactions=[];
+  for(const id of ids) {
+    const page=await stream(env,connection,accounts.get(id).account_id,checkWindow);
+    status=Math.min(status,page.status);
+    for(const tx of page.rows.values()) {
+      check(typeof tx.date==='string'&&/^\d{4}-\d\d-\d\d$/.test(tx.date)&&timestamp(tx.date)?.slice(0,10)===tx.date);
+      if(tx.date<from||tx.date>latest) continue;
+      check(tx.iso_currency_code==='USD');
+      transactions.push(await normalize(tx,id,hash));
+    }
+  }
+  checkWindow();
+  const info=await post(env,'/item/get',access(connection));
+  check(info.item?.item_id===connection.itemId&&!info.item.error);
+  const providerUpdatedAt=timestamp(info.status?.transactions?.last_successful_update);
+  if(!providerUpdatedAt) status=0;
+  const posted=new Set(transactions.filter(t=>!t.pending&&t.pendingTransactionId).map(t=>t.pendingTransactionId));
+  return {transactions:status<2?[]:transactions.filter(t=>!posted.has(t.id)).sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id)),
+    asOf:new Date().toISOString(),providerUpdatedAt,historyStatus:statuses[status]};
+}
+
+export async function removePilot(env,connection) {
+  const body=access(connection);
+  try {await post(env,'/item/remove',body);}
+  catch(error) {
+    // A previous removal may have succeeded after a client timeout. Only a
+    // confirmed absence permits the caller to forget its revocation handle.
+    if((await userItems(env,connection.providerUser)).includes(connection.itemId)) throw error;
+  }
+}

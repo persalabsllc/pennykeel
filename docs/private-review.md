@@ -1,0 +1,53 @@
+# Private 60-day review
+
+PennyKeel runs beside the household’s usual routine. It reads bank data and records recommendations. The household makes every payment, transfer and investment. The private path uses the local cash-flow rules and forecast. It makes no external AI calls, requests no credit reports and sends no emails. Keep normal bill reminders and bank alerts on.
+
+## Try it with fictional data
+
+Use a sample household with a ready plan. Choose **Review → Start practice review** and confirm. Open **Transactions** to simulate a pending payment, a posting or a return. Refresh in **Review** to record the change. Refreshes on one calendar day update a single entry and preserve the first valid forecast. Disconnecting the sample or erasing practice deletes the practice history. Temporary demo logins are unsuitable for a long test.
+
+## Before real data
+
+1. Use a permanent PennyKeel login. Enable two-step verification under **Accounts → Manage security**. Store the recovery codes privately. **Accounts → Live bank review → Single-person setup ID** contains the identifier for that login. End any practice review and disconnect sample or Sandbox accounts.
+2. Check [Plaid Trial eligibility](https://support.plaid.com/hc/en-us/articles/39994173227159-What-is-the-Plaid-Trial-plan), review its terms and confirm access to the US institution, Transactions, Balance, Link and the Users API. If eligible, [apply in the Plaid Dashboard](https://dashboard.plaid.com/trial-plan). Each new production connection can consume a lifetime Trial slot, including a repeat link. Test with the [Sandbox](plaid.md) first.
+3. Verify the deployed HTTPS origin, durable database, working authenticator enrollment and authenticated daily cron. A deployment should use its own database and secrets. Give production data access only to the production server. Never send bank credentials, keys or recovery codes through chat, commit them or expose them to browser code.
+4. In Vercel, add the following production-only server variables. Keep the existing `PENNYKEEL_IDENTITY_KEY` intact. The production pilot ignores the Sandbox secrets. Redeploy production once the values are in place.
+
+| Name | Required value |
+| --- | --- |
+| `PENNYKEEL_LIVE_MEMBER_ID` | The single enrolled member’s setup ID |
+| `PENNYKEEL_LIVE_ORIGIN` | Exact site origin such as `https://pennykeel.vercel.app`, without a trailing slash |
+| `PENNYKEEL_LIVE_KEY` | Independent 32-byte random key encoded as unpadded base64url. Generate privately using the command below. |
+| `PLAID_PRODUCTION_CLIENT_ID` | Plaid client ID |
+| `PLAID_PRODUCTION_SECRET` | Plaid Production secret |
+
+```sh
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+```
+
+5. Confirm that a second login cannot open production Link. On the enrolled login, use **Accounts → Live bank review** in a desktop browser with pop-ups enabled. Complete the bank's own sign-in. Share only the intended checking and savings accounts. The provider can return balances for every account shared at the bank. PennyKeel uses one selected USD checking account for bills, optional savings and up to 120 days of selected activity. Selection starts a separate plan with no sample bills. Setup expires 24 hours after linking. Background bank refreshes begin only after starting the review.
+6. Enter essential living costs, a cushion, the next expected payday, unpaid bills and outstanding checks. Refresh. Confirm the actual available balance, pending charges, bank history and bill matches against the bank or biller. The bank may take time to prepare historical transactions. Use **Accounts → Start 60-day review** once everything is accurate. Day 1 requires a fresh, complete plan. The household time zone is fixed for the duration.
+
+## What to measure
+
+The daily job is scheduled for 09:00 UTC. The private review runs independently of the sample queue. Check deployment logs for successful cron requests and the **Review** screen for gaps. A manual refresh can fill today's entry. An outage can leave a missed day. PennyKeel never fills a past day with a later balance. After 15 minutes the current spending plan needs fresh data. A provider transaction update older than 48 hours, missing balance or incomplete history puts the live plan on hold.
+
+| When | Review |
+| --- | --- |
+| Day 1 | Compare balances and every known commitment. Record any missing reserve or double count. |
+| First two paydays | Check actual deposits and adjust the next expected date in Plan settings. Flag a projected check counted as spendable, or a deposit counted twice. |
+| Each week | Review missing days, holds, duplicate or missed bill matches, and the largest balance differences. Confirm the biller credited each payment. |
+| Day 30 | Review the first month-end and recurring bill rollover. Record changes and dates before tuning the rules. |
+| Day 60 | Compare first and second month results. Treat any unsafe allowance, missed essential bill or duplicate payment suggestion as a release blocker. |
+
+The comparison uses the first valid projected close for each day and the next day’s first fresh available balance. Overnight activity can affect the difference. The average absolute difference measures the size of misses across valid pairs. There are at most 59 pairs. A recorded spending allowance is historical. Always open Plan and refresh before relying on a current figure.
+
+## Stop, retention and recovery
+
+The private workspace is stored in an encrypted member-bound record, including its Plaid access token, plan, selected account balances, recent transaction cache, matches and review history. Account and transaction references use scoped hashes. No card or bank login is stored by PennyKeel. The app rejects a private record over 600,000 bytes. Households with very large activity histories may exceed that limit.
+
+At the end of day 60 bank reads stop. On the next working scheduled run PennyKeel requests removal at Plaid, drops the private plan and cached transactions, and keeps the encrypted summary for review until erased. **Stop and erase review** requests immediate disconnection and removes the report as well. This applies to PennyKeel's active records. Provider records and infrastructure backups have separate retention policies.
+
+If removal fails, check **Accounts** and retry. The app keeps the revocation handle encrypted and disables further reads. Verify removal in the provider dashboard and bank authorizations. Do not remove or change the configuration or keys before confirming disconnection. If the original encryption key is unavailable, the app can lock the record but needs that key restored for provider cleanup. If cron stops, restore it or disconnect manually. If the bank authorizes access but Link fails before the app can confirm enrollment, check the authorization at the bank and in Plaid before linking again.
+
+Run `npm test` on Node 24 before each release. The integration tests simulate Plaid with a local database and real MFA logic. A real connection, institution-specific OAuth, transaction timing, production cleanup and the accuracy of advice still need supervised verification before broader use.

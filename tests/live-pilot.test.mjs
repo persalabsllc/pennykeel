@@ -1,0 +1,381 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHmac, randomBytes} from 'node:crypto';
+import {openDatabase} from '../local/database.mjs';
+import {api} from '../src/api.mjs';
+import {getSnapshot} from '../src/store.mjs';
+import {runScheduled} from '../src/schedule.mjs';
+
+const origin='https://pilot.example', day=86_400_000;
+const credentials={email:'owner@example.test',password:'An example passphrase 123'};
+const start={source:'live',consent:true};
+const profile={name:'Test household',timeZone:'UTC',essentialsCents:14000,cushionCents:10000,horizonDays:14,
+  goal:'balanced',nextPayday:'2027-03-17'};
+const secrets=/access-production-|public-production-|raw-provider-|fake-client-secret|fake-client-id/;
+const otp=secret=>{
+  const bits=Array.from(secret,c=>'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5,'0')).join('');
+  const key=Buffer.from(bits.match(/.{8}/g).map(b=>parseInt(b,2)));
+  const counter=Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+  const mac=createHmac('sha1',key).update(counter).digest();
+  return String((mac.readUInt32BE(mac[19]&15)&0x7fffffff)%1000000).padStart(6,'0');
+};
+function provider(){
+  const calls=[], item={item_id:'raw-provider-item'};
+  const accounts=['checking','savings'].map((subtype,i)=>({account_id:'raw-provider-'+subtype,type:'depository',
+    subtype,name:'Fixture '+subtype,balances:{available:i?300:1500,current:i?300:1500,iso_currency_code:'USD'}}));
+  const debit={date:'2027-03-07',account_id:accounts[0].account_id,transaction_id:'raw-provider-transaction',
+    amount:15.25,iso_currency_code:'USD',name:'Fixture pending debit',pending:true};
+  const bank={calls,accounts,debit,stale:false,failRemove:false,ready:true};
+  bank.fetch=async(url,options)=>{
+    const path=new URL(url).pathname;
+    calls.push(path);
+    assert.equal(url,'https://production.plaid.com'+path);
+    assert.equal(options.method,'POST');
+    const body=JSON.parse(options.body);
+    switch(path) {
+      case '/user/create':return Response.json({user_id:'raw-provider-user'});
+      case '/link/token/create':return Response.json({link_token:'link-production-fake',expiration:new Date(Date.now()+60000)});
+      case '/user/items/get':return Response.json({items:[item]});
+      case '/item/public_token/exchange':return Response.json({...item,access_token:'access-production-fake'});
+      case '/accounts/get':
+      case '/accounts/balance/get':return Response.json({item,accounts});
+      case '/transactions/sync':return Response.json({
+        added:body.options.account_id===accounts[0].account_id?[debit]:[],
+        modified:[],removed:[],has_more:false,transactions_update_status:bank.ready?'HISTORICAL_UPDATE_COMPLETE':'NOT_READY'
+      });
+      case '/item/get':return Response.json({item,status:{transactions:{
+        last_successful_update:new Date(Date.now()-(bank.stale?4*day:60000))
+      }}});
+      case '/item/remove':return bank.failRemove?Response.json({message:'raw-provider-error'},{status:503}):Response.json({});
+      default:throw Error('Unexpected provider endpoint '+path);
+    }
+  };
+  return bank;
+}
+async function fixture(t){
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2027-03-07T12:00:00Z')});
+  const network=t.mock.method(globalThis,'fetch',async()=>{throw Error('External network disabled');});
+  const DB=openDatabase(':memory:'),bank=provider();
+  t.after(()=>{DB.close();assert.equal(network.mock.callCount(),0);});
+  const key=()=>randomBytes(32).toString('base64url');
+  const env={DB,PENNYKEEL_IDENTITY_KEY:key(),PENNYKEEL_LIVE_KEY:key(),PENNYKEEL_LIVE_ORIGIN:origin,
+    PLAID_PRODUCTION_CLIENT_ID:'fake-client-id',PLAID_PRODUCTION_SECRET:'fake-client-secret',PLAID_PRODUCTION_FETCH:bank.fetch};
+  let cookie='';
+  async function request(path,form){
+    const result=await api(new Request(origin+'/api/'+path,{method:form?'POST':'GET',headers:{origin,cookie,
+      'content-type':'application/json'},body:form?JSON.stringify(form):undefined}),env);
+    cookie=result.headers.get('set-cookie')?.split(';')[0]??cookie;
+    assert.match(result.headers.get('cache-control'),/no-store/);
+    const text=await result.text();
+    assert.doesNotMatch(text,secrets);
+    if(path!=='pilot/link') assert.doesNotMatch(text,/link-production-/);
+    assert.doesNotMatch(text,/privateBank|providerUser|accessToken|[Ee]ncrypted[Bb]ox/);
+    return {status:result.status,data:JSON.parse(text)};
+  }
+  async function ok(path,form){
+    const {status,data}=await request(path,form);
+    assert.equal(status,200,path+' '+JSON.stringify(data));
+    return data;
+  }
+  async function denied(path,form,expected=400){
+    const {status,data}=await request(path,form);
+    assert.equal(status,expected,path+' '+JSON.stringify(data));
+  }
+  const {user}=await ok('auth/signup',credentials);
+  env.PENNYKEEL_LIVE_MEMBER_ID=user.id;
+  const snapshot=async()=>{
+    const {state}=await getSnapshot(DB,user.id);
+    assert.doesNotMatch(JSON.stringify(state),secrets);
+    assert.doesNotMatch(JSON.stringify(state),/link-production-|Fixture pending debit|Fixture checking|Fixture savings/);
+    return state;
+  };
+  async function activate(){
+    const {secret}=await ok('security/mfa/start',{password:credentials.password});
+    const {recoveryCodes}=await ok('security/mfa/confirm',{code:otp(secret)});
+    return recoveryCodes;
+  }
+  async function link(){
+    const codes=await activate();
+    assert.equal((await ok('pilot')).live.enabled,true);
+    const {linkToken}=await ok('pilot/link',{consent:true});
+    assert.equal(linkToken,'link-production-fake');
+    await ok('pilot/exchange',{publicToken:'public-production-fake'});
+    assert.ok((await snapshot()).privateBank.box);
+    const {accounts}=await ok('pilot/accounts',{});
+    assert.deepEqual(accounts.map(a=>a.kind).sort(),['checking','savings']);
+    const checking=accounts.find(a=>a.kind==='checking').id,savings=accounts.find(a=>a.kind==='savings').id;
+    return {checking,savings,codes};
+  }
+  async function enroll(){
+    const {checking,savings,codes}=await link();
+    await ok('pilot/select',{checking,savings:[savings],consent:true});
+    await ok('profile',profile);
+    return codes;
+  }
+  return {env,DB,bank,ok,denied,request,activate,link,enroll,snapshot};
+}
+
+test('only the allowlisted MFA account on the configured origin can consent to live Link',async t=>{
+  const {env,bank,ok,denied,activate}=await fixture(t);
+  const link=()=>denied('pilot/link',{consent:true},403);
+  await link();
+  await activate();
+  for(const [name,invalid] of [['PENNYKEEL_LIVE_MEMBER_ID',crypto.randomUUID()],
+    ['PENNYKEEL_LIVE_ORIGIN','https://other.example'],['PENNYKEEL_LIVE_KEY',''],
+    ['PENNYKEEL_LIVE_KEY',env.PENNYKEEL_IDENTITY_KEY],['PLAID_PRODUCTION_SECRET','']]){
+    const saved=env[name];
+    env[name]=invalid;
+    assert.equal((await ok('pilot')).live.enabled,false);
+    await link();
+    env[name]=saved;
+  }
+  await denied('pilot/link',{consent:false});
+  await denied('pilot/exchange',{publicToken:'public-production-fake'},409);
+  assert.deepEqual(bank.calls,[]);
+});
+
+test('unconfirmed, foreign and mismatched account choices never reach transaction sync',async t=>{
+  const {env,ok,denied,bank,link,snapshot}=await fixture(t);
+  const {checking,savings}=await link();
+  for(const fields of [{consent:false},{checking:savings},{checking:'unrelated'},{savings:[checking]},
+    {savings:[savings,savings]},{savings:['unrelated']}]){
+    await denied('pilot/select',{checking,savings:[savings],consent:true,...fields});
+  }
+  assert.equal((await ok('pilot')).live.phase,'choose');
+  await denied('pilot/start',start,409);
+  assert.ok(!bank.calls.includes('/transactions/sync'));
+  bank.calls.length=0;
+  t.mock.timers.tick(day);
+  await denied('pilot/accounts',{},409);
+  await runScheduled(env);
+  assert.deepEqual(bank.calls,['/item/remove']);
+  assert.ok(!(await snapshot()).privateBank);
+});
+
+test('fresh live data is required to start, rechecks update one summary and keep bank details private',async t=>{
+  const {bank,ok,denied,enroll,snapshot,DB}=await fixture(t);
+  await enroll();
+  await denied('pilot/start',{...start,consent:false});
+  bank.ready=false;
+  await denied('pilot/start',start,409);
+  bank.ready=true;
+  bank.stale=true;
+  await denied('pilot/start',start,409);
+  assert.equal((await ok('pilot')).history,null);
+  bank.stale=false;
+  bank.accounts[0].balances.available=null;
+  await denied('pilot/start',start,409);
+  bank.accounts[0].balances.available=1500;
+  await ok('pilot/start',start);
+  const {history}=await ok('pilot');
+  assert.equal(history.active,true);
+  assert.equal(history.source,'live');
+  assert.equal(history.daysReviewed,1);
+  assert.equal(history.latest.availableCents,150000);
+  assert.ok(Number.isSafeInteger(history.latest.expectedCloseCents));
+  bank.accounts[0].balances.available=1310.55;
+  const {decision}=await ok('run',{});
+  assert.equal(decision.source,'live');
+  assert.equal(decision.status,'ready');
+  assert.equal(decision.availableCents,131055);
+  assert.equal(decision.pendingOutflowCents,1525);
+  const updated=(await ok('pilot')).history;
+  assert.equal(updated.daysReviewed,1);
+  assert.equal(updated.latest.availableCents,131055);
+  assert.equal(updated.latest.expectedCloseCents,history.latest.expectedCloseCents);
+  await ok('state');
+  await ok('plan');
+  const {box}=(await snapshot()).privateBank;
+  assert.match(box,/^v1\.[\w-]+\.[\w-]+$/);
+  assert.ok(!JSON.stringify(await ok('pilot')).includes(box));
+  for(const table of ['bank_feeds','bank_transactions','plaid_sandbox_connections'])
+    assert.equal(await DB.prepare('SELECT count(*) AS n FROM '+table).first('n'),0);
+});
+
+test('live matching protects pending bills, recognizes posting and pauses spending on stale reads',async t=>{
+  const {env,ok,denied,bank,enroll,snapshot}=await fixture(t);
+  const [code]=await enroll();
+  // Even with optional model integration configured, live details stay in the local rules engine.
+  env.OPENAI_API_KEY='fixture-only';
+  env.FETCH=t.mock.fn(async()=>{throw Error('Unexpected model request');});
+  await ok('bills',{label:bank.debit.name,amountCents:1525,dueDate:'2027-03-07',priority:'essential',
+    verified:true,status:'open',reflected:false});
+  await ok('pilot/start',start);
+  await denied('security/mfa/disable',{password:credentials.password,code},409);
+  await denied('connect',{scenario:'steady',consent:true},409);
+  const plan=await ok('plan');
+  assert.equal(plan.actions[0].status,'pending');
+  assert.equal(plan.actions[0].decision,'wait');
+  assert.equal(plan.billsReservedCents,1525);
+  assert.equal(plan.pendingOutflowCents,0);
+  bank.debit.pending=false;
+  bank.accounts[0].balances.available-=bank.debit.amount;
+  const {decision}=await ok('run',{});
+  assert.equal(decision.actions[0].status,'matched');
+  assert.equal(decision.billsReservedCents,0);
+  assert.equal((await ok('bank/feed?source=live')).matches[0].creditorConfirmed,false);
+  assert.equal((await ok('pilot')).history.latest.matched,1);
+  bank.stale=true;
+  const held=(await ok('run',{})).decision;
+  assert.equal(held.status,'hold');
+  assert.equal(held.safeToSpendCents,0);
+  assert.equal(held.forecast,null);
+  assert.equal((await ok('pilot')).history.latest.allowanceCents,null);
+  assert.equal(env.FETCH.mock.callCount(),0);
+  assert.deepEqual((await snapshot()).bills,[]);
+});
+
+test('a balance refresh finishing after disconnect cannot recreate the private workspace',async t=>{
+  const {env,ok,request,bank,enroll,snapshot}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  env.PLAID_PRODUCTION_FETCH=async(url,options)=>{
+    const result=await bank.fetch(url,options);
+    if(url.endsWith('/accounts/balance/get')){
+      entered.resolve();
+      await release.promise;
+    }
+    return result;
+  };
+  const inflight=request('run',{});
+  const pending=await Promise.race([entered.promise,inflight]);
+  assert.equal(pending,undefined,'Review should reach the balance provider');
+  try { await ok('pilot/erase',{confirm:true}); }
+  finally { release.resolve(); }
+  const response=await inflight;
+  assert.equal(response.status,409);
+  assert.ok(!(await snapshot()).privateBank);
+  assert.equal((await ok('pilot')).history,null);
+});
+
+test('a failed removal retains an encrypted retry handle and confirmed removal purges the pilot',async t=>{
+  const {ok,denied,bank,enroll,snapshot}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  await denied('pilot/erase',{confirm:false});
+  assert.ok(!bank.calls.includes('/item/remove'));
+  bank.failRemove=true;
+  await denied('pilot/erase',{confirm:true},503);
+  const partial=await ok('pilot');
+  assert.equal(partial.live.phase,'revoking');
+  assert.deepEqual(partial.live.accounts,[]);
+  assert.equal(partial.history,null);
+  assert.ok((await snapshot()).privateBank.box);
+  bank.failRemove=false;
+  await ok('pilot/erase',{confirm:true});
+  assert.equal(bank.calls.filter(p=>p==='/item/remove').length,2);
+  assert.equal((await ok('pilot')).history,null);
+  const state=await snapshot();
+  assert.ok(!state.privateBank);
+  assert.notEqual(state.planning.source,'live');
+});
+
+test('a scheduled review uses the next available balance only once each household day',async t=>{
+  const {env,ok,bank,enroll}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  const initial=(await ok('pilot')).history.latest;
+  bank.calls.length=0;
+  await runScheduled(env);
+  assert.deepEqual(bank.calls,[]);
+  bank.accounts[0].balances.available=1400;
+  t.mock.timers.tick(day);
+  await runScheduled(env);
+  const {history}=await ok('pilot');
+  assert.equal(history.daysReviewed,2);
+  assert.equal(history.comparisonCount,1);
+  assert.equal(history.previous.observedNextCents,140000);
+  assert.equal(history.previous.errorCents,140000-initial.expectedCloseCents);
+  assert.equal(bank.calls.filter(p=>p==='/accounts/balance/get').length,1);
+  bank.calls.length=0;
+  await runScheduled(env);
+  assert.deepEqual(bank.calls,[]);
+});
+
+test('day 61 never reads bank activity, even after the owner signs in with MFA again',async t=>{
+  const {env,ok,request,bank,enroll}=await fixture(t);
+  const [code]=await enroll();
+  await ok('pilot/start',start);
+  bank.calls.length=0;
+  t.mock.timers.tick(60*day);
+  const {challenge}=await ok('auth/signin',credentials);
+  await ok('auth/mfa',{challenge,code});
+  const {history,live}=await ok('pilot');
+  assert.equal(live.phase,'finished');
+  assert.equal(history.active,false);
+  assert.equal(history.dayNumber,60);
+  assert.deepEqual(bank.calls,[]);
+  assert.equal((await request('run',{})).status,409);
+  await runScheduled(env);
+  assert.deepEqual(bank.calls,['/item/remove']);
+  await runScheduled(env);
+  assert.deepEqual(bank.calls,['/item/remove']);
+  assert.equal((await request('run',{})).status,409);
+  const finished=await ok('pilot');
+  assert.deepEqual(finished.history,history);
+  assert.deepEqual(finished.live.accounts,[]);
+  assert.ok(!bank.calls.some(p=>p.startsWith('/accounts/')||p==='/transactions/sync'));
+});
+
+test('removing the invitation locks private data without locking the stop control',async t=>{
+  const {env,bank,ok,enroll,snapshot}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  delete env.PENNYKEEL_LIVE_MEMBER_ID;
+  bank.calls.length=0;
+  assert.deepEqual((await ok('state')).accounts,[]);
+  assert.equal((await ok('pilot')).history,null);
+  assert.equal((await ok('pilot')).live.enabled,false);
+  await ok('pilot/erase',{confirm:true});
+  assert.deepEqual(bank.calls,['/item/remove']);
+  assert.ok(!(await snapshot()).privateBank);
+});
+
+test('a wrong encryption key still permits a stop request and cleanup on restoration',async t=>{
+  const {env,bank,ok,enroll,snapshot,denied}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  const saved=env.PENNYKEEL_LIVE_KEY;
+  env.PENNYKEEL_LIVE_KEY=randomBytes(32).toString('base64url');
+  bank.calls.length=0;
+  assert.deepEqual((await ok('state')).accounts,[]);
+  await denied('pilot/erase',{confirm:true},503);
+  env.PENNYKEEL_LIVE_KEY=saved;
+  assert.equal((await ok('pilot')).disconnectPending,true);
+  assert.deepEqual((await ok('state')).accounts,[]);
+  await runScheduled(env);
+  assert.deepEqual(bank.calls,['/item/remove']);
+  assert.ok(!(await snapshot()).privateBank);
+});
+
+test('a setup expiring in the middle of a refresh cannot become an active review',async t=>{
+  const {env,bank,ok,enroll,denied}=await fixture(t);
+  await enroll();
+  const fetch=bank.fetch;
+  env.PLAID_PRODUCTION_FETCH=async(url,options)=>{
+    const result=await fetch(url,options);
+    if(url.endsWith('/item/get')) t.mock.timers.tick(day);
+    return result;
+  };
+  bank.calls.length=0;
+  await denied('pilot/start',start,409);
+  assert.equal((await ok('pilot')).history,null);
+  assert.ok(!bank.calls.includes('/accounts/balance/get'));
+});
+
+test('a failed refresh withdraws cached advice until a successful read',async t=>{
+  const {env,bank,ok,enroll}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  env.PLAID_PRODUCTION_FETCH=async()=>{throw Error('network unavailable');};
+  const held=(await ok('run',{})).decision;
+  assert.equal(held.status,'hold');
+  assert.equal(held.safeToSpendCents,0);
+  assert.equal((await ok('plan')).forecast,null);
+  assert.equal((await ok('pilot')).history.latest.allowanceCents,null);
+  env.PLAID_PRODUCTION_FETCH=bank.fetch;
+  assert.equal((await ok('run',{})).decision.status,'ready');
+  assert.equal((await ok('pilot')).history.daysReviewed,1);
+});

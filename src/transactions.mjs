@@ -109,7 +109,7 @@ async function commit(db, owner, source, meta, changes, extras = {}) {
   return results[0].meta.changes === 1;
 }
 
-function describe(stored, state, source, context, at) {
+export function describe(stored, state, source, context, at) {
   const now = calendarDate(at,state.profile?.timeZone);
   const scoped = (state.bills || []).filter(b=>b.bankSource===source || (!b.bankSource && source==='sample'));
   const transactions=(stored?.rows || []).filter(t=>context?.accountIds.has(t.accountId)).sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));

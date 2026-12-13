@@ -3,7 +3,10 @@ const text = new TextEncoder();
 const decoder = new TextDecoder('utf-8', {fatal: true});
 
 function base64url(bytes) {
-  return btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/, '');
+  // Chunk the spread to support longer encrypted records without overflowing the call stack.
+  let binary='';
+  for(let i=0;i<bytes.length;i+=8192) binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  return btoa(binary).replaceAll('+','-').replaceAll('/','_').replace(/=+$/, '');
 }
 
 function decode(value) {

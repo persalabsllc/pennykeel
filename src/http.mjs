@@ -1,6 +1,9 @@
 export const pages = {
   '/': {file:'index.html', type:'text/html; charset=utf-8'},
   '/index.html': {file:'index.html', type:'text/html; charset=utf-8'},
+  '/pilot.mjs': {file:'pilot.mjs', type:'text/javascript; charset=utf-8'},
+  '/live-setup.mjs': {file:'live-setup.mjs', type:'text/javascript; charset=utf-8'},
+  '/pilot.css': {file:'pilot.css', type:'text/css; charset=utf-8'},
   '/app.js': {file:'app.js', type:'text/javascript; charset=utf-8'},
   '/projection.mjs': {file:'projection.mjs', type:'text/javascript; charset=utf-8'},
   '/forecast.mjs': {file:'forecast.mjs', type:'text/javascript; charset=utf-8'},

@@ -69,17 +69,20 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
   const trends=costTrends(feed?.transactions||[],primary?.id,today,matches,bills);
   const daily=dollarsKnown(p.essentialsCents)?p.essentialsCents/p.horizonDays:trends.essentialsPerDay;
   const issues=[];
-  if(!source || !primary || !feed?.connected) issues.push('Select and connect a checking account for this plan.');
+  if(source==='live' && state.readFailed) issues.push('The last bank refresh failed. Review the connection in Accounts and retry.');
+  else if(!source || !primary || !feed?.connected) issues.push('Select and connect a checking account for this plan.');
   if(!Number.isSafeInteger(primary?.availableCents) || !fresh(primary?.observedAt,now)) issues.push('Refresh the available checking balance.');
-  if(source==='plaid' && (!feed?.asOf || !fresh(feed.asOf,now))) issues.push('Sync recent transactions before relying on matched payments.');
-  if(source==='plaid' && !['HISTORICAL_UPDATE_COMPLETE','INITIAL_UPDATE_COMPLETE'].includes(feed?.historyStatus)) issues.push('Wait for the bank to finish its first transaction update.');
-  if(source==='plaid' && feed?.providerUpdatedAt) {
+  if((source==='plaid'||source==='live') && (!feed?.asOf || !fresh(feed.asOf,now))) issues.push('Sync recent transactions before relying on matched payments.');
+  if((source==='plaid'||source==='live') && !['HISTORICAL_UPDATE_COMPLETE','INITIAL_UPDATE_COMPLETE'].includes(feed?.historyStatus)) issues.push('Wait for the bank to finish its first transaction update.');
+  if((source==='plaid'||source==='live') && feed?.providerUpdatedAt) {
     const age=Date.parse(now)-Date.parse(feed.providerUpdatedAt);
     if(!Number.isFinite(age) || age < -60000 || age > 48*3600000) issues.push('Your bank’s transaction history needs a more recent provider update.');
   }
   if(!validPayday) issues.push('Confirm your next expected payday.');
   if(daily===null || !dollarsKnown(p.cushionCents)) issues.push('Confirm essential spending and a checking cushion.');
-  if(source==='plaid' && !planning.confirmed) issues.push('Confirm the bills and account selection for this plan.');
+  if((source==='plaid'||source==='live') && !planning.confirmed) issues.push('Confirm the bills and account selection for this plan.');
+  if(source==='live' && (!feed?.providerUpdatedAt || feed.historyStatus!=='HISTORICAL_UPDATE_COMPLETE'))
+    issues.push('Wait for a complete bank history and a verified provider update before relying on this plan.');
   const creditFlags=credit?.connected && (source==='sample'?credit.mode==='demo':source==='plaid'&&credit.mode!=='demo')
     ? (credit.flags||[]).map(f=>({...f,suggestedCents:0})):[];
   const amountAvailable=primary?.availableCents??null;
