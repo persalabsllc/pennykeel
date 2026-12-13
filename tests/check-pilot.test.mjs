@@ -39,7 +39,8 @@ test('the check reports safe actionable results and never prints arbitrary provi
   env.PLAID_PRODUCTION_CLIENT_ID='a'.repeat(24);
   const stub=()=>({prepare:()=>({bind:()=>({first:async()=>({ready:1})})})});
   const reason=async(settings)=>(await checkSetup(settings,stub)).plaid;
-  assert.equal(await reason({...env,PLAID_PRODUCTION_SECRET:env.PLAID_PRODUCTION_CLIENT_ID}),'identical-fields');
+  assert.equal(await reason({...env,PLAID_PRODUCTION_SECRET:env.PLAID_PRODUCTION_CLIENT_ID}),'duplicate-review-secret');
+  assert.equal(await reason({...env,PLAID_PRODUCTION_CLIENT_ID:env.PLAID_PRODUCTION_SECRET}),'duplicate-review-client-id');
   assert.equal(await reason({...env,PLAID_PRODUCTION_SECRET:'fake secret with blanks'}),'secret-format');
   env.PLAID_PRODUCTION_FETCH=async()=>Response.json({error_code:'INVALID_API_KEYS',error_message:'private'},{status:400});
   assert.equal(await reason(env),'INVALID_API_KEYS');

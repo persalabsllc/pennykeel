@@ -13,6 +13,14 @@ export function livePanel(pilot, user, {esc, action, nav, note, usd, mfaStatus})
   const view = () => nav("pilot", "View 60-day review", "smallbtn secondary");
   if (phase === "revoking" || pilot.disconnectPending)
     return panel("Bank disconnection hasn’t been confirmed. Retry to finish removing access.", erase("Retry disconnect"));
+  if (pilot.live?.setupIssue) {
+    const duplicate = pilot.live.setupIssue.startsWith("duplicate-");
+    const guidance = duplicate
+      ? "Your Plaid Client ID and Production secret have the same value in Vercel. Copy each from its own Plaid field, then redeploy."
+      : "Check the two Plaid credentials in Vercel, then redeploy.";
+    return panel("Two-step verification is on. " + guidance,
+      action("retry", "Check enrollment again", "smallbtn secondary") + (phase ? erase("Cancel setup") : ""));
+  }
   if (!enabled && phase)
     return panel("Private access is locked. You can still stop this review and request disconnection.",erase("Disconnect bank"));
   if (phase === "expired")

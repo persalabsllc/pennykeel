@@ -379,3 +379,18 @@ test('a failed refresh withdraws cached advice until a successful read',async t=
   assert.equal((await ok('run',{})).decision.status,'ready');
   assert.equal((await ok('pilot')).history.daysReviewed,1);
 });
+
+test('only the invited MFA member sees a duplicate setup warning. Link stays off until corrected',async t=>{
+  const {env,bank,ok,denied,activate}=await fixture(t);
+  const secret=env.PLAID_PRODUCTION_SECRET;
+  env.PLAID_PRODUCTION_SECRET=env.PLAID_PRODUCTION_CLIENT_ID;
+  assert.equal((await ok('pilot')).live.setupIssue,null);
+  await activate();
+  const {live}=await ok('pilot');
+  assert.equal(live.enabled,false);
+  assert.equal(live.setupIssue,'duplicate-review-client-id');
+  await denied('pilot/link',{consent:true},403);
+  assert.deepEqual(bank.calls,[]);
+  env.PLAID_PRODUCTION_SECRET=secret;
+  assert.equal((await ok('pilot')).live.enabled,true);
+});

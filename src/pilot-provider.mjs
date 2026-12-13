@@ -23,9 +23,20 @@ function unavailable(reason) {
   throw Object.assign(new Error(message),{status:502,setupReason:reason});
 }
 
+// Config checks run locally before any request. The ID format is a hint only when
+// a field is duplicated. Never substitute credentials or send either value to the UI.
+export function pilotCredentialIssue(env) {
+  const client=env?.PLAID_PRODUCTION_CLIENT_ID?.trim(), secret=env?.PLAID_PRODUCTION_SECRET?.trim();
+  if(!valid(client)||!valid(secret)) return 'missing-key';
+  if(client===secret) return /^[a-f0-9]{24}$/i.test(client)?'duplicate-review-secret':'duplicate-review-client-id';
+  if(!/^[!-~]+$/.test(client)) return 'client-id-format';
+  if(!/^[!-~]+$/.test(secret)) return 'secret-format';
+  return null;
+}
+
 async function post(env,path,body) {
   const client=env?.PLAID_PRODUCTION_CLIENT_ID?.trim(), secret=env?.PLAID_PRODUCTION_SECRET?.trim();
-  check(valid(client)&&valid(secret),503,'The live bank pilot is unavailable.');
+  check(!pilotCredentialIssue(env),503,'Check the live bank credentials before connecting.');
   let result,ok,status;
   try {
     const signal=AbortSignal.timeout(12_000);

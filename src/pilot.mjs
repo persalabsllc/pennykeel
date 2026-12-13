@@ -1,7 +1,7 @@
 import {assertThat,blankHousehold,memberDb,RequestError,getSnapshot,saveSnapshot,isSampleAccount,limitRequests} from './store.mjs';
 import {identityKeyConfigured,sealIdentity,openIdentity} from './identity-crypto.mjs';
 import {startHistory,recordReview,historyActive,reportHistory} from './pilot-history.mjs';
-import {createPilotLink,exchangePilotLink,readPilotAccounts,pilotFeed,removePilot} from './pilot-provider.mjs';
+import {pilotCredentialIssue,createPilotLink,exchangePilotLink,readPilotAccounts,pilotFeed,removePilot} from './pilot-provider.mjs';
 import {describe} from './transactions.mjs';
 import {householdDay} from './recurring.mjs';
 
@@ -144,6 +144,8 @@ export async function pilotRequest(env,db,user,url,body,run) {
     return close(env,db,id,snapshot);
   }
   let enabled=await eligible(env,db,id,url.origin);
+  const setupIssue=enabled && (!row || row.phase==='link') ? pilotCredentialIssue(env) : null;
+  if(setupIssue) enabled=false;
   const sample=raw.planning.source==='sample'&&raw.connection.enabled;
   if(!action && !body) {
     let book;
@@ -157,7 +159,7 @@ export async function pilotRequest(env,db,user,url,body,run) {
       issue:row&&!enabled?'Live access is locked. Disconnect in Accounts or restore private access.':
         expired&&!history?'Setup expired. Disconnect in Accounts to try again.':null,
       disconnectPending:row?.phase==='revoking'||!!row?.stopRequested,
-      live:{enabled,phase:expired?(history?'finished':'expired'):row?.phase||null,accounts:book&&!expired&&hasBook(row.phase)?book.accounts:[]}};
+      live:{enabled,setupIssue,phase:expired?(history?'finished':'expired'):row?.phase||null,accounts:book&&!expired&&hasBook(row.phase)?book.accounts:[]}};
   }
   assertThat(body,404,'Route not found.');
   if(action==='/start') {
