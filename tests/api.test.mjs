@@ -113,6 +113,68 @@ test('a signed-in pilot member can review this plan once per confirmation, with 
   assert.equal(after.decision.safeToSpendCents,before.decision.safeToSpendCents);
   assert.equal(after.analyst.snapshot,before.analyst.snapshot);
 });
+test('briefings resolve verified dates, bill counts and amounts without accepting arbitrary numbers',async t=>{
+  const {env,ask,before}=await analystFixture(t);
+  const reply={summary:'There are {fundedDueSoon} bills due soon.\n Your cushion is {cushion}.',
+    watch:'Check the deposit on {nextPayday} and the {needVerification} bills needing review.'};
+  env.FETCH=t.mock.fn(async()=>responseWith(reply));
+  const result=await good(ask({allowPlanSummary:true,focus:'today'}));
+  assert.equal(result.engine,'openai');
+  const p=before.decision;
+  const due=p.actions.filter(a=>a.decision==='pay').length;
+  const date=new Date(p.periodEnd+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',year:'numeric',day:'numeric',timeZone:'UTC'});
+  assert.equal(result.summary,'There are '+due+' bills due soon. Your cushion is $200.00.');
+  assert.ok(result.watch.includes(date));
+  assert.doesNotMatch(result.watch,/[{}]/);
+  const request=JSON.parse(env.FETCH.mock.calls[0].arguments[1].body);
+  const pattern=new RegExp(request.text.format.schema.properties.summary.pattern);
+  assert.ok(pattern.test(reply.summary) && pattern.test(reply.watch));
+  for(const phrase of ['Use {madeUp}.','Spend $987.','Check 9 bills.','See {constructor}.']) assert.ok(!pattern.test(phrase));
+  assert.equal(env.FETCH.mock.callCount(),1);
+});
+test('unusable replies return a labeled plan summary with no repeated sharing or provider details',async t=>{
+  const {env,ask,send,before}=await analystFixture(t);
+  const warn=t.mock.method(console,'warn',()=>{});
+  const attempts=[
+    ['format',()=>responseWith({summary:'Spend $8765 right now.',watch:'private diagnostic'})],
+    ['reference',()=>responseWith({summary:'{madeUp}',watch:'private diagnostic'})],
+    ['incomplete',()=>Response.json({status:'incomplete',output:[]})],
+    ['timeout',()=>{throw new DOMException('private diagnostic','TimeoutError');}],
+    ['busy',()=>new Response('private diagnostic',{status:429})],
+    ['upstream',()=>new Response('private diagnostic',{status:502})]
+  ];
+  for(const [reason,mock] of attempts) {
+    env.FETCH=t.mock.fn(mock);
+    const result=await good(ask({allowPlanSummary:true}));
+    assert.equal(result.engine,'plan');
+    assert.equal(result.reason,reason);
+    assert.equal(result.snapshot,before.analyst.snapshot);
+    assert.ok(result.summary.includes((before.decision.safeToSpendCents/100).toLocaleString('en-US',{style:'currency',currency:'USD'})));
+    assert.doesNotMatch(result.summary+result.watch,/private diagnostic|8765|madeUp|fixture-only/);
+    assert.deepEqual(warn.mock.calls.at(-1).arguments,['PennyKeel briefing fallback',reason]);
+    assert.equal(env.FETCH.mock.callCount(),1);
+  }
+  const limited=await good(ask({focus:'today',allowPlanSummary:true}));
+  assert.equal(limited.engine,'plan');
+  assert.equal(limited.reason,'limit');
+  assert.match(limited.summary,/reserves/);
+  assert.equal(env.FETCH.mock.callCount(),1);
+  assert.deepEqual((await good(send('state'))).decision.actions,before.decision.actions);
+});
+test('a stale plan or expired session suppresses local recovery after provider failure',async t=>{
+  const {env,ask,send}=await analystFixture(t);
+  env.FETCH=async()=>{
+    await good(send('profile',{...profile,cushionCents:30100}));
+    return new Response(null,{status:503});
+  };
+  assert.equal((await ask({allowPlanSummary:true})).status,409);
+  const {analyst}=await good(send('state'));
+  env.FETCH=async()=>{
+    await good(send('auth/signout',{}));
+    throw Error('network');
+  };
+  assert.equal((await ask({allowPlanSummary:true,snapshot:analyst.snapshot})).status,401);
+});
 test('signing out while a briefing is pending prevents delivery to the old session',async t=>{
   const {env,ask,send}=await analystFixture(t);
   env.FETCH=async()=>{

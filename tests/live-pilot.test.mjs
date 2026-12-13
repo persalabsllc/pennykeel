@@ -574,14 +574,14 @@ test('live briefing shares only plan totals on request and discards a result if 
   await ok('run',{});
   const before=await ok('state'), saved=await snapshot();
   assert.equal(before.analyst.status,'ready');
-  const form={...start,snapshot:before.analyst.snapshot,focus:'today'};
+  const form={...start,snapshot:before.analyst.snapshot,focus:'today',allowPlanSummary:true};
   const ask=changes=>request('analyst',{...form,...changes},{'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID});
   bank.calls.length=0;
   assert.equal((await ask({consent:false})).status,400);
   assert.equal(env.FETCH.mock.callCount(),0);
   const result=await ask();
   assert.equal(result.status,200);
-  assert.deepEqual(result.data,{...answer,snapshot:form.snapshot,focus:form.focus});
+  assert.deepEqual(result.data,{...answer,engine:'openai',snapshot:form.snapshot,focus:form.focus});
   assert.equal(env.FETCH.mock.callCount(),1);
   const [url,options]=env.FETCH.mock.calls[0].arguments;
   assert.equal(url,'https://api.openai.com/v1/responses');
@@ -591,6 +591,14 @@ test('live briefing shares only plan totals on request and discards a result if 
   for(const id of [env.PENNYKEEL_LIVE_MEMBER_ID,before.planning.primaryAccountId,form.snapshot,...before.bills.map(b=>b.id)])
     assert.ok(!options.body.includes(id));
   assert.deepEqual((await ok('state')).decision,before.decision);
+  assert.deepEqual(await snapshot(),saved);
+
+  env.FETCH=t.mock.fn(async()=>new Response(null,{status:503}));
+  const backup=await ask({focus:'payday'});
+  assert.equal(backup.status,200);
+  assert.equal(backup.data.engine,'plan');
+  assert.match(backup.data.summary,/Mar 17, 2027/);
+  assert.equal(env.FETCH.mock.callCount(),1);
   assert.deepEqual(await snapshot(),saved);
 
   env.FETCH=t.mock.fn(async()=>{

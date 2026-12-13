@@ -478,11 +478,22 @@ function briefingDialog() {
         <h3>${esc(label)}</h3>
         <p>PennyKeel will send OpenAI your checking balance, selected plan totals, planning dates, goal, bill counts and forecast risk for this briefing.</p>
         <p class="small muted">Names, login details, bill labels, transaction history and credit reports stay out of the request.</p>
-        <p class="small muted">This uses OpenAI API credits. The briefing can’t change your plan or move money.</p>
+        <p class="small muted">This can use OpenAI API credits. If AI is unavailable, PennyKeel will summarize your plan. Neither option can move money.</p>
       </div>
       ${check("consent", "I agree to share this information with OpenAI once.", false, true)}
       ${btns("Get AI briefing")}
     </form>`);
+}
+function planSummaryNotice(reason) {
+  switch (reason) {
+    case "timeout": return "OpenAI took too long to respond.";
+    case "busy": return "OpenAI is busy right now.";
+    case "limit": return "You’ve reached this hour’s AI limit. No new request was sent.";
+    case "format":
+    case "reference":
+    case "incomplete": return "PennyKeel couldn’t verify the AI response.";
+    default: return "The AI service is unavailable right now.";
+  }
 }
 async function requestBriefing(form) {
   const {snapshot, source: selected} = form.dataset;
@@ -498,16 +509,19 @@ async function requestBriefing(form) {
   focus.disabled = consent.disabled = true;
   button.textContent = "Preparing briefing…";
   try {
-    const result = await api("analyst", {consent: true, source: selected, snapshot, focus: focus.value});
+    const result = await api("analyst", {consent: true, source: selected, snapshot, focus: focus.value, allowPlanSummary: true});
     if (!form.isConnected) return;
     if (!current() || result.snapshot !== snapshot || result.focus !== focus.value)
       throw Error("Your plan changed. Refresh it before requesting a new briefing.");
     // Keep the explanation only in this view. Reloading, navigating or expiring the plan removes it.
     closeEditor();
+    const local = result.engine === "plan";
+    document.getElementById("briefing-title").textContent = local ? "Plan summary" : "AI briefing";
     slot.innerHTML = `<h3>${esc(briefingTopics[result.focus])}</h3>
+      ${local ? `<p class="small muted">${esc(planSummaryNotice(result.reason))} This summary comes from your current PennyKeel plan.</p>` : ""}
       <p>${esc(result.summary)}</p>
       <p class="briefing-watch"><strong>What to watch</strong> ${esc(result.watch)}</p>
-      <p class="small muted">AI can make mistakes. Check your plan and bank records before acting.</p>`;
+      ${local ? "" : '<p class="small muted">AI can make mistakes. Check your plan and bank records before acting.</p>'}`;
   } catch (error) {
     if (error.status === 409 && form.isConnected) {
       closeEditor();
