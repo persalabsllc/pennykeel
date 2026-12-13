@@ -141,18 +141,18 @@ export function spendingPage(bank, error, ui) {
   const {intro, section, action, nav, note, when, esc} = ui;
   const title = intro("Spending",ui.source ? action("sync","Refresh bank data","smallbtn secondary") : "");
   if (!ui.source) return title + section("Choose your accounts",note("Connect a bank or try a sample household to see spending by category.") + nav("accounts","Open Accounts →"));
-  if (!bank || error) return title + section("Activity unavailable",note(error || "Refresh your bank data to try again."));
+  if (!bank || error) return title + section("Activity unavailable",note(error || "Bank activity hasn’t loaded yet."));
   const {spending, transactions, asOf, providerUpdatedAt, historyStatus} = bank;
   const stamps = [providerUpdatedAt && "Latest bank update " + when(providerUpdatedAt,clock),
     asOf && "Last planner sync " + when(asOf,clock)].filter(Boolean).join(" · ");
   if (!asOf || !spending?.patterns || !transactions?.length) {
     return title + section("Waiting for activity", note(!bank.connected ? "Check your bank connection in Accounts." :
-      "No bank activity is available for analysis yet. Refresh after the bank finishes its first update.") +
+      "Spending categories will appear as your bank provides activity.") +
       nav("activity","View transactions →"));
   }
   const warning = !bank.connected ? "Refresh failed. These are previously synced charges." :
     !["fictional","HISTORICAL_UPDATE_COMPLETE"].includes(historyStatus) ? "The bank is still providing history. Some charges may be missing." :
-    ui.source !== "sample" && Date.now()-Date.parse(providerUpdatedAt || asOf)>48*3600000 ? "This history is over two days old. Refresh before reviewing recent spending." : "";
+    ui.source !== "sample" && Date.now()-Date.parse(providerUpdatedAt || asOf)>48*3600000 ? "Your bank’s latest update is over two days old. Newer charges may be missing." : "";
   const months = spending.months.map(m =>
     `<button type="button" data-month="${esc(m.month)}" aria-pressed="${m.month===spending.currentMonth}">${when(m.month+"-01",{month:"short",year:"numeric"})}</button>`).join("");
   return title + `<div class="spending" data-spending>

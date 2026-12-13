@@ -63,6 +63,61 @@ test('a stale, incomplete or mismatched feed cannot confirm a date or show alloc
     assert.doesNotMatch(page(),/Confirm next payday|Suggested split|Safe to spend|raw1/);
   }
 });
+test('19 minutes after a good sync the checking history and next payday stay visible as a preview',()=>{
+  const {p,bank,page,preview}=setup();
+  p.asOf='2026-12-13T12:19:00Z';
+  p.status='hold';
+  p.previewForecast=p.forecast;
+  p.forecast=null;
+  const html=page();
+  assert.match(html,/Latest posted paycheck/);
+  assert.match(html,/3000\.00/);
+  assert.match(html,/Median check 2000\.00/);
+  assert.match(html,/Saved activity as of 2026-12-13T12:00:00Z/);
+  assert.match(html,/Saved date 2026-12-18/);
+  assert.match(html,/Preview only/);
+  assert.match(html,/Test low 1000\.00/);
+  assert.match(html,/Test median 2000\.00/);
+  assert.doesNotMatch(html,/use-pay-date|Confirm next payday|Suggested split|Safe to spend|<Example>|raw1|Refresh bank data before/);
+  bank.payday.newIds=['raw2'];
+  p.paydayReview=true;
+  assert.match(page(),/posted pay to review/);
+  assert.match(preview(),/One new payroll deposit/);
+  assert.doesNotMatch(page(),/test-pay|Confirm next payday/);
+});
+test('tab expiry and failed refreshes preserve posted pay while disabling cash decisions',()=>{
+  const {p,bank,page}=setup();
+  p.previewOnly=true;
+  assert.match(page(),/Saved activity as of/);
+  assert.doesNotMatch(page(),/test-pay|Confirm next payday|Safe to spend/);
+  p.previewOnly=false;
+  p.observedAt='2026-12-13T11:40:00Z';
+  assert.match(page(),/Pay by source/);
+  assert.doesNotMatch(page(),/Confirm next payday|Safe to spend/);
+  p.observedAt=null;
+  bank.connected=false;
+  assert.match(page(),/last update failed/);
+  assert.match(page(),/3 posted checks/);
+  assert.doesNotMatch(page(),/test-pay|Confirm next payday|Safe to spend/);
+  bank.connected=true;
+  bank.historyStatus='INITIAL_UPDATE_COMPLETE';
+  assert.match(page(),/More transactions may arrive/);
+  assert.match(page(),/3 posted checks/);
+  bank.payday.sources=[];
+  assert.match(page(),/No payroll identified in the saved activity/);
+  assert.doesNotMatch(page(),/still set the next date|Confirm next payday|Safe to spend/);
+});
+test('saved history is never shown across sources or checking accounts',()=>{
+  const {p,bank,state,page}=setup();
+  p.previewOnly=true;
+  state.planning.primaryAccountId='other';
+  assert.doesNotMatch(page(),/Example|paycheck|3000\.00|Saved date/);
+  state.planning.primaryAccountId=bank.payday.accountId;
+  bank.source='sample';
+  assert.doesNotMatch(page(),/Example|paycheck|3000\.00|Saved date/);
+  state.planning.source=null;
+  assert.match(page(),/Start with checking/);
+});
 test('the due date is a prompt to check for posting, never evidence of a deposit',()=>{
   const {bank,state,page,preview,p}=setup();
   bank.payday.sources=[];
@@ -71,7 +126,7 @@ test('the due date is a prompt to check for posting, never evidence of a deposit
   assert.match(preview(),/check for a posted deposit/);
   assert.match(page(),/Watching for pay/);
   assert.match(page(),/before moving the date forward/);
-  assert.doesNotMatch(page(),/New payroll deposit|Test median|use-pay-date/);
+  assert.doesNotMatch(page(),/New payroll deposit|Test median|use-pay-date|Refresh and check/);
 });
 test('data and early-pay holds survive confirmation until resolved',()=>{
   const {p,page}=setup();

@@ -2,6 +2,7 @@ import {loadWorkspace,saveWorkspace,liveInputs,checkpoint,pilotRequest} from './
 import {finishChallenge, manageMfa} from './mfa.mjs';
 import {handleIdentity} from './identity.mjs';
 import { buildAdvice } from './advisory.mjs';
+import { bankLifetime } from '../public/bank-refresh.mjs';
 import { materializeRecurring, householdDay } from './recurring.mjs';
 import { connectSandbox, refreshSandbox } from './providers.mjs';
 import { handlePlaid, readLinkedBalances } from './plaid.mjs';
@@ -211,7 +212,11 @@ async function planSnapshot(env,id,state,now,{refresh=false,model=false}={}) {
   }
   return {accounts,plan:base};
 }
-export async function runForTenant(env, memberId, {automatic=false, nowISO, begin, origin}={}) {
+function bankIsCurrent(source,now,checking,feed) {
+  return bankLifetime({source,asOf:now,observedAt:checking?.observedAt,availableCents:checking?.availableCents,
+    transactionsSyncedAt:feed?.asOf,providerUpdatedAt:feed?.providerUpdatedAt},feed)>0;
+}
+export async function runForTenant(env, memberId, {automatic=false, nowISO, begin, origin, background}={}) {
   const db=memberDb(env);
   if(paidAccessRequired(env) && !await canUseFinance(env,memberId)) {
     if(automatic) return null;
@@ -224,10 +229,21 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO, begi
     if(automatic) return null;
     throw new RequestError(409,'Select a connected funding source.');
   }
+  if(background) {
+    const {source,primaryAccountId,confirmed}=state.planning;
+    assertThat(confirmed && primaryAccountId && background.source===source &&
+      background.primaryAccountId===primaryAccountId,409,'The selected checking account changed.');
+    // Another tab or the scheduled review may have already refreshed it.
+    const {accounts,feed}=await planningInputs(env,memberId,state,{now});
+    const checking=accounts.find(a=>a.id===primaryAccountId);
+    if(bankIsCurrent(source,now,checking,feed)) return;
+    // Bound overlapping requests from tabs, reloads and an incomplete first import.
+    await limitRequests(db,'background-review/'+memberId,45,1);
+  }
   if(!automatic) await limitRequests(db,'review/'+memberId,3600,60);
   if(state.planning.source==='sample') state.accounts=refreshSandbox(state.accounts,now);
   let reviewWithModel = false;
-  if (state.planning.source!=='live' && (env.OPENAI_API_KEY || env.OPENAI_MODEL)) {
+  if (!background && state.planning.source!=='live' && (env.OPENAI_API_KEY || env.OPENAI_MODEL)) {
     const email = await db.prepare('SELECT email FROM members WHERE id=?').bind(memberId).first('email');
     reviewWithModel = Boolean(email) && !isSampleAccount(email);
     if (!reviewWithModel) delete state.advisoryReview;
@@ -271,6 +287,9 @@ async function dispatch(request,env) {
   }
   const user=await currentUser(db,request);
   assertThat(user,401,'Sign in to continue.');
+  // A shared session cookie may change while an older tab is still open.
+  const expectedMember=request.headers.get('x-pennykeel-member');
+  assertThat(expectedMember===null || expectedMember===user.id,401,'Your sign-in changed. Sign in again.');
   if(path==='/api/account/profile') return handleIdentity(request,env,user,request.method==='POST'?await payload(request):undefined);
   if(path==='/api/security/mfa'||path.startsWith('/api/security/mfa/')) {
     if(path==='/api/security/mfa/disable' && request.method==='POST')
@@ -299,6 +318,11 @@ async function dispatch(request,env) {
     return handlePlaid(request,env,user.id);
   }
   if(path==='/api/run' && request.method==='POST') return json(await runForTenant(env,user.id,{origin:url.origin}));
+  if(path==='/api/bank/update' && request.method==='POST') {
+    const {source,primaryAccountId}=await payload(request);
+    await runForTenant(env,user.id,{origin:url.origin,background:{source,primaryAccountId}});
+    return json({ok:true});
+  }
   const now=new Date().toISOString();
   const {revision,state}=await loadWorkspace(env,db,user.id,now,url.origin);
   const live=state.planning.source==='live';
@@ -349,16 +373,14 @@ async function dispatch(request,env) {
       const date=calendar(f.nextPayday,'payday'), today=householdDay(now,state.profile.timeZone);
       assertThat(date>today && Date.parse(date)-Date.parse(today)<=365*86400000,400,
         'Choose a future payday within the next 365 days.');
-      const {feed}=await planningInputs(env,user.id,state,{now});
+      const {accounts,feed}=await planningInputs(env,user.id,state,{now});
       assertThat(feed?.connected && feed.asOf && feed.asOf===f.asOf && feed.payday.accountId===primaryAccountId &&
         Array.isArray(f.reviewIds) && f.reviewIds.length===feed.payday.newIds.length &&
         f.reviewIds.every((id,i)=>id===feed.payday.newIds[i]),409,conflict);
       if(live) {
-        const providerAge=Date.parse(now)-Date.parse(feed.providerUpdatedAt);
-        const syncAge=Date.parse(now)-Date.parse(feed.asOf);
-        assertThat(feed.historyStatus==='HISTORICAL_UPDATE_COMPLETE' && feed.providerUpdatedAt &&
-          providerAge>=-60000 && providerAge<=48*3600000 && syncAge>=-1000 &&
-          syncAge<=15*60000,409,'Refresh bank data before confirming payday.');
+        const checking=accounts.find(a=>a.id===primaryAccountId);
+        assertThat(bankIsCurrent(source,now,checking,feed),
+          409,'The bank data changed or expired. Wait for the update before confirming payday.');
         state.feedCache.paydayIds=[];
       }
       state.profile.nextPayday=date;

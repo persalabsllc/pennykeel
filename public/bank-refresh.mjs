@@ -1,0 +1,43 @@
+// Keep the server and the visible tab on the same bank update schedule.
+// A missing budget or payday is a setup issue. It never triggers more bank reads.
+const minute = 60000;
+export function bankLifetime(plan, feed) {
+  if (!plan?.source || !Number.isSafeInteger(plan.availableCents)) return 0;
+  const now = Date.parse(plan.asOf);
+  function remaining(stamp, limit = 15 * minute, skew = 1000) {
+    const age = now - Date.parse(stamp);
+    if (!Number.isFinite(age) || age < -skew) return 0;
+    return Math.max(0, limit - Math.max(0, age));
+  }
+  const balance = remaining(plan.observedAt);
+  if (plan.source === "sample") return balance;
+  if (!feed?.connected || feed.source !== plan.source || feed.asOf !== plan.transactionsSyncedAt ||
+      feed.providerUpdatedAt !== plan.providerUpdatedAt) return 0;
+  if (feed.historyStatus !== "HISTORICAL_UPDATE_COMPLETE") return 0;
+  const provider = plan.source === "plaid" && !feed.providerUpdatedAt
+    ? Infinity : remaining(feed.providerUpdatedAt, 48 * 60 * minute, minute);
+  return Math.min(balance, remaining(feed.asOf), provider);
+}
+
+export function canUpdate(state, pilot) {
+  const p = state?.planning;
+  if (!p?.confirmed || !p.primaryAccountId || pilot?.disconnectPending) return false;
+  if (p.source === "live") return !!pilot?.live?.enabled && ["selected","active"].includes(pilot.live.phase);
+  return p.source === "plaid" || (p.source === "sample" && !!state.connection?.enabled);
+}
+
+export const retryDelay = failures => minute * [1, 2, 5, 15][Math.min(3, failures)];
+
+// Also expire an already-open plan if the device slept through the timer.
+// Never carry a spending decision into a saved-data preview.
+export function holdForUpdate(p, allowPreview) {
+  if (!p) return p;
+  return {...p, status:"hold", previewOnly:true,
+    previewForecast:allowPreview ? p.previewForecast ?? p.forecast : null,
+    forecast:null, stressLow:null, modelReason:null, safeToSpendCents:0,
+    savingsCents:0, investingCents:0, debtCents:0, monthlyFunRemainingCents:0,
+    monthlyFunCents:p.monthlyFunSpentCents, futureReserveCents:0,
+    creditFlags:p.creditFlags?.map(f=>({...f, suggestedCents:0})),
+    actions:p.actions?.map(a=>a.decision==="pay"
+      ? {...a, decision:"wait", reason:"Waiting for current bank data."} : a)};
+}

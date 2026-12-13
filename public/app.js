@@ -1,7 +1,8 @@
 import {paydayPage,paydayPreview} from "./payday.mjs";
 import {pilotPage} from "./pilot.mjs";
 import {livePanel,picker} from "./live-setup.mjs";
-import {forecastPage,wireForecast} from "./forecast.mjs";
+import {canUpdate,bankLifetime,holdForUpdate,retryDelay} from "./bank-refresh.mjs";
+import {forecastPage,wireForecast,captureForecast,restoreForecast} from "./forecast.mjs";
 import {spendingPage,wireSpending,alreadyTracked} from "./spending.mjs";
 
 const brandName = "PennyKeel";
@@ -132,26 +133,130 @@ let bankError = "",
 let signInChallenge = null;
 let useRecoveryCode = false;
 let mfaStatus = null;
-let expiryTimer, expiresAt = Infinity;
-
-// Base freshness on the server's clock, then use elapsed browser time.
-// A sleeping tab may miss its timer, so recheck on resume and before inputs.
-function checkExpiry() {
-  if (Date.now() >= expiresAt && app.querySelector("[data-current-plan]")) render();
+// Use the server's clock for bank timestamps and elapsed time for this tab.
+// Navigation only reads the current snapshot. One timer owns all automatic work.
+let loadVersion = 0, updateTimer, inFlight = null, syncKey = "";
+let expiresAt = Infinity, retryAt = 0, failures = 0, waiting = false;
+const accountKey = () => JSON.stringify([user?.id, state?.planning?.source, state?.planning?.primaryAccountId]);
+function resetUpdates() {
+  clearTimeout(updateTimer);
+  expiresAt = Infinity;
+  retryAt = failures = 0;
+  syncKey = "";
+  waiting = false;
+  inFlight = null;
+}
+function holdPlan() {
+  waiting = true;
+  expiresAt = Infinity;
+  const aligned = plan && bank?.connected && bank.source===plan.source &&
+    plan.transactionsSyncedAt===bank.asOf && plan.providerUpdatedAt===bank.providerUpdatedAt &&
+    (plan.source==="sample" || bank.historyStatus==="HISTORICAL_UPDATE_COMPLETE");
+  plan = holdForUpdate(plan, aligned);
+  if (pilot) pilot.ready=false;
 }
 function trackAge(started) {
-  clearTimeout(expiryTimer);
-  expiresAt = Infinity;
-  if (plan?.status !== "ready") return;
-  const oldest = Math.min(Date.parse(plan.observedAt),
-    ["plaid","live"].includes(plan.source) ? Date.parse(plan.transactionsSyncedAt) : Infinity);
-  const age = Date.parse(plan.asOf) - oldest;
-  expiresAt = Number.isFinite(age) ? started + 15 * 60000 - Math.max(0, age) : 0;
-  expiryTimer = setTimeout(checkExpiry, Math.max(0, expiresAt - Date.now()) + 1);
+  const key = accountKey();
+  if (key !== syncKey) {
+    resetUpdates();
+    syncKey = key;
+  }
+  if (!state?.planning?.source) return;
+  expiresAt = started + bankLifetime(plan, bank);
+  waiting = false;
+  if (Date.now() >= expiresAt) holdPlan();
+  else retryAt = failures = 0;
+  scheduleUpdate();
 }
-for (const event of ["visibilitychange", "input", "click"]) document.addEventListener(event, checkExpiry, true);
-window.addEventListener("pageshow", checkExpiry);
-window.addEventListener("focus", checkExpiry);
+// A temporary failure fetching review status can be retried without a bank read.
+const missingStatus = () => state?.planning?.source==="live" && !pilot;
+const mayRetry = () => canUpdate(state,pilot) || missingStatus();
+function scheduleUpdate() {
+  clearTimeout(updateTimer);
+  if (!state || !user) return;
+  if (!waiting) {
+    if (Number.isFinite(expiresAt)) updateTimer=setTimeout(checkExpiry, Math.max(0, expiresAt-Date.now())+1);
+    return;
+  }
+  if (document.hidden || inFlight || !mayRetry()) return;
+  updateTimer = setTimeout(autoUpdate, Math.max(0,retryAt-Date.now()));
+}
+function checkExpiry() {
+  if (Date.now() < expiresAt) return;
+  holdPlan();
+  render();
+  scheduleUpdate();
+}
+function resumeUpdates() {
+  checkExpiry();
+  scheduleUpdate();
+}
+for (const event of ["input","click"]) document.addEventListener(event,checkExpiry,true);
+document.addEventListener("visibilitychange",resumeUpdates);
+for (const event of ["pageshow","focus","online"]) window.addEventListener(event,resumeUpdates);
+
+function updateStatus() {
+  const banner = app.querySelector("[data-update-status]");
+  if (!banner) return;
+  const enabled = mayRetry();
+  const running = !!inFlight && enabled;
+  const retry = !running && failures>0;
+  const message = !enabled ? "Automatic updates are paused. Check your connection in Accounts."
+    : retry ? (!bank?.connected || !bank?.asOf ? "Waiting for bank activity." : "Waiting for a current bank update.") +
+      " We’ll retry automatically while PennyKeel is open."
+    : !bank?.asOf ? "Loading your bank activity automatically…"
+    : "Updating bank data automatically. You can keep browsing your saved information.";
+  banner.hidden = !waiting;
+  if (waiting) banner.textContent = message;
+  for (const b of app.querySelectorAll('[data-action="sync"]')) {
+    if (source()==="live") b.textContent=retry ? "Try again now" : "Check now";
+    b.disabled = running;
+    b.hidden = enabled && waiting && !retry;
+  }
+}
+async function autoUpdate() {
+  if (document.hidden || !waiting || inFlight || !mayRetry()) return;
+  if (busy || editor.open) {
+    updateTimer = setTimeout(autoUpdate, 2000);
+    return;
+  }
+  if (Date.now()<retryAt) return scheduleUpdate();
+  const version = loadVersion;
+  const task = inFlight = {};
+  updateStatus();
+  try {
+    if (missingStatus()) {
+      const status=await api("pilot");
+      if (task!==inFlight || version!==loadVersion || busy) return;
+      if (!canUpdate(state,status)) {
+        if (await load(true)) render();
+        return;
+      }
+    }
+    const {source,primaryAccountId} = state.planning;
+    try {
+      await api("bank/update",{source,primaryAccountId});
+    } catch (error) {
+      // Another tab may have completed the update or disconnected this account.
+      if (![402,409,429].includes(error.status)) throw error;
+    }
+    if (task!==inFlight || version!==loadVersion || busy) return;
+    if (await load(true)) render();
+  } catch (error) {
+    if (task===inFlight && error.status===401) {
+      clearUser();
+      announce("Your session ended. Please sign in again.");
+    }
+    // If the network is down leave the prior, held snapshot on screen.
+  } finally {
+    if (task===inFlight) {
+      inFlight=null;
+      if (waiting) retryAt=Date.now()+retryDelay(failures++);
+      updateStatus();
+      scheduleUpdate();
+    }
+  }
+}
 
 function temporarySampleLogin() {
   return /^sample-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}@example\.invalid$/i.test(user?.email || "");
@@ -169,10 +274,11 @@ async function api(path, payload) {
     method: payload === undefined ? "GET" : "POST",
     credentials: "same-origin",
     cache: "no-store",
-    headers:
-      payload === undefined
-        ? { Accept: "application/json" }
-        : { "Content-Type": "application/json", Accept: "application/json" },
+    headers: {
+      Accept: "application/json",
+      ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(user?.id ? {"X-PennyKeel-Member":user.id} : {}),
+    },
     ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
   });
   let data;
@@ -203,32 +309,44 @@ const originLabel = () =>
         ? "Connected bank"
         : "Plaid Sandbox"
       : "Personal workspace";
-async function load() {
-  const started = Date.now();
+async function load(background=false) {
+  const started = Date.now(), version = ++loadVersion;
+  let next;
   try {
-    state = await api("state");
+    next = await api("state");
   } catch (e) {
     if (e.status !== 402) throw e;
-    state = null;
-    billing = await api("billing/status");
-    return;
+    const payment = await api("billing/status");
+    if (version !== loadVersion) return false;
+    state = plan = pilot = bank = null;
+    resetUpdates();
+    billing = payment;
+    return true;
   }
+  if (version !== loadVersion) return false;
+  const src = next.planning?.source;
   const calls = [
-    state.decision ? Promise.resolve(state.decision) : api("plan"),
-    source() === "live" ? Promise.resolve(null) : api("credit/status"),
+    next.decision ? Promise.resolve(next.decision) : api("plan"),
+    src === "live" ? Promise.resolve(null) : api("credit/status"),
     api("plaid/status"),
     api("billing/status"),
-    source()
-      ? api("bank/feed?source=" + encodeURIComponent(source()))
-      : Promise.resolve(null),
+    src ? api("bank/feed?source=" + encodeURIComponent(src)) : Promise.resolve(null),
     api("pilot"),
     temporarySampleLogin() ? Promise.resolve(null) : api("security/mfa"),
   ];
   const [p, c, l, s, b, review, security] = await Promise.allSettled(calls);
+  // Give a foreground edit, logout or newer workspace load priority.
+  if (version !== loadVersion || (background && busy)) return false;
+  const unauthorized=[p,c,l,s,b,review,security].find(result=>result.reason?.status===401);
+  if (unauthorized) throw unauthorized.reason;
+  if (background && src && src===source() && next.planning.primaryAccountId===state.planning.primaryAccountId) {
+    const failure=[p,b,...(src==="live"?[review]:[])].find(result=>result.status==="rejected");
+    if (failure) throw failure.reason;
+  }
+  state = next;
   mfaStatus = security.value || null;
   plan = p.value || null;
   pilot = review.value ? {...review.value,ready:plan?.status==="ready"&&!plan.paydayReview&&!plan.creditHoldReasons?.length} : null;
-  trackAge(started);
   credit = c.value || null;
   plaid = l.value || null;
   billing = s.value || null;
@@ -236,6 +354,8 @@ async function load() {
   bankError = b.reason?.message || "";
   creditError = c.reason?.message || "";
   planError = p.reason?.message || "";
+  trackAge(started);
+  return true;
 }
 async function mutate(path, payload, message) {
   await api(path, payload);
@@ -286,11 +406,12 @@ function shell(content) {
           (view === key || (key === "plan" && view === "payday") ? 'aria-current="page"' : ""),
       ),
     )
-    .join("")}</nav><main id="main" tabindex="-1">${content}</main></div>`;
+    .join("")}</nav><main id="main" tabindex="-1"><p class="bank-update" role="status" data-update-status hidden></p>${content}</main></div>`;
 }
 const actionRow = (item) =>
   `<li class="row action-row"><div>${badge(recommendations[item.decision] || "Review")}<h3>${esc(item.label)}</h3><p class="small">${esc(when(item.dueDate))} · ${esc(item.reason || "Review the amount and due date.")}</p></div><div class="amount-side"><strong>${usd(item.remainingCents ?? item.amountCents)}</strong>${action("bill", "Details", "quiet", idAttr(item.billId))}</div></li>`;
 function forecastPreview(p) {
+  if (p.previewForecast) return section("Saved forecast",note("Explore what-if scenarios using your last saved balance.")+nav("forecast","Preview 90-day forecast →"));
   if (!p.forecast || p.paydayReview) return "";
   const low=p.stressLow;
   const warning=p.shortfallCents>0||!!low?.firstBreach;
@@ -325,10 +446,11 @@ function planPage() {
     ready = p.status === "ready" && !p.paydayReview && !p.creditHoldReasons?.length,
     items = p.actions || [];
   const notes = [...(p.issues || []), ...(p.creditHoldReasons || [])]
+    .filter(i=>!waiting || failures>0 || !String(i).startsWith("Waiting for"))
     .map((i) => "<li>" + esc(typeof i === "string" ? i : i.message) + "</li>")
     .join("");
   const metric = (label, value, style = "") =>
-    `<div class="alloc-item ${style}"><span>${esc(label)}</span><b>${usd(value)}</b></div>`;
+    `<div class="alloc-item ${style}"><span>${esc(label)}</span><b>${waiting ? "On hold" : usd(value)}</b></div>`;
   const debtTargets = (p.creditFlags || [])
     .filter((f) => f.suggestedCents > 0)
     .map((f) => line(f.label, usd(f.suggestedCents)))
@@ -343,7 +465,7 @@ function planPage() {
       action("sync", "Refresh bank data", "smallbtn secondary") +
         action("settings", "Plan settings", "quiet"),
     ) +
-    `<div class="plan-columns"><div class="stack"><section class="hero"><span class="eyebrow">Safe to spend</span><h2 class="numeral">${ready ? usd(p.safeToSpendCents) : "On hold"}</h2><p>${ready ? "For fun through " + esc(when(p.periodEnd)) + ", after bills, essentials and your cushion." : "Review the items below before relying on a spending allowance."}</p><div class="source-stamp">${esc(originLabel())} · ${p.observedAt ? "Balance as of " + esc(when(p.observedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) : "Balance date unavailable"}</div></section>${paydayPreview(p,bank,state,{nav,when,esc})}${notes ? section("Needs attention", '<ul class="issues">' + notes + "</ul>") : ""}${forecastPreview(p)}${section("Who to pay and when", list(items.map(actionRow), "There are no bills in this planning window.") + nav("bills", "Open bill register →", "quiet foot-action"))}</div><div class="stack">${section(month + " spending allowance", `<div class="month-value">${ready ? usd(p.monthlyFunRemainingCents) : "On hold"}</div>` + line("Funded this month", usd(p.monthlyFunCents)) + line("Known fun spending", usd(p.monthlyFunSpentCents)) + note("Remaining allowance uses the transactions available for this month. Future paychecks enter the plan when they post."))}${section("Suggested set-asides", '<div class="alloc-grid">' + metric("Savings", p.savingsCents) + metric("Investing", p.investingCents) + metric("Extra debt payment", p.debtCents) + "</div>" + debtTargets + note("Amounts adjust as your balance and obligations change. You decide which to carry out."))}${section("Checking breakdown", note("Cash protected through "+when(p.protectThrough)+", the later of month-end or three days after payday.") + line("Available checking", usd(p.availableCents)) + line("Reserved for bills", usd(p.billsReservedCents)) + (p.pendingOutflowCents ? line("Pending bank debits", usd(p.pendingOutflowCents)) : "") + (p.creditPaymentsReservedCents ? line("Collection payments awaiting posting", usd(p.creditPaymentsReservedCents)) : "") + line("Living expenses", usd(p.essentialsCents)) + line("Checking cushion", usd(p.cushionCents)) + (p.futureReserveCents ? line("Held for later bills", usd(p.futureReserveCents)) : "") + (p.shortfallCents ? line("Gap including cushion", usd(p.shortfallCents)) : ""))}</div></div>${p.modelReason ? section("Plan explanation", note(p.modelReason)) : `<p class="source-note">${p.engine === "model" ? "Cash-flow rules set the spending limits. An AI review also checked the timing of funded bills." : p.modelStatus === "unavailable" ? "The optional AI review was unavailable. Check the recommendations before making a payment." : "Cash-flow rules calculate amounts using your goals and the available bank evidence."}</p>`}`
+    `<div class="plan-columns"><div class="stack"><section class="hero"><span class="eyebrow">Safe to spend</span><h2 class="numeral">${ready ? usd(p.safeToSpendCents) : "On hold"}</h2><p>${ready ? "For fun through " + esc(when(p.periodEnd)) + ", after bills, essentials and your cushion." : waiting ? "Spending guidance will resume once your bank data and plan are current." : "Review the items below before relying on a spending allowance."}</p><div class="source-stamp">${esc(originLabel())} · ${p.observedAt ? "Balance as of " + esc(when(p.observedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) : "Balance date unavailable"}</div></section>${paydayPreview(p,bank,state,{nav,when,esc})}${notes ? section("Needs attention", '<ul class="issues">' + notes + "</ul>") : ""}${forecastPreview(p)}${section("Who to pay and when", list(items.map(actionRow), "There are no bills in this planning window.") + nav("bills", "Open bill register →", "quiet foot-action"))}</div><div class="stack">${section(month + " spending allowance", `<div class="month-value">${ready ? usd(p.monthlyFunRemainingCents) : "On hold"}</div>` + line("Funded this month", usd(p.monthlyFunCents)) + line("Known fun spending", usd(p.monthlyFunSpentCents)) + note("Remaining allowance uses the transactions available for this month. Future paychecks enter the plan when they post."))}${section("Suggested set-asides", '<div class="alloc-grid">' + metric("Savings", p.savingsCents) + metric("Investing", p.investingCents) + metric("Extra debt payment", p.debtCents) + "</div>" + debtTargets + note("Amounts adjust as your balance and obligations change. You decide which to carry out."))}${section("Checking breakdown", note("Cash protected through "+when(p.protectThrough)+", the later of month-end or three days after payday.") + line("Available checking", usd(p.availableCents)) + line("Reserved for bills", usd(p.billsReservedCents)) + (p.pendingOutflowCents ? line("Pending bank debits", usd(p.pendingOutflowCents)) : "") + (p.creditPaymentsReservedCents ? line("Collection payments awaiting posting", usd(p.creditPaymentsReservedCents)) : "") + line("Living expenses", usd(p.essentialsCents)) + line("Checking cushion", usd(p.cushionCents)) + (p.futureReserveCents ? line("Held for later bills", usd(p.futureReserveCents)) : "") + (p.shortfallCents ? line("Gap including cushion", usd(p.shortfallCents)) : ""))}</div></div>${p.modelReason ? section("Plan explanation", note(p.modelReason)) : `<p class="source-note">${p.engine === "model" ? "Cash-flow rules set the spending limits. An AI review also checked the timing of funded bills." : p.modelStatus === "unavailable" ? "The optional AI review was unavailable. Check the recommendations before making a payment." : "Cash-flow rules calculate amounts using your goals and the available bank evidence."}</p>`}`
   );
 }
 const visibleBills = () =>
@@ -415,7 +537,7 @@ function txPage() {
           `<li class="row"><div><h3>${esc(t.merchant || "Bank transaction")}</h3><span class="small">${esc(when(t.date))} · ${esc(accountName(t.accountId))} · ${esc(t.transfer ? "Transfer" : t.category || "Uncategorized")}${t.pending ? " · Pending" : ""}</span></div><strong class="tx-amount">${t.amountCents < 0 ? "+" : "−"}${usd(Math.abs(t.amountCents))}</strong></li>`,
       ),
     bankError ||
-      "Transactions appear after a supported account is connected and synced.",
+      (source() ? "Activity will appear here as it comes in." : "Connect a supported account to see transactions."),
   );
   const clock = {
     month: "short",
@@ -914,13 +1036,11 @@ function render() {
       "</main>";
     return;
   }
-  const needsFreshData = view === "plan" || view === "forecast" || view === "payday";
-  if (needsFreshData && Date.now() >= expiresAt) {
-    app.innerHTML = shell(intro("Refresh your balance") + section("Plan on hold",
-      note("This information is over 15 minutes old. Refresh before relying on the forecast or spending allowance.") +
-      action("sync","Refresh bank data","btn")));
-    return;
-  }
+  if (Date.now()>=expiresAt) holdPlan();
+  const previous = app.querySelector("[data-forecast]");
+  const keep = previous && previous.dataset.account===accountKey();
+  const simulation = keep ? captureForecast(previous) : null;
+  const focus = keep && ["[data-pay]","[data-purchase]","[data-frequency]","#fc-date"].find(s=>document.activeElement?.matches(s));
   const spendingSelection = view === "spending" ? {
     mode: app.querySelector('[data-mode][aria-pressed="true"]')?.dataset.mode,
     month: app.querySelector('[data-month][aria-pressed="true"]')?.dataset.month,
@@ -937,9 +1057,14 @@ function render() {
       accounts: accountsPage,
     }[view](),
   );
-  if (needsFreshData) app.querySelector("main").setAttribute("data-current-plan", "");
+  updateStatus();
   const forecast = app.querySelector("[data-forecast]");
-  if (forecast) wireForecast(forecast,plan,{usd,when,line,esc});
+  if (forecast) {
+    forecast.dataset.account=accountKey();
+    wireForecast(forecast,plan,{usd,when,line,esc});
+    restoreForecast(forecast,simulation);
+    if (focus) forecast.querySelector(focus)?.focus({preventScroll:true});
+  }
   const spending = app.querySelector("[data-spending]");
   if (spending) wireSpending(spending,bank,spendingContext(),spendingSelection);
 }
@@ -1089,7 +1214,8 @@ function clearUser() {
   user = null;
   state = null;
   plan = null;
-  trackAge();
+  ++loadVersion;
+  resetUpdates();
   credit = null;
   plaid = null;
   pilot = null;
@@ -1178,7 +1304,8 @@ const commands = {
   },
   "test-pay": (b) => {
     const field=b.dataset.estimate;
-    if(!["medianCents","lowCents"].includes(field) || !plan?.forecast || plan.paydayReview) return;
+    const calendar=plan?.forecast ?? plan?.previewForecast;
+    if(!["medianCents","lowCents"].includes(field) || !calendar || plan.paydayReview) return;
     const amount=bank?.payday?.sources[Number(b.dataset.index)]?.[field];
     if(!Number.isSafeInteger(amount) || amount<=0) return;
     navigate("forecast");
@@ -1188,12 +1315,24 @@ const commands = {
     const input=form.querySelector("[data-pay]");
     input.value=dollars(amount);
     input.dispatchEvent(new Event("input",{bubbles:true}));
-    announce("Testing one check of "+usd(amount)+" on "+when(plan.forecast.nextPayday)+". Your saved plan is unchanged.");
+    announce("Testing one check of "+usd(amount)+" on "+when(calendar.nextPayday)+". Your saved plan is unchanged.");
   },
   sync: async () => {
-    await api("run", {});
-    await load();
-    render();
+    if (inFlight) return;
+    clearTimeout(updateTimer);
+    const task=inFlight={};
+    try {
+      await api("run", {});
+      await load();
+      render();
+    } finally {
+      if (task===inFlight) {
+        inFlight=null;
+        if (waiting) retryAt=Date.now()+retryDelay(failures++);
+        updateStatus();
+        scheduleUpdate();
+      }
+    }
     announce(plan?.paydayReview ? "Review your next payday in Plan → Payday manager." : plan?.status==="ready" ? "Bank data refreshed and plan recalculated." : "Plan on hold. Open Plan to see what needs attention.");
   },
   "credit-bill": (b) => {
@@ -1245,12 +1384,12 @@ const commands = {
     "confirm-practice"),
   "confirm-practice": () => mutate("pilot/start",{consent:true,source:"sample"},"Practice started. Your bank is still disconnected."),
   "live-link": () => confirmAction("Connect for a private review?",
-    "Use Plaid on a desktop browser. Share only the accounts you want reviewed at the bank. PennyKeel can read balances for all shared accounts. It uses only your selected balances and up to 120 days of selected transactions in the plan. Setup expires in 24 hours. The review starts only after you confirm your plan. No payments or trades.",
+    "Share only the accounts you want reviewed at the bank. PennyKeel can read balances for all shared accounts. It uses only your selected balances and up to 120 days of selected transactions in the plan. Setup expires in 24 hours. The review starts only after you confirm your plan. No payments or trades.",
     "confirm-live-link"),
   "confirm-live-link": async () => { closeEditor(); await openPlaid(true); },
   "live-accounts": showLiveAccounts,
   "live-start": () => confirmAction("Start your 60-day review?",
-    "Confirm your bills, expected payday and essential costs are complete. PennyKeel will refresh your bank data daily, keep recent transactions and save daily summaries. After day 60 it stops reading, requests disconnection and keeps only the report. You can stop and erase it earlier. Check every payment yourself.",
+    "Confirm your bills, expected payday and essential costs are complete. PennyKeel will check your bank daily and update stale data while you use the app, keep recent transactions and save daily summaries. After day 60 it stops reading, requests disconnection and keeps only the report. You can stop and erase it earlier. Check every payment yourself.",
     "confirm-live"),
   "confirm-live": async () => {
     await mutate("pilot/start",{consent:true,source:"live"},"Your 60-day review started.");
@@ -1470,7 +1609,7 @@ async function saveForm(form) {
       break;
     case "pilot-selection":
       await mutate("pilot/select",{checking:get("checking"),savings:data.getAll("savings"),consent:yes("consent")},
-        "Accounts selected. Set your plan and bills, then refresh your bank data.");
+        "Accounts selected. Bank activity will load automatically.");
       navigate("accounts");
       break;
     case "planning":

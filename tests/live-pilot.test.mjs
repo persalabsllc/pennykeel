@@ -64,8 +64,8 @@ async function fixture(t){
   const env={DB,PENNYKEEL_IDENTITY_KEY:key(),PENNYKEEL_LIVE_KEY:key(),PENNYKEEL_LIVE_ORIGIN:origin,
     PLAID_PRODUCTION_CLIENT_ID:'fake-client-id',PLAID_PRODUCTION_SECRET:'fake-client-secret',PLAID_PRODUCTION_FETCH:bank.fetch};
   let cookie='';
-  async function request(path,form){
-    const result=await api(new Request(origin+'/api/'+path,{method:form?'POST':'GET',headers:{origin,cookie,
+  async function request(path,form,extraHeaders={}){
+    const result=await api(new Request(origin+'/api/'+path,{method:form?'POST':'GET',headers:{origin,cookie,...extraHeaders,
       'content-type':'application/json'},body:form?JSON.stringify(form):undefined}),env);
     cookie=result.headers.get('set-cookie')?.split(';')[0]??cookie;
     assert.match(result.headers.get('cache-control'),/no-store/);
@@ -118,6 +118,18 @@ async function fixture(t){
   return {env,DB,bank,ok,denied,request,activate,link,enroll,snapshot};
 }
 
+test('a tab opened under a different member cannot load a workspace or update it after a sign-in change',async t=>{
+  const {request,env,bank}=await fixture(t);
+  const header={'x-pennykeel-member':crypto.randomUUID()};
+  for(const path of ['state','bank/feed','pilot','bank/update']) {
+    const result=await request(path,path==='bank/update'?{}:null,header);
+    assert.equal(result.status,401);
+    assert.deepEqual(Object.keys(result.data),['error']);
+  }
+  assert.equal((await request('state',null,{'x-pennykeel-member':env.PENNYKEEL_LIVE_MEMBER_ID})).status,200);
+  assert.deepEqual(bank.calls,[]);
+});
+
 test('only the allowlisted MFA account on the configured origin can consent to live Link',async t=>{
   const {env,bank,ok,denied,activate}=await fixture(t);
   const link=()=>denied('pilot/link',{consent:true},403);
@@ -155,7 +167,8 @@ test('Accounts shows the original setup deadline only while the invited member c
   const selected=await ok('pilot');
   assert.equal(selected.live.setupExpiresAt,deadline);
   assert.ok(render(selected).includes(local));
-  assert.match(render(selected),/refresh manually/);
+  assert.doesNotMatch(render(selected),/refresh manually/);
+  assert.match(render(selected),/automatically while you use the app/);
   const owner=env.PENNYKEEL_LIVE_MEMBER_ID;
   delete env.PENNYKEEL_LIVE_MEMBER_ID;
   assert.equal(Object.hasOwn((await ok('pilot')).live,'setupExpiresAt'),false);
@@ -315,9 +328,17 @@ test('incomplete reads neither replay old paychecks nor swallow new or reclassif
   delete state.feedCache.paydayBaseline;
   await saveWorkspace(env,DB,id,revision,state);
 
+  const saved = await feed();
+  t.mock.timers.tick(60000);
   bank.status='NOT_READY';
-  await ok('run',{});
-  assert.deepEqual((await feed()).payday.sources,[]);
+  const held=(await ok('run',{})).decision;
+  assert.equal(held.status,'hold');
+  assert.equal(held.forecast,null);
+  assert.equal(held.previewForecast,undefined);
+  const incomplete=await feed();
+  assert.equal(incomplete.historyStatus,'NOT_READY');
+  assert.equal(incomplete.asOf,saved.asOf);
+  assert.deepEqual(incomplete.payday.sources,saved.payday.sources);
   bank.status='HISTORICAL_UPDATE_COMPLETE';
   await ok('run',{});
   assert.deepEqual((await feed()).payday.newIds,[]);
@@ -549,6 +570,83 @@ test('a setup expiring in the middle of a refresh cannot become an active review
   await denied('pilot/start',start,409);
   assert.equal((await ok('pilot')).history,null);
   assert.ok(!bank.calls.includes('/accounts/balance/get'));
+});
+
+test('automatic imports are scoped, rate limited, and independent of starting a review',async t=>{
+  const {bank,ok,denied,link,env}=await fixture(t);
+  const {checking,savings}=await link();
+  const body={source:'live',primaryAccountId:checking};
+  await denied('bank/update',body,409);
+  await ok('pilot/select',{checking,savings:[savings],consent:true});
+  bank.calls.length=0;
+  for(const invalid of [{},{source:'sample',primaryAccountId:checking},{...body,primaryAccountId:savings}])
+    await denied('bank/update',invalid,409);
+  assert.deepEqual(bank.calls,[]);
+  bank.status='NOT_READY';
+  assert.deepEqual(await ok('bank/update',body),{ok:true});
+  assert.equal((await ok('pilot')).history,null);
+  assert.equal((await ok('plan')).status,'hold');
+  bank.calls.length=0;
+  await denied('bank/update',body,429);
+  assert.deepEqual(bank.calls,[]);
+  bank.status='HISTORICAL_UPDATE_COMPLETE';
+  t.mock.timers.tick(60000);
+  await ok('bank/update',body);
+  assert.ok(bank.calls.includes('/transactions/sync'));
+  assert.equal((await ok('plan')).status,'hold'); // setup still has a missing payday
+  bank.calls.length=0;
+  await ok('bank/update',body);
+  await ok('profile',profile);
+  assert.equal((await ok('plan')).status,'ready');
+  assert.deepEqual(bank.calls,[]);
+  assert.equal((await ok('pilot')).history,null);
+  await ok('pilot/start',start);
+  bank.calls.length=0;
+  t.mock.timers.tick(14*60000);
+  await ok('bank/update',body);
+  assert.deepEqual(bank.calls,[]);
+  t.mock.timers.tick(2*60000);
+  const stale=await ok('plan');
+  assert.equal(stale.previewOnly,true);
+  assert.equal(stale.safeToSpendCents,0);
+  bank.accounts[0].balances.available=2110;
+  await ok('bank/update',body);
+  assert.equal(bank.calls.filter(x=>x==='/accounts/balance/get').length,1);
+  assert.equal((await ok('plan')).availableCents,211000);
+  assert.equal((await ok('pilot')).history.daysReviewed,1);
+  t.mock.timers.tick(16*60000);
+  delete env.PENNYKEEL_LIVE_MEMBER_ID;
+  bank.calls.length=0;
+  await denied('bank/update',body,409);
+  assert.deepEqual(bank.calls,[]);
+});
+
+test('a failed automatic refresh keeps posted pay and retries without replaying it',async t=>{
+  const {bank,ok,enroll,env,denied}=await fixture(t);
+  await enroll();
+  bank.activity.push({...bank.debit,amount:-750,name:'Example Payroll',pending:false,transaction_id:'raw-provider-pay'});
+  await ok('pilot/start',start);
+  const {source,primaryAccountId}=(await ok('state')).planning;
+  const posted=await ok('bank/feed?source=live');
+  assert.equal(posted.payday.sources.length,1);
+  t.mock.timers.tick(16*60000);
+  env.PLAID_PRODUCTION_FETCH=async()=>{throw Error('offline');};
+  await ok('bank/update',{source,primaryAccountId});
+  const cached=await ok('bank/feed?source=live');
+  assert.equal(cached.connected,false);
+  assert.equal(cached.asOf,posted.asOf);
+  assert.deepEqual(cached.payday.sources,posted.payday.sources);
+  assert.equal((await ok('plan')).safeToSpendCents,0);
+  assert.equal((await ok('pilot')).history.latest.allowanceCents,null);
+  env.PLAID_PRODUCTION_FETCH=bank.fetch;
+  t.mock.timers.tick(60000);
+  await ok('bank/update',{source,primaryAccountId});
+  assert.deepEqual((await ok('bank/feed?source=live')).payday.newIds,[]);
+  assert.ok((await ok('plan')).observedAt);
+  await ok('pilot/erase',{confirm:true});
+  bank.calls.length=0;
+  await denied('bank/update',{source,primaryAccountId},409);
+  assert.deepEqual(bank.calls,[]);
 });
 
 test('a failed refresh withdraws cached advice until a successful read',async t=>{

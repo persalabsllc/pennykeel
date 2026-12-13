@@ -31,7 +31,7 @@ export function livePanel(pilot, user, {esc, action, nav, note, usd, mfaStatus})
   if (phase === "active")
     return panel("Your 60-day review is running. PennyKeel checks your bank once a day unless today’s review is already recorded. You still make all payments and transfers.",
       view() + action("sync", "Refresh balances & activity", "smallbtn secondary") + erase("Stop and erase review"),
-      note("If the balance or activity sync is over 15 minutes old, refresh before using your spending allowance."));
+      note("While you’re here, PennyKeel automatically updates balances and activity after 15 minutes. Spending guidance waits for current data."));
   if (!enabled && mfaStatus?.enabled)
     return panel("Two-step verification is on. Live enrollment is still unavailable for this login. Recheck after the server setup is complete.",
       action("retry", "Check enrollment again", "smallbtn secondary"));
@@ -46,7 +46,7 @@ export function livePanel(pilot, user, {esc, action, nav, note, usd, mfaStatus})
         month:"short", day:"numeric", hour:"numeric", minute:"2-digit", timeZoneName:"short",
       })
     : "within 24 hours of linking";
-  const reminder = note("Choose “Start 60-day review” " + deadline + " to turn on daily bank refreshes. Until then, refresh manually.");
+  const reminder = note("Choose “Start 60-day review” " + deadline + " to enable daily updates when the app is closed. Once you choose accounts, PennyKeel updates them automatically while you use the app.");
   if (phase === "choose")
     return panel("Bank linked. Choose the checking account you pay bills from and any savings accounts to include.",
       action("live-accounts", "Choose accounts", "btn") + erase("Disconnect bank"), reminder);
@@ -80,7 +80,7 @@ export function picker(accounts, {esc, usd}) {
     <fieldset><legend>Checking for bills</legend>${options(checking,true)}</fieldset>
     ${savings.length ? '<fieldset><legend>Savings · Optional</legend>' + options(savings,false) + '</fieldset>' : ""}
     <label class="check"><input type="checkbox" name="consent" value="yes" required>
-      I authorize PennyKeel to read balances and transactions from these accounts for planning. I’ll start the 60-day review separately.</label>
+      I authorize PennyKeel to read balances and transactions from these accounts and update them automatically while I use the app. I’ll start the 60-day review separately.</label>
     <p class="err" role="alert" data-form-error></p>
     <div class="actions"><button type="button" class="smallbtn secondary" data-action="close">Cancel</button>
       <button type="submit" class="btn">Use selected accounts</button></div>

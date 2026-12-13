@@ -7,17 +7,28 @@ const cadenceNames = {
 const scenarios = {expected:'Expected', stress:'Late & smaller', missed:'Missed check', none:'No income'};
 const compact = new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',notation:'compact',maximumFractionDigits:1});
 const amount = value => (value/100).toFixed(2);
+const simulations = new WeakMap();
+export const captureForecast = root => simulations.get(root)?.capture() ?? null;
+export function restoreForecast(root,data) {
+  if(data) simulations.get(root)?.restore(data);
+}
 
 // Use the same projection on both screens. Scenario inputs belong to this
 // view only. They are never serialized into the user's plan or into storage.
 export function forecastPage(plan,{intro,action,nav,section,note,entries,when,usd,esc}) {
-  const title=intro('90-day forecast',action('sync','Refresh bank data','smallbtn secondary') + action('settings','Plan settings'));
-  if(!plan?.forecast) {
+  const title=intro('90-day forecast',action('sync',plan?.source==='live'?'Check now':'Refresh bank data','smallbtn secondary') + action('settings','Plan settings'));
+  const preview=!!plan?.previewOnly || !plan?.forecast;
+  const f=preview?plan?.previewForecast:plan.forecast;
+  if(!f) {
     const reason=plan?.issues?.[0] || plan?.creditHoldReasons?.[0] || 'Confirm your checking account, next payday and budget first.';
     return title+section('Forecast on hold',note(reason)+nav('plan','Review your plan →')+(plan?.source ? '<div>'+nav('payday','Open payday manager →')+'</div>':''));
   }
-  const f=plan.forecast, pay=assumptions(f), pattern=f.pattern;
-  const extras=plan.savingsCents+plan.investingCents+plan.debtCents;
+  const pay=assumptions(f), pattern=f.pattern;
+  const extras=preview?0:plan.savingsCents+plan.investingCents+plan.debtCents;
+  const stamp=value=>esc(when(value,{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'}));
+  const notice=preview?`<p class="fc-caption fc-warning" role="status"><strong>What-if preview</strong> · Saved balance as of ${stamp(plan.observedAt)}.
+    Bank activity as of ${stamp(plan.providerUpdatedAt || plan.transactionsSyncedAt)}.
+    Recent changes may be missing. Spending guidance will return when your plan is current.</p>`:'';
   const basis=f.confirmPayday?'New payroll detected. Confirm the date of your next check in Payday manager.':pay.early?'Payroll may have arrived early. Check your next payday before including another deposit.':
     !pattern?'No clear payroll pattern yet. Enter an estimate to test a paycheck.':
     'Based on '+pattern.count+' posted checks. Median '+usd(pattern.amountCents)+
@@ -27,6 +38,7 @@ export function forecastPage(plan,{intro,action,nav,section,note,entries,when,us
   return title+`<div class="fc" data-forecast>
     <div class="fc-main stack">
       <section class="panel">
+        ${notice}
         <div class="fc-tabs" role="group" aria-label="Income scenarios">${tabs}</div>
         <p class="fc-caption" data-caption></p>
         <div class="fc-summary" aria-live="polite" aria-atomic="true" data-summary></div>
@@ -42,14 +54,14 @@ export function forecastPage(plan,{intro,action,nav,section,note,entries,when,us
     </div>
     <div class="stack fc-inputs">
       <section class="panel">
-        <h2>Can I spend it?</h2>
+        <h2>${preview?'Test a purchase':'Can I spend it?'}</h2>
         <div class="form"><label>Purchase today ($)
           <input type="number" inputmode="decimal" data-purchase min="0" max="1000000000" step=".01" placeholder="0.00">
         </label>
         ${extras?'<label class="check"><input data-include type="checkbox"> Also test '+usd(extras)+' in planned set-asides today</label>':''}
         </div>
         <p class="fc-check" data-check aria-live="polite"></p>
-        <div class="fc-foot">Your funded allowance through ${when(plan.periodEnd)} is ${usd(plan.safeToSpendCents)}. Simulated pay can’t increase it.</div>
+        ${preview?'':`<div class="fc-foot">Your funded allowance through ${when(plan.periodEnd)} is ${usd(plan.safeToSpendCents)}. Simulated pay can’t increase it.</div>`}
       </section>
       <section class="panel">
         <h2>Paycheck estimate</h2>
@@ -68,7 +80,7 @@ export function forecastPage(plan,{intro,action,nav,section,note,entries,when,us
       <summary>What the forecast includes</summary>
       <p>Starting cash of ${usd(f.openingCents)} reflects pending debits and collection payments. We reserve outstanding checks and overdue bills immediately, then subtract scheduled bills and daily living costs before adding that day’s estimated pay.</p>
       <p>Only bills on this checking account are included. One-time bills appear once. Monthly bills repeat at their recorded amounts. Verify variable bills and any changes in pay. Pay dates follow the calendar without holiday adjustments.</p>
-      <p>Future fun spending is excluded. You can test today’s purchase and any suggested savings, investment contributions and extra debt payments. No money moves.</p>
+      <p>Future fun spending is excluded. You can test today’s purchase${preview?'':' and any suggested savings, investment contributions and extra debt payments'}. No money moves.</p>
     </details>
   </div>`;
 }
@@ -99,10 +111,13 @@ function chart(result,cushion,when,usd) {
 }
 
 export function wireForecast(root,plan,{usd,when,line,esc}) {
-  const f=plan.forecast, original=assumptions(f);
+  const preview=!!plan.previewOnly || !plan.forecast;
+  const f=preview?plan.previewForecast:plan.forecast;
+  if(!f) return;
+  const original=assumptions(f);
   const q=sel=>root.querySelector(sel), pay=q('[data-pay]'), frequency=q('[data-frequency]'),
     purchase=q('[data-purchase]'), include=q('[data-include]'), slider=q('#fc-date'), buttons=root.querySelectorAll('[data-scenario]');
-  const extras=plan.savingsCents+plan.investingCents+plan.debtCents;
+  const extras=preview?0:plan.savingsCents+plan.investingCents+plan.debtCents;
   let scenario=original.amountCents?'expected':'none', previousScenario='expected', result=null;
   function inspect() {
     if(!result) return;
@@ -158,8 +173,9 @@ export function wireForecast(root,plan,{usd,when,line,esc}) {
       <p class="${breach?'fc-warning':''}">${esc(warning)}</p>`;
     const remaining=plan.safeToSpendCents-purchaseCents;
     const check=q('[data-check]');
-    check.classList.toggle('fc-warning',!!breach||remaining<0||!!plan.paydayReview);
-    check.textContent=breach?'Hold off. This scenario falls below your cushion on '+when(breach.date)+'.':
+    check.classList.toggle('fc-warning',preview||!!breach||remaining<0||!!plan.paydayReview);
+    check.textContent=preview?'What-if only. Spending guidance is on hold until your plan is current.':
+      breach?'Hold off. This scenario falls below your cushion on '+when(breach.date)+'.':
       plan.paydayReview?'Spending is on hold. Review your next payday in Payday manager.':
       remaining<0?'This is '+usd(-remaining)+' over your current allowance.':
       purchaseCents?'Fits this scenario. '+usd(Math.min(remaining,headroomCents))+' left within both limits.':
@@ -168,21 +184,50 @@ export function wireForecast(root,plan,{usd,when,line,esc}) {
     slider.value=series.indexOf(low);
     inspect();
   }
+  // A background update replaces the DOM. Carry over only user edits so
+  // untouched estimates still follow new posted pay and the latest plan.
+  let edited={};
+  simulations.set(root,{
+    capture() {
+      if(!Object.keys(edited).length) return null;
+      return {...edited,include:include?.checked?extras:0,
+        scenario:edited.scenario||edited.pay!==undefined?scenario:undefined,previousScenario};
+    },
+    restore(data) {
+      edited={...data};
+      purchase.value=data.purchase??'';
+      if(include) include.checked=!!extras && extras===data.include;
+      if(data.frequency!==undefined) frequency.value=data.frequency;
+      if(data.pay!==undefined) pay.value=data.pay;
+      if(data.scenario) scenario=data.scenario;
+      previousScenario=data.previousScenario;
+      update();
+      const i=result?.series.findIndex(d=>d.date===data.day);
+      if(i>=0) {slider.value=i;inspect();}
+    }
+  });
   for(const button of buttons) button.onclick=()=>{
+    edited.scenario=true;
     scenario=button.dataset.scenario;
     previousScenario=scenario==='none'?'expected':scenario;
     update();
   };
-  pay.oninput=()=>{if(scenario==='none' && Number(pay.value)>0) scenario=previousScenario;update();};
-  frequency.onchange=purchase.oninput=update;
-  if(include) include.onchange=update;
-  slider.oninput=inspect;
+  pay.oninput=()=>{
+    edited.pay=pay.value;
+    if(frequency.value!==original.cadence) edited.frequency=frequency.value;
+    if(scenario==='none' && Number(pay.value)>0) scenario=previousScenario;
+    update();
+  };
+  frequency.onchange=()=>{edited.frequency=frequency.value;update();};
+  purchase.oninput=()=>{edited.purchase=purchase.value;update();};
+  if(include) include.onchange=()=>{edited.include=true;update();};
+  slider.oninput=()=>{edited.day=result?.series[slider.value]?.date;inspect();};
   q('[data-plot]').onclick=e=>{
     const area=e.target.closest('.fc-area');
     if(!area||!result) return;
     const rect=area.getBoundingClientRect();
     slider.value=Math.round((e.clientX-rect.left)/rect.width*(result.series.length-1));
-    inspect();
+    slider.oninput();
   };
   q('[data-reset]').onclick=()=>{
     pay.value=original.amountCents?amount(original.amountCents):'';
@@ -191,6 +236,7 @@ export function wireForecast(root,plan,{usd,when,line,esc}) {
     if(include) include.checked=false;
     previousScenario='expected';
     scenario=original.amountCents?'expected':'none';
+    edited={};
     update();
   };
   update();

@@ -23,7 +23,7 @@ The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an e
 1. Open a sample household and review the cash that must stay in checking through payday. Change a bill, cushion or payday and recalculate.
 2. Inspect a suggested recurring bill and confirm the payee, due date and amount. Use a fictional bank event to observe a pending debit, a posted payment or a return. Check the monthly bill and activity views after each change.
 3. Open Credit and consent to the fictional monitor. Review the report date, then load a sample update to see a reported delinquency and collection. Verify, dispute or leave a collection for review. Disconnect to remove the sample projection.
-4. For an integration test, configure the Plaid Sandbox secrets and connect test accounts. Select a checking account, approve the planning inputs and refresh the feed. The sample and Plaid connections have separate sources.
+4. For an integration test, configure the Plaid Sandbox secrets and connect test accounts. Select a checking account and approve the planning inputs. Activity loads automatically. The sample and Plaid connections have separate sources.
 5. Open Forecast and compare a typical paycheck with a smaller late check, a missed check or no deposits. Try a purchase and include the suggested set-asides. Tap the chart or move the slider to check each day's math. Changes here are temporary and never initiate payments.
 
 ## Integrations

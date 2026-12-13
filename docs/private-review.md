@@ -25,22 +25,24 @@ Use a sample household with a ready plan. Choose **Review → Start practice rev
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
 ```
 
-5. Confirm that a second login cannot open production Link. On the enrolled login, use **Accounts → Live bank review** in a desktop browser with pop-ups enabled. Complete the bank's own sign-in. Share only the intended checking and savings accounts. The provider can return balances for every account shared at the bank. PennyKeel uses one selected USD checking account for bills, optional savings and up to 120 days of selected activity. Selection starts a separate plan with no sample bills. Setup expires 24 hours after linking. Background bank refreshes begin only after starting the review.
-6. Enter essential living costs, a cushion, the next expected payday, unpaid bills and outstanding checks. Refresh. Confirm the actual available balance, pending charges, bank history and bill matches against the bank or biller. The bank may take time to prepare historical transactions. Use **Accounts → Start 60-day review** once everything is accurate. Day 1 requires a fresh, complete plan. The household time zone is fixed for the duration.
+5. Confirm that a second login cannot open production Link. On the enrolled login, use **Accounts → Live bank review** in your browser. Complete the bank's own sign-in. Share only the intended checking and savings accounts. The provider can return balances for every account shared at the bank. PennyKeel uses one selected USD checking account for bills, optional savings and up to 120 days of selected activity. Selection starts a separate plan with no sample bills. Setup expires 24 hours after linking. After account selection, PennyKeel loads bank data automatically while the app is visible. The daily scheduled check requires a separate review start.
+6. Enter essential living costs, a cushion, the next expected payday, unpaid bills and outstanding checks. Confirm the actual available balance, pending charges, bank history and bill matches against the bank or biller. The bank may take time to prepare historical transactions. Use **Accounts → Start 60-day review** once everything is accurate. Day 1 requires a fresh, complete plan. The household time zone is fixed for the duration.
 
 ## What to measure
 
-The daily job is scheduled for 09:00 UTC. The private review runs independently of the sample queue. Check deployment logs for successful cron requests and the **Review** screen for gaps. A manual refresh can fill today's entry. An outage can leave a missed day. PennyKeel never fills a past day with a later balance. After 15 minutes the current spending plan needs fresh data. A provider transaction update older than 48 hours, missing balance or incomplete history puts the live plan on hold.
+The daily job is scheduled for 09:00 UTC. The private review runs independently of the sample queue. Check deployment logs for successful cron requests and the **Review** screen for gaps. Opening the app also updates stale or missing data. A successful check can fill today's entry. A household can choose **Check now** to request an extra update. An outage can leave a missed day. PennyKeel never fills a past day with a later balance. After 15 minutes the current spending plan needs fresh data. A provider transaction update older than 48 hours, missing balance or incomplete history puts the live plan on hold.
 
 | When | Review |
 | --- | --- |
 | Day 1 | Compare balances and every known commitment. Record any missing reserve or double count. |
-| First two paydays | Open Plan → Payday manager after a refresh. Verify each new deposit, confirm the next expected date and compare the cash split with actual obligations. Flag a projected check counted as spendable, or a deposit counted twice. |
+| First two paydays | Open Plan → Payday manager. Verify each new deposit, confirm the next expected date and compare the cash split with actual obligations. Flag a projected check counted as spendable, or a deposit counted twice. |
 | Each week | Review missing days, holds, duplicate or missed bill matches, and the largest balance differences. Confirm the biller credited each payment. |
 | Day 30 | Review the first month-end and recurring bill rollover. Record changes and dates before tuning the rules. |
 | Day 60 | Compare first and second month results. Treat any unsafe allowance, missed essential bill or duplicate payment suggestion as a release blocker. |
 
-The comparison uses the first valid projected close for each day and the next day’s first fresh available balance. Overnight activity can affect the difference. The average absolute difference measures the size of misses across valid pairs. There are at most 59 pairs. A recorded spending allowance is historical. Always open Plan and refresh before relying on a current figure.
+The comparison uses the first valid projected close for each day and the next day’s first fresh available balance. Overnight activity can affect the difference. The average absolute difference measures the size of misses across valid pairs. There are at most 59 pairs. A recorded spending allowance is historical. Open Plan and wait for current guidance before using a figure.
+
+Saved paychecks and transactions stay visible while new data loads. If only the age of a complete snapshot prevents guidance, Forecast offers a labeled what-if preview. This preview cannot authorize spending or supply a daily forecast. Incomplete updates retry after 1, 2, 5 and then 15 minutes while the app is visible. Returning to the app rechecks the timer. Each automatic update rechecks the member, funding source, account and current data before it contacts the bank. It cannot enroll a member in a review or request an AI analysis.
 
 ## Stop, retention and recovery
 

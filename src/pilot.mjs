@@ -80,11 +80,18 @@ export async function liveInputs(env,id,state,refresh,now) {
       checkWindow(state);
       assertThat(balances.length===ids.size,409,'An account is unavailable. Refresh your connection.');
       state.accounts=balances;
-      const prior=state.feedCache?.choices||{};
-      const choices=Object.fromEntries(data.transactions.filter(t=>prior[t.id]).map(t=>[t.id,prior[t.id]]));
-      state.feedCache={meta:{as_of:data.asOf,provider_updated_at:data.providerUpdatedAt,history_status:data.historyStatus},
-        rows:data.transactions,choices,paydayIds:previous?.paydayIds||[],
-        paydayBaseline:lastCompletePaydays(previous,p.primaryAccountId,state.profile.timeZone)};
+      // A bank can temporarily return an empty, incomplete stream on a
+      // subsequent poll. Preserve the original data timestamps and matches,
+      // but mark the history incomplete so the snapshot cannot authorize advice.
+      const paydayBaseline=lastCompletePaydays(previous,p.primaryAccountId,state.profile.timeZone);
+      if(data.historyStatus!==completeHistory && !data.transactions.length && previous?.rows?.length) {
+        state.feedCache={...previous,paydayBaseline,meta:{...previous.meta,history_status:data.historyStatus}};
+      } else {
+        const prior=previous?.choices||{};
+        const choices=Object.fromEntries(data.transactions.filter(t=>prior[t.id]).map(t=>[t.id,prior[t.id]]));
+        state.feedCache={meta:{as_of:data.asOf,provider_updated_at:data.providerUpdatedAt,history_status:data.historyStatus},
+          rows:data.transactions,choices,paydayIds:previous?.paydayIds||[],paydayBaseline};
+      }
       delete state.readFailed;
     } catch(error) {
       checkWindow(state);

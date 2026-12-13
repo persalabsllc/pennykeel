@@ -68,21 +68,29 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
   const matches=feed?.matches||[], byBill=new Map(matches.map(m=>[m.billId,m]));
   const trends=costTrends(feed?.transactions||[],primary?.id,today,matches,bills);
   const daily=dollarsKnown(p.essentialsCents)?p.essentialsCents/p.horizonDays:trends.essentialsPerDay;
-  const issues=[];
-  if(source==='live' && state.readFailed) issues.push('The last bank refresh failed. Review the connection in Accounts and retry.');
-  else if(!source || !primary || !feed?.connected) issues.push('Select and connect a checking account for this plan.');
-  if(!Number.isSafeInteger(primary?.availableCents) || !fresh(primary?.observedAt,now)) issues.push('Refresh the available checking balance.');
-  if((source==='plaid'||source==='live') && (!feed?.asOf || !fresh(feed.asOf,now))) issues.push('Sync recent transactions before relying on matched payments.');
-  if((source==='plaid'||source==='live') && !['HISTORICAL_UPDATE_COMPLETE','INITIAL_UPDATE_COMPLETE'].includes(feed?.historyStatus)) issues.push('Wait for the bank to finish its first transaction update.');
-  if((source==='plaid'||source==='live') && feed?.providerUpdatedAt) {
-    const age=Date.parse(now)-Date.parse(feed.providerUpdatedAt);
-    if(!Number.isFinite(age) || age < -60000 || age > 48*3600000) issues.push('Your bank’s transaction history needs a more recent provider update.');
+  const issues=[], recency=[];
+  // A known older observation can still drive a what-if. Missing, invalid or
+  // future timestamps are hard holds, just like incomplete bank history.
+  function checkAge(stamp,message,limit=15*60000,skew=1000) {
+    const age=Date.parse(now)-Date.parse(stamp);
+    if(!Number.isFinite(age) || age < -skew) issues.push(message);
+    else if(age>limit) recency.push(message);
   }
+  if(source==='live' && state.readFailed) issues.push('The last bank update failed. If this continues, check your connection in Accounts.');
+  else if(!source || !primary || !feed?.connected) issues.push('Select and connect a checking account for this plan.');
+  checkAge(Number.isSafeInteger(primary?.availableCents)?primary.observedAt:null,'Waiting for a current checking balance.');
+  if(source==='plaid'||source==='live') checkAge(feed?.asOf,'Waiting for recent transactions to verify payment matches.');
+  if(source==='plaid' && feed?.historyStatus!=='HISTORICAL_UPDATE_COMPLETE') issues.push('Waiting for the first transaction update from your bank.');
+  if((source==='plaid'||source==='live') && feed?.providerUpdatedAt)
+    checkAge(feed.providerUpdatedAt,'Waiting for a newer transaction update from your bank.',48*3600000,60000);
+  if(source==='live' && feed?.connected && (feed.source!==source || feed.payday?.accountId!==primary?.id ||
+    feed.payday?.through!==today || !Array.isArray(feed.transactions) || !Array.isArray(feed.payday?.newIds)))
+    issues.push('Waiting for a matching update for this checking account.');
   if(!validPayday) issues.push('Confirm your next expected payday.');
   if(daily===null || !dollarsKnown(p.cushionCents)) issues.push('Confirm essential spending and a checking cushion.');
   if((source==='plaid'||source==='live') && !planning.confirmed) issues.push('Confirm the bills and account selection for this plan.');
   if(source==='live' && (!feed?.providerUpdatedAt || feed.historyStatus!=='HISTORICAL_UPDATE_COMPLETE'))
-    issues.push('Wait for a complete bank history and a verified provider update before relying on this plan.');
+    issues.push('Waiting for your bank’s complete, verified transaction history.');
   const creditFlags=credit?.connected && (source==='sample'?credit.mode==='demo':source==='plaid'&&credit.mode!=='demo')
     ? (credit.flags||[]).map(f=>({...f,suggestedCents:0})):[];
   const amountAvailable=primary?.availableCents??null;
@@ -167,16 +175,19 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
   const hasSavings=savingBalances.length>0 && savingBalances.every(a=>dollarsKnown(a.availableCents)&&fresh(a.observedAt,now));
   const totalSaved=hasSavings?savingBalances.reduce((sum,a)=>sum+a.availableCents,0):0;
   const target=(p.cushionCents??0)+(daily??0)*30*({stability:3,balanced:2,growth:1}[p.goal]||3);
-  const forecast=issues.length || creditHoldReasons.length ? null : cashCalendar({
+  const calendar=issues.length || creditHoldReasons.length ? null : cashCalendar({
     today,openingCents,nextPayday:payday,cushionCents:p.cushionCents,obligations,essentials,
     transactions:feed.transactions||[],accountId:primary.id
   });
   // Forecasts can only reduce the allocation from already-available funds.
   // With no reliable pattern the short-term reserve still applies in full.
   const newPay=!!feed?.payday?.newIds?.length;
-  if(forecast && newPay) forecast.confirmPayday=true;
-  const pay=forecast && assumptions(forecast);
-  const stress=pay?.amountCents ? simulate(forecast,{...pay,scenario:'stress'}) : null;
+  if(calendar && newPay) calendar.confirmPayday=true;
+  const pay=calendar && assumptions(calendar);
+  // Keep the preview separate from all funded decisions and review snapshots.
+  const forecast=recency.length ? null : calendar;
+  issues.push(...recency);
+  const stress=forecast && pay.amountCents ? simulate(forecast,{...pay,scenario:'stress'}) : null;
   const safeBase=forecast&&!pay.early?Math.max(0,Math.min(protectedSurplus,stress?.headroomCents??Infinity)):0;
   const futureReserveCents=stress?Math.max(0,protectedSurplus-safeBase):0;
   const eligibleCredit=creditFlags.filter(f=>{
@@ -202,11 +213,12 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
   for(const a of [...actions].sort((a,b)=>(a.priority==='essential'?0:1)-(b.priority==='essential'?0:1)||a.dueDate.localeCompare(b.dueDate))) {
     if(a.decision!=='pay') continue;
     if(issues.length || a.dueDate>end || a.reservedCents>budget || (surplus<0 && a.priority!=='essential')) {
-      a.decision='wait';a.reason=issues.length?'Update missing or stale information before paying.':
+      a.decision='wait';a.reason=issues.length?'Payment guidance is on hold until your plan is current.':
         a.dueDate>end?'Recheck this bill on payday. Allow time for the payment to arrive.':'Protected cash is insufficient for this payment.';
     } else budget-=a.reservedCents;
   }
   const plan={source,status:issues.length?'hold':'ready',engine:'policy',asOf:now,observedAt:primary?.observedAt??null,periodEnd:end,month,providerUpdatedAt:feed?.providerUpdatedAt??null,transactionsSyncedAt:feed?.asOf??null,
+    ...(calendar && !forecast && source==='live' ? {previewOnly:true,previewForecast:calendar} : {}),
     forecast,protectThrough,delayDays:PAY_DELAY_DAYS,futureReserveCents,paydayReview:newPay||!!pay?.early,
     stressLow:stress?{date:stress.low.date,amountCents:stress.low.lowCents,firstBreach:stress.breach?.date??null}:null,
     availableCents:amountAvailable,cushionCents:p.cushionCents,essentialsCents:daily===null?null:essentials(protectThrough),
