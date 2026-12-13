@@ -351,6 +351,7 @@ const visibleBills = () =>
     )
     .sort((a, b) => String(a.dueDate).localeCompare(b.dueDate));
 const matches = () => new Map((bank?.matches || []).map((m) => [m.billId, m]));
+const billDate = (b) => when(b.dueDate, {month:"short", day:"numeric", year:"numeric"});
 const accountName = (id) =>
   [...(state?.accounts || []), ...(plaid?.accounts || [])].find(
     (a) => a.id === id,
@@ -366,7 +367,8 @@ function billPage() {
   const register = list(
     bills.map((b) => {
       const m = lookup.get(b.id);
-      return `<li class="row"><div><h3>${esc(b.label)}</h3><span class="small">${esc(when(b.dueDate))} · ${esc(m?.status === "matched" ? "Observed paid" : m?.status === "returned" ? "Check with biller" : statuses[b.status] || b.status)}</span>${m ? badge(evidence[m.status] || "Needs review") : ""}</div><div class="amount-side"><strong>${usd(b.amountCents)}</strong>${action("bill", "Review bill", "quiet", idAttr(b.id))}</div></li>`;
+      const status = m?.status === "matched" ? "Observed paid" : m?.status === "returned" ? "Check with biller" : statuses[b.status] || b.status;
+      return `<li class="row"><div><h3>${esc(b.label)}</h3><span class="small">${esc(billDate(b))} · ${b.templateId ? "Monthly" : "One time"}</span><span class="small">${esc(status)}</span>${m ? badge(evidence[m.status] || "Needs review") : ""}</div><div class="amount-side bill-actions"><strong>${usd(b.amountCents)}</strong>${action("bill", "Review bill", "quiet", idAttr(b.id))}</div></li>`;
     }),
     "Add the first bill you want to track.",
   );
@@ -459,6 +461,36 @@ function evidenceHtml(b) {
     .join("");
   return `<div class="inset"><h3>Bank evidence</h3>${badge(evidence[m.status] || "Needs review")}${line("Posted toward this bill", usd(m.postedCents))}${line("Pending", usd(m.pendingCents))}${line("Still owed in this register", usd(m.remainingCents))}${observed ? '<ul class="evidence-list">' + observed + "</ul>" : ""}${reviews ? '<p class="small">Choose a transaction only if it belongs to this bill.</p><ul class="evidence-list">' + reviews + "</ul>" : ""}<p class="small muted">A posted match tracks cash leaving checking. Your biller can confirm how it applied the payment.</p></div>`;
 }
+function billRemoval(b) {
+  const match = matches().get(b.id);
+  if (match && match.status !== "open") {
+    return '<p class="bill-removal small muted">This bill has associated bank activity. PennyKeel keeps it in the register to preserve the payment history.</p>';
+  }
+  return `<div class="bill-removal">${action("delete-bill", "Delete bill", "quiet danger")}</div>`;
+}
+function deletionConfirmation(b) {
+  const scope = b.templateId
+    ? "Only this entry will be removed. Your monthly schedule and other bills will stay in place."
+    : "This one-time bill will be removed from your plan and forecast.";
+  return `<form id="delete-bill" class="form" ${idAttr(b.id)} hidden>
+    <div class="inset">
+      <h3>${esc(b.label)}</h3>
+      ${line("Due", billDate(b))}${line("Amount", usd(b.amountCents))}${line("Status", statuses[b.status])}
+    </div>
+    <p>${scope}</p>
+    <p class="small muted">Deleting a bill in PennyKeel won’t cancel a payment, change what you owe or erase bank transactions.</p>
+    ${err}
+    <div class="actions">${action("keep-bill", "Keep bill", "btn secondary")}<button type="submit" class="btn destructive">Delete bill</button></div>
+  </form>`;
+}
+function toggleBillDeletion(removing) {
+  // Keep the editor intact so cancelling the confirmation preserves unsaved edits.
+  editor.querySelector("[data-bill-details]").hidden = removing;
+  editor.querySelector("#delete-bill").hidden = !removing;
+  editor.querySelector("#dialog-title").textContent = removing ? "Delete this bill?" : "Bill details";
+  editor.querySelector(removing ? '[data-action="keep-bill"]' : '[data-action="delete-bill"]').focus();
+  if (removing) editor.scrollTop = 0;
+}
 function showBill(id, candidate = null, creditAccount = null) {
   const existing = (state.bills || []).find((x) => x.id === id);
   if (!source()) {
@@ -494,7 +526,8 @@ function showBill(id, candidate = null, creditAccount = null) {
       : candidate
         ? "Confirm recurring bill"
         : "Add a bill",
-    `${existing ? evidenceHtml(b) : ""}${creditAccount ? note("Enter the amount currently due and the due date from your creditor’s statement. This links the credit flag to the bill.") : ""}${candidate ? note("Observed about monthly. Last seen " + when(candidate.lastDate) + ". Confirm the due date from your biller.") : ""}<form id="bill" class="form" ${idAttr(existing?.id || "")} data-credit="${esc(creditAccount?.id || b.creditAccountId || "")}"><label>Bill name<input name="label" maxlength="90" value="${esc(b.label)}" required></label><div class="twocol">${moneyField("amount", "Bill amount ($)", b.amountCents)}${dateField("dueDate", "Due date", b.dueDate)}</div>${frequency}<label>Priority<select name="priority">${entries(priorities, b.priority)}</select></label><details class="more"><summary>Bank matching details</summary><label>Merchant as it appears at your bank<input name="merchant" maxlength="160" value="${esc(b.bankMerchant)}"></label><label>Account for matching<select name="account">${entries({ "": "Choose an account", ...available }, b.bankAccountId || "")}</select></label></details><label>Payment status you know<select name="status">${entries(statuses, b.status)}</select></label>${check("verified", "I checked the amount and due date.", !!b.verified)}${check("reflected", "The available bank balance already reflects this payment.", !!b.reflected)}${btns(existing ? "Save changes" : "Add to my bills")}</form>`,
+    `<div data-bill-details>${existing ? evidenceHtml(b) : ""}${creditAccount ? note("Enter the amount currently due and the due date from your creditor’s statement. This links the credit flag to the bill.") : ""}${candidate ? note("Observed about monthly. Last seen " + when(candidate.lastDate) + ". Confirm the due date from your biller.") : ""}<form id="bill" class="form" ${idAttr(existing?.id || "")} data-credit="${esc(creditAccount?.id || b.creditAccountId || "")}"><label>Bill name<input name="label" maxlength="90" value="${esc(b.label)}" required></label><div class="twocol">${moneyField("amount", "Bill amount ($)", b.amountCents)}${dateField("dueDate", "Due date", b.dueDate)}</div>${frequency}<label>Priority<select name="priority">${entries(priorities, b.priority)}</select></label><details class="more"><summary>Bank matching details</summary><label>Merchant as it appears at your bank<input name="merchant" maxlength="160" value="${esc(b.bankMerchant)}"></label><label>Account for matching<select name="account">${entries({ "": "Choose an account", ...available }, b.bankAccountId || "")}</select></label></details><label>Payment status you know<select name="status">${entries(statuses, b.status)}</select></label>${check("verified", "I checked the amount and due date.", !!b.verified)}${check("reflected", "The available bank balance already reflects this payment.", !!b.reflected)}${btns(existing ? "Save changes" : "Add to my bills")}</form>
+    ${existing ? billRemoval(b) : ""}</div>${existing ? deletionConfirmation(b) : ""}`,
   );
 }
 function templateDialog(id) {
@@ -1084,6 +1117,8 @@ const commands = {
   settings: settingsDialog,
   "new-bill": () => showBill(),
   bill: (b) => showBill(b.dataset.id),
+  "delete-bill": () => toggleBillDeletion(true),
+  "keep-bill": () => toggleBillDeletion(false),
   template: (b) => templateDialog(b.dataset.id),
   candidate: (b) => {
     const c = bank?.candidates?.find((x) => x.id === b.dataset.id);
@@ -1292,6 +1327,19 @@ async function saveForm(form) {
         "Plan settings saved.",
       );
       break;
+    case "delete-bill": {
+      const saved = state.bills.find(b => b.id === id);
+      if (!saved) throw Error("This bill changed. Reload the register and check it again.");
+      const {label, amountCents, dueDate, status, reflected} = saved;
+      await mutate("bills", {id, remove:true, expected:{label, amountCents, dueDate, status, reflected}});
+      // A one-time entry can have masked an installment with the same name and date.
+      const replacement = !saved.templateId && visibleBills().some(b => b.templateId && b.dueDate === dueDate &&
+        b.label.trim().toLowerCase() === label.trim().toLowerCase());
+      announce(replacement
+        ? "One-time bill deleted. Your monthly schedule still has a bill for that date."
+        : `Deleted ${label} due ${billDate(saved)}.`);
+      break;
+    }
     case "bill": {
       const old = state.bills.find((b) => b.id === id);
       const monthly = !old && get("recurrence") === "monthly";

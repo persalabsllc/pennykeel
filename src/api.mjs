@@ -113,6 +113,12 @@ function updateBill(state,f) {
   assertThat(!previous || !state.receipts?.some(r=>r.billId===previous.id),409,'A historical receipt is attached to this bill.');
   if(f.remove===true) {
     assertThat(previous,400,'Select a bill to remove.');
+    // Another tab can edit a bill without changing its ID while confirmation is open.
+    if (f.expected !== undefined) {
+      assertThat(f.expected && ['label','amountCents','dueDate','status','reflected'].every(
+        key => previous[key] === f.expected[key]),409,
+        'This bill changed. Reload the register and check it again before deleting.');
+    }
     if(previous.templateId) {
       state.skippedRecurringIds ||= [];
       state.skippedRecurringIds.push(previous.id);
@@ -380,7 +386,7 @@ async function dispatch(request,env) {
     case '/api/templates': {
       const {feed}=await planningInputs(env,user.id,state,{now});
       state.evidenceBillIds=(feed?.matches||[]).filter(m=>m.status!=='open').map(m=>m.billId);
-      if(f.remove) assertThat(!state.evidenceBillIds.includes(f.id),409,'A bank observation is attached to this occurrence.');
+      if(f.remove) assertThat(!state.evidenceBillIds.includes(f.id),409,'This bill has associated bank activity and cannot be deleted. Refresh the register to review it.');
       message=path==='/api/templates'?updateTemplate(state,f,now,false):f.recurrence==='monthly'?updateTemplate(state,f,now,true):updateBill(state,f);
       delete state.evidenceBillIds;break;
     }

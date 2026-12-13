@@ -149,6 +149,25 @@ test('monthly sources, due date corrections and variable statement verification 
   await good(send('bills',{id:row.id,remove:true}));
   assert.ok(!(await good(send('state'))).bills.some(b=>b.id===row.id));
 });
+test('deleting a one-time bill requires the right household and rejects a stale confirmation',async t=>{
+  const env=lab(t),{send,connected}=await setup(env);
+  const other=await signup(env,'elsewhere@example.invalid');
+  const dueDate=connected.bills[0].dueDate;
+  const bill={label:'Utility adjustment',amountCents:5081,dueDate,priority:'normal',status:'open',reflected:false,verified:true};
+  const created=await good(send('bills',bill));
+  const saved=created.bills.find(b=>b.label===bill.label);
+  const removal={id:saved.id,remove:true,expected:bill};
+  assert.equal((await request(env,'bills',{cookie:other.cookie,body:removal})).status,404);
+  const updated={...saved,status:'scheduled'};
+  await good(send('bills',updated));
+  assert.equal((await send('bills',removal)).status,409);
+  assert.equal((await good(send('state'))).bills.find(b=>b.id===saved.id).status,'scheduled');
+  const deleted=await good(send('bills',{...removal,expected:updated}));
+  assert.deepEqual(deleted.bills,connected.bills);
+  assert.equal(deleted.decision.billsReservedCents,created.decision.billsReservedCents-bill.amountCents);
+  assert.equal((await send('bills',removal)).status,404);
+  assert.deepEqual((await good(send('state'))).bills,connected.bills);
+});
 test('subscription expiry preserves consent withdrawals and blocks new advice',async t=>{
   const env=lab(t),{send}=await setup(env);
   env.REQUIRE_TEST_SUBSCRIPTION='1';

@@ -193,6 +193,33 @@ test('fresh live data is required to start, rechecks update one summary and keep
     assert.equal(await DB.prepare('SELECT count(*) AS n FROM '+table).first('n'),0);
 });
 
+test('deleting one live monthly bill updates reserves and keeps other months after reload and sync',async t=>{
+  const {ok,bank,enroll}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  const before=await ok('bills',{label:'Equipment loan',amountCents:25700,dueDate:'2027-03-07',
+    recurrence:'monthly',amountMode:'fixed',priority:'essential',verified:true,status:'open',reflected:false});
+  const [march,april]=before.bills;
+  assert.equal(march.occurrenceMonth,'2027-03');
+  assert.equal(april.occurrenceMonth,'2027-04');
+  assert.equal(before.decision.billsReservedCents,25700);
+  const dueDates=plan=>plan.forecast.days.filter(d=>d.billsCents>0).map(d=>d.date);
+  assert.deepEqual(dueDates(before.decision),['2027-03-07','2027-04-07','2027-05-07']);
+  bank.calls.length=0;
+  const removed=await ok('bills',{id:march.id,remove:true});
+  const reloaded=await ok('state');
+  assert.deepEqual(bank.calls,[]);
+  const refreshed=await ok('run',{});
+  for(const state of [removed,reloaded,refreshed]){
+    assert.deepEqual(state.bills,[april]);
+    assert.deepEqual(state.billTemplates,before.billTemplates);
+    assert.deepEqual(state.decision.actions.map(a=>a.billId),[april.id]);
+    assert.equal(state.decision.billsReservedCents,0);
+    assert.deepEqual(dueDates(state.decision),['2027-04-07','2027-05-07']);
+  }
+  assert.equal((await ok('pilot')).live.phase,'active');
+});
+
 test('live matching protects pending bills, recognizes posting and pauses spending on stale reads',async t=>{
   const {env,ok,denied,bank,enroll,snapshot}=await fixture(t);
   const [code]=await enroll();
@@ -209,11 +236,15 @@ test('live matching protects pending bills, recognizes posting and pauses spendi
   assert.equal(plan.actions[0].decision,'wait');
   assert.equal(plan.billsReservedCents,1525);
   assert.equal(plan.pendingOutflowCents,0);
+  const removal={id:plan.actions[0].billId,remove:true};
+  await denied('bills',removal,409);
   bank.debit.pending=false;
   bank.accounts[0].balances.available-=bank.debit.amount;
   const {decision}=await ok('run',{});
   assert.equal(decision.actions[0].status,'matched');
   assert.equal(decision.billsReservedCents,0);
+  await denied('bills',removal,409);
+  assert.equal((await ok('state')).bills[0].id,removal.id);
   assert.equal((await ok('bank/feed?source=live')).matches[0].creditorConfirmed,false);
   assert.equal((await ok('pilot')).history.latest.matched,1);
   bank.stale=true;

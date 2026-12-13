@@ -806,6 +806,35 @@ dialog .actions {
 .danger {
   color: #90492d;
 }
+.bill-removal {
+  border-top: 1px solid var(--line);
+  margin: 1.25rem 0 0;
+  padding-top: .75rem;
+}
+.bill-removal .quiet {
+  min-height: 44px;
+}
+.btn.destructive {
+  background: #933d24;
+  border-color: #933d24;
+}
+#delete-bill {
+  grid-template-columns: minmax(0, 1fr);
+}
+#delete-bill .inset {
+  margin: 0;
+}
+#delete-bill .value-line {
+  gap: .6rem;
+  font-variant-numeric: tabular-nums;
+  font-size: .94rem;
+}
+#delete-bill .value-line strong {
+  text-align: right;
+}
+#delete-bill .actions > button {
+  flex: 1 0 auto;
+}
 .dialog-close {
   float: right;
 }
@@ -1144,7 +1173,7 @@ dialog .actions {
   .bar .mode {
     font-size: 0.67rem;
   }
-  .amount-side {
+  .amount-side:not(.bill-actions) {
     flex-shrink: 1;
   }
 }
