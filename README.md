@@ -37,7 +37,7 @@ The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an e
 | Payday manager | Open Plan → Payday manager to review likely posted pay by source and confirm the next expected date. During a live review, newly detected pay pauses extras until reviewed. Test one low or median check in Forecast without changing actual funding. |
 | Planning | Integer-cent reserve checks, payroll pattern detection, a 90-day cash forecast and temporary purchase simulations. See [Planning rules](docs/decision-engine.md). |
 | Credit | Fictional opt-in enrollment and reports with periodic refresh, account alerts and revocation. A typed data boundary supports development of the approved bureau integration. See [Credit provider selection and requirements](docs/credit-partner.md). |
-| AI | Optional server-side configuration for additional advisory review. The default engine runs locally and is labeled in the app. |
+| AI briefing | The invited member can request a one-time explanation of a current plan on the Plan page. Choose today’s priorities, spending room or payday risk. [Setup and privacy](docs/decision-engine.md#ai-briefing) |
 | Account billing | Optional Stripe test-mode billing infrastructure. See [Test configuration](docs/billing.md). |
 | Deployment | Local SQLite server and a Cloudflare Worker entry point with D1. See [Pilot and deployment](docs/production.md). |
 

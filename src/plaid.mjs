@@ -1,5 +1,4 @@
-import { decide } from './model.mjs';
-import { emptyAllocation } from './engine.mjs';
+import { calculate, emptyAllocation } from './engine.mjs';
 import { getSnapshot } from './store.mjs';
 
 // Tenant-scoped, read-only Plaid Sandbox adapter. The dispatcher authenticates
@@ -204,7 +203,7 @@ async function linkedPreview(env,row,body) {
   const facts={profile:state.profile,accounts:[mapAccount(source,'checking'),...accounts
     .filter(a=>a.subtype==='savings' && a.currency==='USD').map(a=>mapAccount(a,'savings'))],
     bills,mandate:{enabled:false,billIds:[],limitCents:0,allowSavings:true,allowInvesting:true,allowFun:true}};
-  const decision=await decide(facts,now,env);
+  const decision=calculate(facts,now);
   const latest=await getSnapshot(env.DB,row.owner_id);
   if (latest.revision!==revision) return hold('The household plan changed during review. Reconfirm the current bills and expenses.');
   return {...basis,decision:{...decision,actions:decision.actions.map(action=>({...action,executionEligible:false,

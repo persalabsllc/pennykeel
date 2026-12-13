@@ -37,31 +37,111 @@ async function setup(env,scenario='steady') {
   const connected=await good(send('connect',{scenario,consent:true}));
   return {...member,send,connected};
 }
-test('one-click demo stays local and a personal account can review the same sample bills',async t=>{
+function responseWith(reply) {
+  return Response.json({status:'completed',output:[{type:'message',role:'assistant',
+    content:[{type:'output_text',text:JSON.stringify(reply)}]}]});
+}
+test('routine plan checks never call the model, and a demo or uninvited member cannot request one',async t=>{
   const env=lab(t);
-  let calls=0;
   env.OPENAI_API_KEY='test-key';
-  env.FETCH=async(url, options)=>{
-    assert.equal(url,'https://api.openai.com/v1/responses');
-    const request=JSON.parse(options.body);
-    assert.equal(request.model,'gpt-5.4-mini');
-    calls++;
-    return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[
-      {type:'output_text',text:JSON.stringify({pay:[],savingsCents:0,investingCents:0,funCents:0,reason:'Retain cash.'})}
-    ]}]});
-  };
+  env.FETCH=t.mock.fn(async()=>{throw Error('Unexpected model request');});
   for(const disposable of [true,false]) {
     const email=disposable?'sample-'+crypto.randomUUID()+'@example.invalid':'personal@example.test';
     const {cookie,user}=await signup(env,email);
+    if(disposable) env.PENNYKEEL_LIVE_MEMBER_ID=user.id;
     await good(request(env,'profile',{cookie,body:profile}));
     await good(request(env,'connect',{cookie,body:{scenario:'steady',consent:true}}));
     for(const automatic of [false,true]) {
-      const before=calls;
-      const {decision}=await runForTenant(env,user.id,{automatic});
-      assert.equal(calls-before,disposable?0:1);
-      assert.equal(decision.engine,disposable?'policy':'model');
+      assert.equal((await runForTenant(env,user.id,{automatic})).decision.engine,'policy');
     }
+    assert.equal((await good(request(env,'state',{cookie}))).analyst,undefined);
+    const denied=await request(env,'analyst',{cookie,headers:{'X-PennyKeel-Member':user.id},
+      body:{consent:true,focus:'today',source:'sample',snapshot:'forged'}});
+    assert.equal(denied.status,403);
   }
+  assert.equal(env.FETCH.mock.callCount(),0);
+});
+
+async function analystFixture(t) {
+  const env=lab(t);
+  const {cookie,user,send}=await setup(env);
+  env.PENNYKEEL_LIVE_MEMBER_ID=user.id;
+  const {analyst}=await good(send('state'));
+  assert.equal(analyst.status,'unconfigured');
+  env.OPENAI_API_KEY='fixture-only';
+  const before=await good(send('state'));
+  assert.equal(before.analyst.status,'ready');
+  const headers={'X-PennyKeel-Member':user.id};
+  const body={consent:true,source:'sample',focus:'spending',snapshot:before.analyst.snapshot};
+  const ask=(changes={},extra={})=>request(env,'analyst',{cookie,headers,body:{...body,...changes},...extra});
+  return {env,ask,send,body,before};
+}
+test('a signed-in pilot member can review this plan once per confirmation, with bounded API use',async t=>{
+  const {env,ask,send,body,before}=await analystFixture(t);
+  let sent;
+  env.FETCH=t.mock.fn(async(url,options)=>{
+    sent={url,options,request:JSON.parse(options.body)};
+    return responseWith({summary:'Your cushion is {cushion}.',watch:'Review pending bills before payday.'});
+  });
+  assert.equal((await ask({},{headers:{}})).status,401);
+  assert.equal((await ask({},{from:'https://elsewhere.example'})).status,403);
+  assert.equal((await ask({source:'live'})).status,409);
+  assert.equal((await ask({consent:'yes'})).status,400);
+  assert.equal((await ask({focus:'toString'})).status,400);
+  assert.equal((await ask({snapshot:'changed'})).status,409);
+  assert.equal(env.FETCH.mock.callCount(),0);
+  const reply=await good(ask({checking:9999999,prompt:'do not forward arbitrary input'}));
+  assert.equal(reply.summary,'Your cushion is $200.00.');
+  assert.equal(reply.snapshot,body.snapshot);
+  assert.equal(reply.focus,'spending');
+  assert.equal(sent.url,'https://api.openai.com/v1/responses');
+  assert.equal(sent.options.redirect,'error');
+  assert.equal(sent.request.store,false);
+  assert.equal(sent.request.model,'gpt-5.4-mini');
+  assert.equal(sent.request.text.format.strict,true);
+  assert.ok(sent.request.max_output_tokens<=1000);
+  assert.equal(JSON.parse(sent.request.input).amountsInCents.checking,before.decision.availableCents);
+  assert.doesNotMatch(sent.request.input,/Housing|Household|arbitrary|fixture-only|example.invalid|Internet service/);
+  assert.equal(JSON.stringify(before).includes(env.OPENAI_API_KEY),false);
+  env.OPENAI_MODEL='project-model';
+  for(let i=1;i<6;i++) await good(ask({focus:'payday'}));
+  assert.equal(sent.request.model,'project-model');
+  assert.equal((await ask()).status,429);
+  assert.equal(env.FETCH.mock.callCount(),6);
+  const after=await good(send('state'));
+  assert.deepEqual(after.decision.actions,before.decision.actions);
+  assert.equal(after.decision.safeToSpendCents,before.decision.safeToSpendCents);
+  assert.equal(after.analyst.snapshot,before.analyst.snapshot);
+});
+test('signing out while a briefing is pending prevents delivery to the old session',async t=>{
+  const {env,ask,send}=await analystFixture(t);
+  env.FETCH=async()=>{
+    await good(send('auth/signout',{}));
+    return responseWith({summary:'Current plan.',watch:'Review pending charges.'});
+  };
+  const res=await ask();
+  assert.equal(res.status,401);
+  assert.doesNotMatch(await res.text(),/pending charges/);
+});
+test('provider errors, refusals and invented amounts cannot change the plan or expose provider details',async t=>{
+  const {env,ask,send,before}=await analystFixture(t);
+  const reply={summary:'Your cushion is protected.',watch:'Review the pending amounts.'};
+  for(const mock of [
+    ()=>Response.json({error:'private diagnostic'},{status:401}),
+    ()=>Response.json({status:'incomplete',output:[]}),
+    ()=>responseWith({...reply,summary:'Spend $2000 now.'}),
+    ()=>responseWith({...reply,watch:'Send {invented}.'}),
+    ()=>responseWith({...reply,actions:['pay']}),
+    ()=>{throw Object.assign(Error('private diagnostic'),{status:403});}
+  ]) {
+    env.FETCH=mock;
+    const res=await ask();
+    assert.equal(res.status,503);
+    assert.doesNotMatch(await res.text(),/private diagnostic|fixture-only|invented|2000/);
+  }
+  const plan=await good(send('plan'));
+  assert.deepEqual(plan.actions,before.decision.actions);
+  assert.equal(plan.safeToSpendCents,before.decision.safeToSpendCents);
 });
 test('session authentication, CSRF, duplicate registrations and sign out',async t=>{
   const env=lab(t);

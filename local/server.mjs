@@ -17,7 +17,7 @@ const dbPath = process.env.PENNYKEEL_DB || process.env.DAYBOOK_DB ||
 if (dbPath !== ':memory:') mkdirSync(dirname(resolve(dbPath)),{recursive:true});
 const DB = openDatabase(dbPath);
 const env = {DB};
-for (const name of ['PENNYKEEL_IDENTITY_KEY','OPENAI_API_KEY','OPENAI_MODEL','PLAID_CLIENT_ID','PLAID_SANDBOX_SECRET','PLAID_TOKEN_KEY','STRIPE_TEST_SECRET_KEY','STRIPE_TEST_PRICE_ID','STRIPE_TEST_WEBHOOK_SECRET','REQUIRE_TEST_SUBSCRIPTION','BILLING_APP_ORIGIN']) {
+for (const name of ['PENNYKEEL_IDENTITY_KEY','OPENAI_API_KEY','OPENAI_MODEL','PENNYKEEL_LIVE_MEMBER_ID','PLAID_CLIENT_ID','PLAID_SANDBOX_SECRET','PLAID_TOKEN_KEY','STRIPE_TEST_SECRET_KEY','STRIPE_TEST_PRICE_ID','STRIPE_TEST_WEBHOOK_SECRET','REQUIRE_TEST_SUBSCRIPTION','BILLING_APP_ORIGIN']) {
   if (process.env[name]) env[name] = process.env[name];
 }
 const assets = Object.fromEntries(Object.values(pages).map(p=>[p.file,readFileSync(new URL('../public/'+p.file,import.meta.url))]));

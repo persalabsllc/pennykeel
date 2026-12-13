@@ -2,6 +2,7 @@ import {loadWorkspace,saveWorkspace,liveInputs,checkpoint,pilotRequest} from './
 import {alertCenter,alertRequest,receiveBankNotice,reservePush,deliverReserved} from './alerts.mjs';
 import {finishChallenge, manageMfa} from './mfa.mjs';
 import {handleIdentity} from './identity.mjs';
+import { analystStatus, requestBriefing } from './analyst.mjs';
 import { buildAdvice } from './advisory.mjs';
 import { bankLifetime } from '../public/bank-refresh.mjs';
 import { materializeRecurring, householdDay } from './recurring.mjs';
@@ -182,36 +183,14 @@ function projectBills(state,now) {
   state.profile.horizonDays=Math.max(original,31,Math.min(365,paydayDays));
   try {populate(state,now);} finally {state.profile.horizonDays=original;}
 }
-async function planSnapshot(env,id,state,now,{refresh=false,model=false,activityOnly=false}={}) {
+async function planSnapshot(env,id,state,now,{refresh=false,activityOnly=false}={}) {
   projectBills(state,now);
   const {accounts,feed}=await planningInputs(env,id,state,{refresh,now,activityOnly});
-  if(state.planning.source==='live') {
-    // Live facts stay local to the rules engine. Never combine with demo credit or model requests.
-    if(refresh) now=new Date(Math.max(Date.now(),Date.parse(now))).toISOString();
-    return {accounts,feed,plan:await buildAdvice({state,accounts,feed,credit:null,now})};
-  }
-  const credit=await creditPlanContext(env,id,now);
-  const facts={state,accounts,feed,credit,now};
-  const base=await buildAdvice(facts);
-  if(!env.OPENAI_MODEL && !env.OPENAI_API_KEY) return {accounts,feed,plan:base};
-  // Keep only an opaque fingerprint and local bill IDs of validated deferrals across page reloads.
-  const {asOf,observedAt,transactionsSyncedAt,...terms}=base;
-  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(terms)));
-  const key=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
-  if(model) {
-    const plan=await buildAdvice({...facts,env});
-    state.advisoryReview={key,engine:plan.engine,modelStatus:plan.modelStatus??null,
-      deferredBillIds:base.actions.filter((a,i)=>a.decision==='pay' && plan.actions[i]?.decision==='wait').map(a=>a.billId)};
-    return {accounts,feed,plan};
-  }
-  if(state.advisoryReview?.key===key) {
-    const review=state.advisoryReview;
-    base.engine=review.engine;base.modelStatus=review.modelStatus;
-    for(const action of base.actions) if(review.deferredBillIds.includes(action.billId)&&action.decision==='pay') {
-      action.decision='wait';action.reason='The additional advisory review deferred this payment.';
-    }
-  }
-  return {accounts,feed,plan:base};
+  const live=state.planning.source==='live';
+  if(live && refresh) now=new Date(Math.max(Date.now(),Date.parse(now))).toISOString();
+  const credit=live?null:await creditPlanContext(env,id,now);
+  const plan=await buildAdvice({state,accounts,feed,credit,now});
+  return {accounts,feed,plan};
 }
 function bankIsCurrent(source,now,checking,feed) {
   return bankLifetime({source,asOf:now,observedAt:checking?.observedAt,availableCents:checking?.availableCents,
@@ -256,14 +235,8 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO, begi
   }
   if(!automatic) await limitRequests(db,'review/'+memberId,3600,60);
   if(state.planning.source==='sample') state.accounts=refreshSandbox(state.accounts,now);
-  let reviewWithModel = false;
-  if (!background && state.planning.source!=='live' && (env.OPENAI_API_KEY || env.OPENAI_MODEL)) {
-    const email = await db.prepare('SELECT email FROM members WHERE id=?').bind(memberId).first('email');
-    reviewWithModel = Boolean(email) && !isSampleAccount(email);
-    if (!reviewWithModel) delete state.advisoryReview;
-  }
   const {accounts,plan,feed}=await planSnapshot(env,memberId,state,now,{
-    refresh:!noticeOnly || hook?.kind==='sync',activityOnly:!!hook,model:reviewWithModel
+    refresh:!noticeOnly || hook?.kind==='sync',activityOnly:!!hook
   });
   state.decision=null;
   if(!noticeOnly) {
@@ -348,6 +321,19 @@ async function dispatch(request,env) {
     await runForTenant(env,user.id,{origin:url.origin,background:{source,primaryAccountId}});
     return json({ok:true});
   }
+  if(path==='/api/analyst' && request.method==='POST') {
+    assertThat(expectedMember===user.id,401,'Reopen your plan before requesting a briefing.');
+    const form=await payload(request);
+    // Rebuild from saved data, including after the network round trip. A concurrent
+    // disconnect, source change or expired balance invalidates this request.
+    return json(await requestBriefing(env,db,user,form,async()=>{
+      const at=new Date().toISOString();
+      const current=await loadWorkspace(env,db,user.id,at,url.origin);
+      const {plan,feed}=await planSnapshot(env,user.id,current.state,at);
+      assertThat((await currentUser(db,request))?.id===user.id,401,'Your session ended. Please sign in again.');
+      return {...current,plan,feed};
+    }));
+  }
   const now=new Date().toISOString();
   const {revision,state}=await loadWorkspace(env,db,user.id,now,url.origin);
   const live=state.planning.source==='live';
@@ -368,7 +354,9 @@ async function dispatch(request,env) {
     assertThat(['/api/state','/api/plan'].includes(path),404,'Route not found.');
     const {accounts,plan,feed}=await planSnapshot(env,user.id,state,now);
     state.decision=plan;
-    return json(path==='/api/plan'?plan:{...publicState(state,accounts),alerts:await alertCenter(state,plan,feed)});
+    if(path==='/api/plan') return json(plan);
+    const analyst=await analystStatus(env,user,{state,revision,plan,feed});
+    return json({...publicState(state,accounts),analyst,alerts:await alertCenter(state,plan,feed)});
   }
   const f=await payload(request);
   if(live && path==='/api/bank/match') {

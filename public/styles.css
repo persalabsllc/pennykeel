@@ -1031,6 +1031,51 @@ dialog .actions {
   font-size: 0.78rem;
   color: #c5ddcd;
 }
+.briefing {
+  padding-block: 1.1rem;
+  overflow-wrap: anywhere;
+}
+.briefing h2 {
+  font-size: 1.8rem;
+  color: var(--deep);
+}
+.briefing .smallbtn,
+#analyst .smallbtn {
+  min-height: 44px;
+}
+.briefing [data-briefing],
+.briefing-details {
+  display: grid;
+  gap: .6rem;
+}
+.briefing [data-briefing] {
+  margin-top: .5rem;
+}
+.briefing h3 {
+  padding-top: .9rem;
+  border-top: 1px solid var(--line);
+}
+.briefing-watch {
+  padding: .1rem 0 .1rem .8rem;
+  border-left: 3px solid var(--sage);
+}
+.briefing-watch strong {
+  display: block;
+  font-size: .86rem;
+  color: var(--green);
+}
+#analyst {
+  grid-template-columns: minmax(0, 1fr);
+}
+#analyst select {
+  font-size: 1rem;
+}
+@media (max-width: 390px) {
+  .briefing .smallbtn,
+  #analyst .actions button {
+    width: 100%;
+  }
+}
 .month-value {
   font-family: var(--serif);
   font-size: clamp(2.2rem, 4vw, 3rem);

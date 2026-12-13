@@ -28,14 +28,18 @@ For a usable pattern, the first stress-test paycheck arrives three calendar days
 
 The customer can also model skipping one check or all deposits. A purchase or set-aside simulation subtracts money on day one. Changes on the Forecast screen are temporary, stay in the browser and reset on navigation or refresh. They never change the ledger, send data to the optional model or create a payment instruction.
 
-## Additional model review
+## AI briefing
 
-PennyKeel calculates bills, reserves and allowances in integer cents. The optional model reviews the timing of funded bills. It can defer a bill within those bounds. The input contains dates, amounts, savings balances, goals and anonymous bill indexes. Contact details, passwords and bank credentials stay out of the request. The planner displays which engine ran.
+PennyKeel calculates the plan in integer cents. On a current plan the invited member can choose **Plan → Review my plan**, select a focus and consent to one request. The briefing explains the plan and suggests an item to check. It cannot change a bill, defer a payment, alter a spending limit or move money. Automatic bank updates, ordinary refreshes, scheduled checks and Plaid previews run without OpenAI.
 
-### Enable AI review on Vercel
+The server sends OpenAI the selected focus, planning dates, goal, counts of bills by status, available checking, reserves, living costs, checking cushion, pending debit total, shortfall, remaining spending allowances, suggested savings and a summary of the paycheck stress test. It excludes names, account identifiers, credentials, individual bills, transaction history, credit reports and forecast experiments. These totals are still sensitive financial information.
 
-1. Create a dedicated PennyKeel API project, set its spending limit, and issue a project key with permission to create Responses. [OpenAI project settings](https://platform.openai.com/settings/organization/projects) · [API keys](https://platform.openai.com/api-keys)
-2. Enter the key directly as a sensitive Production environment variable named `OPENAI_API_KEY`. The default model is `gpt-5.4-mini`. To use another model that supports the Responses API with strict JSON Schema, set `OPENAI_MODEL` alongside the key. [PennyKeel environment settings](https://vercel.com/persa-labs/pennykeel/settings/environment-variables) · [Model reference](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
-3. Redeploy after saving the variables. Sign in to a personal PennyKeel account, select a sample or linked planning account and refresh a plan with a funded upcoming bill. Check the plan's engine status. On-demand and scheduled reviews for eligible personal accounts can use API credits. One-click disposable demo households always use the local cash-flow rules.
+The request uses the Responses API with `store: false`. [OpenAI's data controls](https://developers.openai.com/api/docs/guides/your-data) describe provider retention. PennyKeel keeps the response in the current Plan view only. Leaving the view, reloading or letting the balance expire clears it. The server checks that the same plan is current before sending and after receiving the response. It inserts dollar figures from the plan into the explanation. A failed or invalid response leaves the original plan intact.
 
-The model call runs on the server with `store: false`. The application validates the response and applies the same cash bounds after the call. If the service is unavailable, funded bills under review can be deferred and the plan reports that status.
+### Set up on Vercel
+
+1. Use the existing invited account's `PENNYKEEL_LIVE_MEMBER_ID` from [private review setup](private-review.md). This limits paid calls to that member, including when using sample balances. The disposable demo always runs without AI.
+2. Use a dedicated [OpenAI project](https://platform.openai.com/settings/organization/projects) and a key that can create Responses. Review billing controls. Set `OPENAI_API_KEY` as a sensitive Production variable in [PennyKeel settings](https://vercel.com/persa-labs/pennykeel/settings/environment-variables). The default is [gpt-5.4-mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini). An optional `OPENAI_MODEL` override must support strict structured output on the Responses API. Redeploy after changing settings.
+3. On the invited login with a current plan, open **Plan → Review my plan**. Confirm the source and sharing notice before requesting the briefing. Check that the bill decisions and spending allowance stay the same. The server accepts up to six briefing attempts per clock hour. Requests can use API credits even if the response is discarded.
+
+Run `npm test` to exercise the flow with simulated providers. The tests need no project key and never send bank information to OpenAI.

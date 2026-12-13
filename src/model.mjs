@@ -1,3 +1,4 @@
+import {structuredReply} from './responses.mjs';
 import { calculate, emptyAllocation } from './engine.mjs';
 
 const fields = ['savingsCents', 'investingCents', 'funCents'];
@@ -87,30 +88,17 @@ export async function decide(state, nowISO = new Date().toISOString(), env = {})
     return { ...base, modelStatus: 'no_eligible_actions' };
   }
   if (!env.OPENAI_API_KEY) return hold(base);
-  const model = env.OPENAI_MODEL || 'gpt-5.4-mini';
-  const fetcher = env.FETCH || fetch;
   const clock = env.CLOCK || Date.now;
   const started = clock();
   try {
-    const response = await fetcher('https://api.openai.com/v1/responses', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000),
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.OPENAI_API_KEY },
-      body: JSON.stringify({ model, store: false, instructions,
-        input: JSON.stringify(requestContext(state, base)),
-        text: { format: { type: 'json_schema', name: 'cashflow_decision', schema, strict: true } } })
-    });
-    if (!response.ok) throw new Error('Model request failed.');
-    const body = await response.json();
-    const messages = body.output?.filter(part => part.type === 'message' && part.role === 'assistant');
-    const content = messages?.[0]?.content;
-    if (body.status !== 'completed' || messages?.length !== 1 || content?.length !== 1 ||
-      content[0].type !== 'output_text') throw new Error('Incomplete model response.');
+    const reply = await structuredReply(env, {name:'cashflow_decision', schema, instructions,
+      input: requestContext(state, base)});
     // Bound the decision to an observation that stays fresh throughout the model call.
     // The executor must fetch the latest persisted data and recompute before payment.
     const finished = Date.parse(nowISO) + Math.max(0, clock() - started);
     const current = calculate(state, new Date(finished).toISOString());
     if (current.issues.length) return hold(current);
-    return applyReply(current, JSON.parse(content[0].text), state.mandate);
+    return applyReply(current, reply, state.mandate);
   } catch {
     return hold(base);
   }

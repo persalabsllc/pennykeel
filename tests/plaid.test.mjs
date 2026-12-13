@@ -145,7 +145,9 @@ test('a bound read-only preview uses the selected bank and fresh, explicitly rec
     data.accounts[0].balances.last_updated_datetime=new Date().toISOString();
     return Response.json(data);
   };
-  const good=await preview({},{PLAID_FETCH:fetcher});
+  const noModel=t.mock.fn(async()=>{throw Error('Preview must stay local');});
+  const good=await preview({},{PLAID_FETCH:fetcher,OPENAI_API_KEY:'fixture-only',FETCH:noModel});
+  assert.equal(noModel.mock.callCount(),0);
   assert.equal(good.status,200);
   const result=good.data.decision;
   assert.equal(good.data.source,'plaid_sandbox');

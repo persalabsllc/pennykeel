@@ -1,5 +1,4 @@
 import {householdDay} from './recurring.mjs';
-import {decide} from './model.mjs';
 import {cashCalendar,futureBills,PAY_DELAY_DAYS} from './forecast.mjs';
 import {assumptions,simulate} from '../public/projection.mjs';
 
@@ -52,7 +51,7 @@ function split(surplus, goal, savingsBalance, savingsTarget, creditFlags, spent)
   const investing=Math.floor(extra*({stability:0,balanced:.5,growth:.75}[goal]??0));
   return {fun,savings:left-investing,investing,debt,collection};
 }
-export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
+export async function buildAdvice({state,accounts,feed,credit,now}) {
   const {profile:p,planning}=state, source=planning.source;
   const today=householdDay(now,p.timeZone)||now.slice(0,10);
   const month=today.slice(0,7), monthStart=new Date(dayMs(month+'-01'));
@@ -226,16 +225,5 @@ export async function buildAdvice({state,accounts,feed,credit,now,env={}}) {
     safeToSpendCents:spendNow,monthlyFunCents:trends.fun+monthlyRemaining,monthlyFunSpentCents:trends.fun,
     monthlyFunRemainingCents:monthlyRemaining,savingsCents:allocation.savings,investingCents:allocation.investing,
     debtCents:allocation.debt,actions,creditFlags,creditHoldReasons,issues};
-  if(issues.length || !env.OPENAI_MODEL && !env.OPENAI_API_KEY) return plan;
-  // The optional adviser receives only minimized facts and can defer a funded bill.
-  const facts={profile:{...p,horizonDays:daysBetween(today,end),essentialsCents:essentials(end)},accounts,
-    bills:actions.map(a=>({id:a.billId,amountCents:a.remainingCents,dueDate:a.dueDate,priority:a.priority,
-      status:a.decision==='paid'?'paid':a.inFlight?'submitted':'open',verified:a.decision==='pay',
-      reflected:a.decision==='paid',provider:'portal'}))};
-  const review=await decide(facts,now,env);
-  const recommendations=new Map(review.actions.map(a=>[a.billId,a]));
-  for(const action of actions) if(action.decision==='pay'&&recommendations.get(action.billId)?.decision!=='pay') {
-    action.decision='wait';action.reason='The additional advisory review deferred this payment.';
-  }
-  return {...plan,engine:review.engine,modelStatus:review.modelStatus};
+  return plan;
 }

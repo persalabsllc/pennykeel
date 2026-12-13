@@ -559,6 +559,55 @@ test('deleting one live monthly bill updates reserves and keeps other months aft
   assert.equal((await ok('pilot')).live.phase,'active');
 });
 
+test('live briefing shares only plan totals on request and discards a result if the plan changes',async t=>{
+  const {env,bank,ok,request,enroll,snapshot}=await fixture(t);
+  const answer={summary:'Bills and your cushion reduce spending room.',watch:'Check pending debits before planning more spending.'};
+  const reply=()=>Response.json({status:'completed',output:[{type:'message',role:'assistant',
+    content:[{type:'output_text',text:JSON.stringify(answer)}]}]});
+  env.FETCH=t.mock.fn(reply);
+  await enroll();
+  for(const [label,amountCents] of [['Maple Power',7463],['Pine Water',6539]])
+    await ok('bills',{label,amountCents,dueDate:'2027-03-09',priority:'essential',verified:true,status:'open',reflected:false});
+  await ok('pilot/start',start);
+  assert.equal((await ok('state')).analyst.status,'unconfigured');
+  env.OPENAI_API_KEY='fixture-only';
+  await ok('run',{});
+  const before=await ok('state'), saved=await snapshot();
+  assert.equal(before.analyst.status,'ready');
+  const form={...start,snapshot:before.analyst.snapshot,focus:'today'};
+  const ask=changes=>request('analyst',{...form,...changes},{'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID});
+  bank.calls.length=0;
+  assert.equal((await ask({consent:false})).status,400);
+  assert.equal(env.FETCH.mock.callCount(),0);
+  const result=await ask();
+  assert.equal(result.status,200);
+  assert.deepEqual(result.data,{...answer,snapshot:form.snapshot,focus:form.focus});
+  assert.equal(env.FETCH.mock.callCount(),1);
+  const [url,options]=env.FETCH.mock.calls[0].arguments;
+  assert.equal(url,'https://api.openai.com/v1/responses');
+  assert.equal(JSON.parse(options.body).store,false);
+  assert.doesNotMatch(options.body,secrets);
+  assert.doesNotMatch(options.body,/Fixture|Maple Power|Pine Water|7463|6539|Test household|owner@example/i);
+  for(const id of [env.PENNYKEEL_LIVE_MEMBER_ID,before.planning.primaryAccountId,form.snapshot,...before.bills.map(b=>b.id)])
+    assert.ok(!options.body.includes(id));
+  assert.deepEqual((await ok('state')).decision,before.decision);
+  assert.deepEqual(await snapshot(),saved);
+
+  env.FETCH=t.mock.fn(async()=>{
+    await ok('profile',{...profile,cushionCents:12500});
+    return reply();
+  });
+  assert.equal((await ask()).status,409);
+  assert.equal((await ask()).status,409);
+  const updated=await ok('state');
+  assert.equal(updated.decision.cushionCents,12500);
+  t.mock.timers.tick(16*60000);
+  assert.equal((await ok('state')).analyst.status,'hold');
+  assert.equal((await ask({snapshot:updated.analyst.snapshot})).status,409);
+  assert.equal(env.FETCH.mock.callCount(),1);
+  assert.deepEqual(bank.calls,[]);
+});
+
 test('live matching protects pending bills, recognizes posting and pauses spending on stale reads',async t=>{
   const {env,ok,denied,bank,enroll,snapshot}=await fixture(t);
   const [code]=await enroll();

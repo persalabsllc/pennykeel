@@ -151,6 +151,10 @@ function resetUpdates() {
 function holdPlan() {
   waiting = true;
   expiresAt = Infinity;
+  if (editor.querySelector("#analyst")) {
+    closeEditor();
+    announce("Your plan needs an update. Request a new briefing when the balance is current.");
+  }
   const aligned = plan && bank?.connected && bank.source===plan.source &&
     plan.transactionsSyncedAt===bank.asOf && plan.providerUpdatedAt===bank.providerUpdatedAt &&
     (plan.source==="sample" || bank.historyStatus==="HISTORICAL_UPDATE_COMPLETE");
@@ -444,6 +448,82 @@ function forecastPreview(p) {
   }
   return `<section class="panel fc-preview${warning?" fc-alert":""}"><span class="eyebrow">${warning?"Needs attention":"Looking ahead"}</span><p>${esc(text)}</p>${nav("forecast","Explore 90-day forecast →")}</section>`;
 }
+const briefingTopics = {
+  today: "Today’s priorities",
+  spending: "Spending room",
+  payday: "Payday risk",
+};
+function briefingPanel(ready) {
+  const analyst = state.analyst;
+  if (!analyst || temporarySampleLogin()) return "";
+  const enabled = ready && !waiting && analyst.status === "ready" && analyst.snapshot;
+  const description = analyst.status === "unconfigured"
+    ? "OpenAI isn’t connected yet. PennyKeel still calculates your cash plan."
+    : enabled
+      ? "Choose a focus and see what to watch before your next paycheck."
+      : "Briefings will be available once your balance is current and any plan holds are resolved.";
+  return `<section class="panel briefing" aria-labelledby="briefing-title">
+    <div class="between"><h2 id="briefing-title">AI briefing</h2>
+      ${enabled ? action("analyst", "Review my plan", "smallbtn", 'aria-haspopup="dialog"') : ""}</div>
+    <div data-briefing aria-live="polite"><p class="small muted">${esc(description)}</p></div>
+  </section>`;
+}
+function briefingDialog() {
+  if (waiting || state.analyst?.status !== "ready") return;
+  const label = source() === "live" ? "Live bank data" : originLabel();
+  openDialog("Review my plan", `
+    <form class="form" id="analyst" data-source="${esc(source())}" data-snapshot="${esc(state.analyst.snapshot)}">
+      <label>Briefing focus<select name="focus">${entries(briefingTopics, "today")}</select></label>
+      <div class="briefing-details">
+        <h3>${esc(label)}</h3>
+        <p>PennyKeel will send OpenAI your checking balance, selected plan totals, planning dates, goal, bill counts and forecast risk for this briefing.</p>
+        <p class="small muted">Names, login details, bill labels, transaction history and credit reports stay out of the request.</p>
+        <p class="small muted">This uses OpenAI API credits. The briefing can’t change your plan or move money.</p>
+      </div>
+      ${check("consent", "I agree to share this information with OpenAI once.", false, true)}
+      ${btns("Get AI briefing")}
+    </form>`);
+}
+async function requestBriefing(form) {
+  const {snapshot, source: selected} = form.dataset;
+  const slot = app.querySelector("[data-briefing]");
+  const {focus, consent} = form.elements;
+  const current = () => slot?.isConnected && form.isConnected && view === "plan" && !waiting && state?.analyst?.status === "ready" &&
+    Date.now() < expiresAt && source() === selected && snapshot && snapshot === state?.analyst?.snapshot;
+  if (!current()) throw Error("Your plan changed. Reopen the briefing to review the current plan.");
+  if (!consent.checked) throw Error("Confirm sharing for this briefing.");
+  const button = form.querySelector('button[type="submit"]');
+  const dismissal = editor.querySelectorAll('[data-action="close"]');
+  for (const control of dismissal) control.disabled = true;
+  focus.disabled = consent.disabled = true;
+  button.textContent = "Preparing briefing…";
+  try {
+    const result = await api("analyst", {consent: true, source: selected, snapshot, focus: focus.value});
+    if (!form.isConnected) return;
+    if (!current() || result.snapshot !== snapshot || result.focus !== focus.value)
+      throw Error("Your plan changed. Refresh it before requesting a new briefing.");
+    // Keep the explanation only in this view. Reloading, navigating or expiring the plan removes it.
+    closeEditor();
+    slot.innerHTML = `<h3>${esc(briefingTopics[result.focus])}</h3>
+      <p>${esc(result.summary)}</p>
+      <p class="briefing-watch"><strong>What to watch</strong> ${esc(result.watch)}</p>
+      <p class="small muted">AI can make mistakes. Check your plan and bank records before acting.</p>`;
+  } catch (error) {
+    if (error.status === 409 && form.isConnected) {
+      closeEditor();
+      render();
+      await load();
+      render();
+      announce("Your plan changed. Review it before requesting another briefing.");
+    } else if (error.status === 429) {
+      throw Error("You’ve reached the hourly briefing limit. Try again later. Your cash plan hasn’t changed.");
+    } else throw error;
+  } finally {
+    for (const control of dismissal) control.disabled = false;
+    button.textContent = "Get AI briefing";
+    focus.disabled = consent.disabled = consent.checked = false;
+  }
+}
 function planPage() {
   if (!source())
     return (
@@ -482,7 +562,7 @@ function planPage() {
       action("sync", "Refresh bank data", "smallbtn secondary") +
         action("settings", "Plan settings", "quiet"),
     ) +
-    `<div class="plan-columns"><div class="stack"><section class="hero"><span class="eyebrow">Safe to spend</span><h2 class="numeral">${ready ? usd(p.safeToSpendCents) : "On hold"}</h2><p>${ready ? "For fun through " + esc(when(p.periodEnd)) + ", after bills, essentials and your cushion." : waiting ? "Spending guidance will resume once your bank data and plan are current." : "Review the items below before relying on a spending allowance."}</p><div class="source-stamp">${esc(originLabel())} · ${p.observedAt ? "Balance as of " + esc(when(p.observedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) : "Balance date unavailable"}</div></section>${paydayPreview(p,bank,state,{nav,when,esc})}${notes ? section("Needs attention", '<ul class="issues">' + notes + "</ul>") : ""}${forecastPreview(p)}${section("Who to pay and when", list(items.map(actionRow), "There are no bills in this planning window.") + nav("bills", "Open bill register →", "quiet foot-action"))}</div><div class="stack">${section(month + " spending allowance", `<div class="month-value">${ready ? usd(p.monthlyFunRemainingCents) : "On hold"}</div>` + line("Funded this month", usd(p.monthlyFunCents)) + line("Known fun spending", usd(p.monthlyFunSpentCents)) + note("Remaining allowance uses the transactions available for this month. Future paychecks enter the plan when they post."))}${section("Suggested set-asides", '<div class="alloc-grid">' + metric("Savings", p.savingsCents) + metric("Investing", p.investingCents) + metric("Extra debt payment", p.debtCents) + "</div>" + debtTargets + note("Amounts adjust as your balance and obligations change. You decide which to carry out."))}${section("Checking breakdown", note("Cash protected through "+when(p.protectThrough)+", the later of month-end or three days after payday.") + line("Available checking", usd(p.availableCents)) + line("Reserved for bills", usd(p.billsReservedCents)) + (p.pendingOutflowCents ? line("Pending bank debits", usd(p.pendingOutflowCents)) : "") + (p.creditPaymentsReservedCents ? line("Collection payments awaiting posting", usd(p.creditPaymentsReservedCents)) : "") + line("Living expenses", usd(p.essentialsCents)) + line("Checking cushion", usd(p.cushionCents)) + (p.futureReserveCents ? line("Held for later bills", usd(p.futureReserveCents)) : "") + (p.shortfallCents ? line("Gap including cushion", usd(p.shortfallCents)) : ""))}</div></div>${p.modelReason ? section("Plan explanation", note(p.modelReason)) : `<p class="source-note">${p.engine === "model" ? "Cash-flow rules set the spending limits. An AI review also checked the timing of funded bills." : p.modelStatus === "unavailable" ? "The optional AI review was unavailable. Check the recommendations before making a payment." : "Cash-flow rules calculate amounts using your goals and the available bank evidence."}</p>`}`
+    `<div class="plan-columns"><div class="stack"><section class="hero"><span class="eyebrow">Safe to spend</span><h2 class="numeral">${ready ? usd(p.safeToSpendCents) : "On hold"}</h2><p>${ready ? "For fun through " + esc(when(p.periodEnd)) + ", after bills, essentials and your cushion." : waiting ? "Spending guidance will resume once your bank data and plan are current." : "Review the items below before relying on a spending allowance."}</p><div class="source-stamp">${esc(originLabel())} · ${p.observedAt ? "Balance as of " + esc(when(p.observedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) : "Balance date unavailable"}</div></section>${briefingPanel(ready)}${paydayPreview(p,bank,state,{nav,when,esc})}${notes ? section("Needs attention", '<ul class="issues">' + notes + "</ul>") : ""}${forecastPreview(p)}${section("Who to pay and when", list(items.map(actionRow), "There are no bills in this planning window.") + nav("bills", "Open bill register →", "quiet foot-action"))}</div><div class="stack">${section(month + " spending allowance", `<div class="month-value">${ready ? usd(p.monthlyFunRemainingCents) : "On hold"}</div>` + line("Funded this month", usd(p.monthlyFunCents)) + line("Known fun spending", usd(p.monthlyFunSpentCents)) + note("Remaining allowance uses the transactions available for this month. Future paychecks enter the plan when they post."))}${section("Suggested set-asides", '<div class="alloc-grid">' + metric("Savings", p.savingsCents) + metric("Investing", p.investingCents) + metric("Extra debt payment", p.debtCents) + "</div>" + debtTargets + note("Amounts adjust as your balance and obligations change. You decide which to carry out."))}${section("Checking breakdown", note("Cash protected through "+when(p.protectThrough)+", the later of month-end or three days after payday.") + line("Available checking", usd(p.availableCents)) + line("Reserved for bills", usd(p.billsReservedCents)) + (p.pendingOutflowCents ? line("Pending bank debits", usd(p.pendingOutflowCents)) : "") + (p.creditPaymentsReservedCents ? line("Collection payments awaiting posting", usd(p.creditPaymentsReservedCents)) : "") + line("Living expenses", usd(p.essentialsCents)) + line("Checking cushion", usd(p.cushionCents)) + (p.futureReserveCents ? line("Held for later bills", usd(p.futureReserveCents)) : "") + (p.shortfallCents ? line("Gap including cushion", usd(p.shortfallCents)) : ""))}</div></div><p class="source-note">PennyKeel calculates your plan from your goals, bills and available bank data.</p>`
   );
 }
 const visibleBills = () =>
@@ -1260,6 +1340,7 @@ function clearUser() {
   render();
 }
 const commands = {
+  analyst: briefingDialog,
   "account-profile": openContactProfile,
   "security-settings": openSecuritySettings,
   "copy-setup-key": () => copySecurityText(editor.querySelector("[data-setup-key]").textContent, "Setup key copied."),
@@ -1522,6 +1603,9 @@ async function saveForm(form) {
     yes = (k) => data.has(k),
     id = form.dataset.id;
   switch (form.id) {
+    case "analyst":
+      await requestBriefing(form);
+      break;
     case "alerts-prefs":
       await changeAlert({action:"settings",prefs:{kinds:data.getAll("kind"),quiet:yes("quiet"),
         start:get("start"),end:get("end")}},"Alert preferences saved.");
@@ -1770,7 +1854,7 @@ async function guard(button, fn, form) {
 }
 editor.addEventListener("cancel", (e) => {
   e.preventDefault();
-  if (editor.querySelector("[data-recovery-code]") || (busy && editor.querySelector("#mfa-confirm"))) return;
+  if (editor.querySelector("[data-recovery-code]") || (busy && editor.querySelector("#mfa-confirm, #analyst"))) return;
   closeEditor();
 });
 editor.addEventListener("close", () => {

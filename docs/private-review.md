@@ -1,6 +1,10 @@
 # Private 60-day review
 
-PennyKeel runs beside the household’s usual routine. It reads bank data and records recommendations. The household makes every payment, transfer and investment. The private path uses the local cash-flow rules and forecast. It makes no external AI calls, requests no credit reports and sends no emails. Keep normal bill reminders and bank alerts on.
+PennyKeel runs beside the household’s usual routine. It reads bank data and records recommendations. The household makes every payment, transfer and investment. The private review uses local cash-flow rules and forecasts. Automated checks never contact OpenAI. The review requests no credit reports and sends no emails. Keep normal bill reminders and bank alerts on.
+
+## Optional AI briefing
+
+The invited member can use **Plan → Review my plan** to request an explanation. Each request needs a separate confirmation to share selected financial totals with OpenAI. You can skip it and use the entire private review. The briefing does not change the plan or enter the review history. See [AI briefing](decision-engine.md#ai-briefing) for the fields, limits and checks.
 
 ## Try it with fictional data
 
