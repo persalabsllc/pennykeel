@@ -164,11 +164,11 @@ function scopedAccounts(raw,planning) {
   return raw.filter(a=>a.kind==='checking' && a.id===planning.primaryAccountId ||
     a.kind==='savings' && planning.savingsAccountIds.includes(a.id));
 }
-async function planningInputs(env,id,state,{refresh=false,now,activityOnly=false}) {
+async function planningInputs(env,id,state,{refresh=false,now,...liveOptions}) {
   const {planning}=state;
   const source=planning.source;
   if(!source || source==='sample'&&!state.connection.enabled) return {accounts:[],feed:null};
-  if(source==='live') return liveInputs(env,id,state,refresh,now,activityOnly);
+  if(source==='live') return liveInputs(env,id,state,refresh,now,liveOptions);
   const accountRows=source==='sample'?state.accounts:await readLinkedBalances(env,id,refresh);
   if(!accountRows.length || !accountRows.some(a=>a.id===planning.primaryAccountId)) return {accounts:[],feed:null};
   const feed=await (refresh?syncBankFeed:getBankFeed)(env,id,state,{source,nowISO:now});
@@ -183,9 +183,9 @@ function projectBills(state,now) {
   state.profile.horizonDays=Math.max(original,31,Math.min(365,paydayDays));
   try {populate(state,now);} finally {state.profile.horizonDays=original;}
 }
-async function planSnapshot(env,id,state,now,{refresh=false,activityOnly=false}={}) {
+async function planSnapshot(env,id,state,now,{refresh=false,...liveOptions}={}) {
   projectBills(state,now);
-  const {accounts,feed}=await planningInputs(env,id,state,{refresh,now,activityOnly});
+  const {accounts,feed}=await planningInputs(env,id,state,{refresh,now,...liveOptions});
   const live=state.planning.source==='live';
   if(live && refresh) now=new Date(Math.max(Date.now(),Date.parse(now))).toISOString();
   const credit=live?null:await creditPlanContext(env,id,now);
@@ -213,6 +213,7 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO, begi
       state.notices.hooks=[hook.id,...(state.notices.hooks||[])].slice(0,40);
       if(hook.kind==='error') {
         state.readFailed=true;
+        delete state.bankRetryUntil;
         state.accounts=state.accounts.map(a=>({...a,observedAt:null,currentCents:null,availableCents:null}));
       }
     }
@@ -236,7 +237,8 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO, begi
   if(!automatic) await limitRequests(db,'review/'+memberId,3600,60);
   if(state.planning.source==='sample') state.accounts=refreshSandbox(state.accounts,now);
   const {accounts,plan,feed}=await planSnapshot(env,memberId,state,now,{
-    refresh:!noticeOnly || hook?.kind==='sync',activityOnly:!!hook
+    refresh:!noticeOnly || hook?.kind==='sync',activityOnly:!!hook,
+    retryWhileOpen:!automatic && !begin && !noticeOnly
   });
   state.decision=null;
   if(!noticeOnly) {

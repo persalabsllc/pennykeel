@@ -113,6 +113,38 @@ test('a mutated sync restarts once and applies changes, removals and pending rep
   assert.doesNotMatch(JSON.stringify(feed),/private|access-production|account_id|transaction_id/);
 });
 
+test('a feed retries the interrupted page only once across all read endpoints',async()=>{
+  const {env,handlers,calls,selected}=fixture();
+  const ids=await selected();
+  const cursors=[];
+  handlers['/transactions/sync']=({cursor})=>{
+    cursors.push(cursor);
+    if(!cursor) return page({has_more:true,next_cursor:'B'});
+    if(cursors.length===2) throw Error('disconnected');
+    return page();
+  };
+  handlers['/item/get']=()=>new Response('unavailable',{status:503});
+  await assert.rejects(pilotFeed(env,owner,connection,ids),{status:502});
+  assert.deepEqual(cursors,[undefined,'B','B']);
+  assert.equal(calls.filter(c=>c.path==='/item/get').length,1);
+});
+
+test('retry rechecks access and never repeats authentication failures, throttling or invalid data',async()=>{
+  const {env,handlers,calls,selected}=fixture();
+  const ids=await selected();
+  for(const result of [Response.json({error_code:'ITEM_LOGIN_REQUIRED'},{status:400}),
+    new Response('',{status:401}), new Response('',{status:429}),new Response('invalid')]) {
+    calls.length=0;
+    handlers['/accounts/get']=()=>result;
+    await assert.rejects(pilotFeed(env,owner,connection,ids),{status:502});
+    assert.equal(calls.length,1);
+  }
+  calls.length=0;
+  handlers['/accounts/get']=()=>new Response('',{status:503});
+  await assert.rejects(pilotFeed(env,owner,connection,ids,()=>{throw Error('expired');}),/expired/);
+  assert.equal(calls.length,1);
+});
+
 test('missing source time, partial account readiness, changed accounts and repeated cursors fail closed',async()=>{
   const {env,handlers}=fixture();
   const ids=(await readPilotAccounts(env,owner,connection)).map(a=>a.id);

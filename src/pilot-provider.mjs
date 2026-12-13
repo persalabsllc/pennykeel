@@ -16,12 +16,17 @@ const setupErrors=new Set(['INVALID_API_KEYS','INVALID_SECRET','INVALID_CLIENT_I
   'INVALID_FIELD','INVALID_HEADERS','INVALID_PRODUCT','UNAUTHORIZED_ENVIRONMENT','UNAUTHORIZED_IP_ADDRESS',
   'ACCESS_NOT_GRANTED','USER_PERMISSION_DENIED','PRODUCTS_NOT_SUPPORTED','PRODUCT_NOT_ENABLED',
   'RATE_LIMIT_EXCEEDED','INSTITUTIONS_GET_LIMIT','PLANNED_MAINTENANCE','INTERNAL_SERVER_ERROR']);
-function unavailable(reason) {
+function unavailable(reason,readReason=reason) {
   const message=reason==='INVALID_API_KEYS'
     ? 'Plaid rejected the production credentials. Check the server settings before linking.'
     : 'The bank connection is unavailable. Retry later.';
-  throw Object.assign(new Error(message),{status:502,setupReason:reason});
+  throw Object.assign(new Error(message),{status:502,setupReason:reason,readReason});
 }
+
+// Only local classifications cross this boundary. Auth failures, throttling,
+// malformed responses and changed accounts must not trigger an immediate retry.
+const temporaryReads=new Set(['timeout','connection-error','provider-error','INTERNAL_SERVER_ERROR']);
+export const temporaryBankRead=error=>temporaryReads.has(error?.readReason);
 
 // Config checks run locally before any request. The ID format is a hint only when
 // a field is duplicated. Never substitute credentials or send either value to the UI.
@@ -49,16 +54,22 @@ async function post(env,path,body) {
     status=response.status;
     result=await response.json();
   } catch(error) {
-    if(status) unavailable(status===403?'http-forbidden':'non-json-response');
+    if(status===408) unavailable('non-json-response','timeout');
+    if(status>=500) unavailable('non-json-response','provider-error');
+    if(status && !ok) unavailable(status===403?'http-forbidden':'non-json-response');
     if(error?.name==='TimeoutError') unavailable('timeout');
+    if(status) unavailable('non-json-response');
     unavailable('connection-error');
   }
   if(!ok && path==='/transactions/sync' && result?.error_code==='TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION') throw mutation;
   if(!ok || result?.error_code) {
-    if(setupErrors.has(result?.error_code)) unavailable(result.error_code);
+    if(setupErrors.has(result?.error_code)) unavailable(result.error_code,
+      [401,403,429].includes(status)?'request-rejected':result.error_code);
     if(status===401 || status===403) unavailable('http-access-denied');
     if(status===429) unavailable('rate-limit');
-    unavailable(status>=500?'provider-error':'request-rejected');
+    if(result?.error_code==='REQUEST_TIMEOUT' || status===408) unavailable('request-rejected','timeout');
+    if(status>=500) unavailable('provider-error',result?.error_code?'request-rejected':'provider-error');
+    unavailable('request-rejected');
   }
   check(result && typeof result==='object' && !Array.isArray(result));
   return result;
@@ -112,9 +123,9 @@ export async function exchangePilotLink(env,providerUser,publicToken) {
   return {accessToken,itemId,providerUser};
 }
 
-async function accountsFor(env,owner,connection,path) {
+async function accountsFor(owner,connection,send) {
   check(valid(owner),401,'Sign in to continue.');
-  const {item,accounts}=await post(env,path,access(connection));
+  const {item,accounts}=await send(access(connection));
   check(item?.item_id===connection.itemId&&!item.error&&Array.isArray(accounts));
   const candidates=accounts.filter(a=>a?.type==='depository'&&['checking','savings'].includes(a.subtype)&&a.balances?.iso_currency_code==='USD');
   const pairs=await Promise.all(candidates.map(async a=>[await scoped(owner,item.item_id,'account',a.account_id),a]));
@@ -123,7 +134,7 @@ async function accountsFor(env,owner,connection,path) {
 }
 
 export async function readPilotAccounts(env,owner,connection) {
-  const rows=await accountsFor(env,owner,connection,'/accounts/balance/get');
+  const rows=await accountsFor(owner,connection,body=>post(env,'/accounts/balance/get',body));
   const observed=new Date().toISOString();
   return Array.from(rows,([id,a])=>{
     const b=a.balances,sourceUpdatedAt=timestamp(b.last_updated_datetime);
@@ -135,7 +146,7 @@ export async function readPilotAccounts(env,owner,connection) {
 }
 
 const statuses=['unknown','NOT_READY','INITIAL_UPDATE_COMPLETE','HISTORICAL_UPDATE_COMPLETE'];
-async function stream(env,connection,account,checkWindow) {
+async function stream(read,connection,account,checkWindow) {
   // A changed page invalidates all earlier pages. Start over exactly once.
   for(let attempt=0;attempt<2;attempt++) {
     const rows=new Map(),seen=new Set();
@@ -143,7 +154,7 @@ async function stream(env,connection,account,checkWindow) {
     try {
       for(let i=0;i<12;i++) {
         checkWindow();
-        const page=await post(env,'/transactions/sync',{...access(connection),cursor,count:500,options:{account_id:account}});
+        const page=await read('/transactions/sync',{...access(connection),cursor,count:500,options:{account_id:account}});
         check(typeof page.has_more==='boolean' && [page.added,page.modified,page.removed].every(Array.isArray));
         for(const row of [...page.added,...page.modified]) {
           check(row?.account_id===account && valid(row.transaction_id));
@@ -181,7 +192,23 @@ async function normalize(tx,accountId,hash) {
 export async function pilotFeed(env,owner,connection,selectedIds,checkWindow=()=>{}) {
   const ids=selectedIds instanceof Set?[...selectedIds]:selectedIds;
   check(Array.isArray(ids)&&ids.length>0&&ids.length<=16&&new Set(ids).size===ids.length,400,'Select the accounts for this pilot.');
-  const accounts=await accountsFor(env,owner,connection,'/accounts/get');
+  // One extra read across the entire import, even with several accounts or
+  // pages. Repeat only the interrupted request, never a paid balance check,
+  // Link exchange or other change. Leave time to finish the rest of the run.
+  let retryAvailable=true;
+  const retryBy=Date.now()+25_000;
+  async function read(path,body) {
+    try {return await post(env,path,body);}
+    catch(error) {
+      if(!retryAvailable || !temporaryBankRead(error) || Date.now()>=retryBy) throw error;
+      retryAvailable=false;
+      await new Promise(resolve=>setTimeout(resolve,500));
+      checkWindow();
+      if(Date.now()>=retryBy) throw error;
+      return post(env,path,body);
+    }
+  }
+  const accounts=await accountsFor(owner,connection,body=>read('/accounts/get',body));
   check(ids.every(id=>accounts.has(id)),409,'The selected bank accounts changed. Review your selection.');
   const from=new Date(Date.now()-days*86400000).toISOString().slice(0,10);
   const latest=new Date().toISOString().slice(0,10);
@@ -189,7 +216,7 @@ export async function pilotFeed(env,owner,connection,selectedIds,checkWindow=()=
   let status=statuses.length-1;
   const transactions=[];
   for(const id of ids) {
-    const page=await stream(env,connection,accounts.get(id).account_id,checkWindow);
+    const page=await stream(read,connection,accounts.get(id).account_id,checkWindow);
     status=Math.min(status,page.status);
     for(const tx of page.rows.values()) {
       check(typeof tx.date==='string'&&/^\d{4}-\d\d-\d\d$/.test(tx.date)&&timestamp(tx.date)?.slice(0,10)===tx.date);
@@ -199,7 +226,7 @@ export async function pilotFeed(env,owner,connection,selectedIds,checkWindow=()=
     }
   }
   checkWindow();
-  const info=await post(env,'/item/get',access(connection));
+  const info=await read('/item/get',access(connection));
   check(info.item?.item_id===connection.itemId&&!info.item.error);
   const providerUpdatedAt=timestamp(info.status?.transactions?.last_successful_update);
   if(!providerUpdatedAt) status=0;

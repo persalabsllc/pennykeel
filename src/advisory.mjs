@@ -75,8 +75,10 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
     if(!Number.isFinite(age) || age < -skew) issues.push(message);
     else if(age>limit) recency.push(message);
   }
-  if(source==='live' && state.readFailed) issues.push('The last bank update failed. If this continues, check your connection in Accounts.');
-  else if(!source || !primary || !feed?.connected) issues.push('Select and connect a checking account for this plan.');
+  if(source==='live' && state.readFailed) {
+    issues.push(feed?.retryPending?'Waiting for bank activity to refresh.':
+      'The last bank update failed. If this continues, check your connection in Accounts.');
+  } else if(!source || !primary || !feed?.connected) issues.push('Select and connect a checking account for this plan.');
   checkAge(Number.isSafeInteger(primary?.availableCents)?primary.observedAt:null,'Waiting for a current checking balance.');
   if(source==='plaid'||source==='live') checkAge(feed?.asOf,'Waiting for recent transactions to verify payment matches.');
   if(source==='plaid' && feed?.historyStatus!=='HISTORICAL_UPDATE_COMPLETE') issues.push('Waiting for the first transaction update from your bank.');

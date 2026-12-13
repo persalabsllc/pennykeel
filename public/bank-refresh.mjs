@@ -28,6 +28,20 @@ export function canUpdate(state, pilot) {
 
 export const retryDelay = failures => minute * [1, 2, 5, 15][Math.min(3, failures)];
 
+export function bankUpdateMessage(feed, {enabled, retry, retryAt}, now = Date.now()) {
+  if (!enabled) return "Automatic updates are paused. Check your connection in Accounts.";
+  if (feed?.retryPending && !feed.connected) {
+    if (!retry || retryAt <= now) return "Bank update interrupted. Spending guidance is paused while we retry.";
+    const when = retryAt - now <= minute ? "in about a minute"
+      : "at " + new Date(retryAt).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"});
+    return `Bank update interrupted. Spending guidance is paused. We’ll retry ${when} while PennyKeel is open.`;
+  }
+  if (retry) return (!feed?.connected || !feed?.asOf ? "Waiting for bank activity." : "Waiting for a current bank update.") +
+    " We’ll retry automatically while PennyKeel is open.";
+  return !feed?.asOf ? "Loading your bank activity automatically…"
+    : "Updating bank data automatically. You can keep browsing your saved information.";
+}
+
 // Also expire an already-open plan if the device slept through the timer.
 // Never carry a spending decision into a saved-data preview.
 export function holdForUpdate(p, allowPreview) {

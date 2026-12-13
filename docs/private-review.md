@@ -50,6 +50,10 @@ Saved paychecks and transactions stay visible while new data loads. If only the 
 
 ## Alerts for the private review
 
+If a transaction import times out or the service briefly fails, PennyKeel can retry the interrupted read once. This retry never repeats a paid balance check. If an update still fails, spending guidance pauses immediately. After a previously complete import, the first temporary failure while the app is open gives the normal one-minute retry a chance to finish before showing a connection alert. **Try again now** remains available.
+
+Another failed refresh, a confirmed connection error, a two-day delay or a failed scheduled check can alert immediately. If the app closes before retrying, the alert becomes eligible on the next check after 90 seconds. A successful refresh clears the warning. Each check still respects notification preferences and quiet hours.
+
 Open the bell and choose **Preview** to see the lock screen message without sending anything. On iPhone, add the site to the Home Screen from Safari and launch from the new icon. Sign in, tap the bell, choose **Set up notifications**, then **Enable notifications** and allow the device prompt. **Send test** requests a single generic notification, even during quiet hours. Check delivery on the enrolled device. The pilot supports one device at a time.
 
 Enabling push registers a signed Plaid callback at `/api/alerts/plaid` for the linked Item. The callback checks transaction updates and connection errors. It does not request an extra paid balance check. Cash suggestions wait for a current balance from a regular review. If registration fails, the normal daily and in-app checks still work. Choose **Retry bank alerts** to retry registration.

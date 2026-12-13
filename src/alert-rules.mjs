@@ -30,6 +30,7 @@ export function alertCandidates({state,plan,feed,now}) {
   const delayed=providerAge>=2*DAY || syncAge>=2*DAY;
   const failed=state.readFailed || !feed.connected;
   if(source!=='sample' && (failed || delayed)) {
+    if(source==='live' && state.readFailed && feed.retryPending && !delayed) return [];
     add('connection',feed.providerUpdatedAt||null,failed?'Bank update failed':'Bank activity is delayed',
       'The plan is on hold. Check your bank connection in Accounts.','accounts','high');
     return alerts;

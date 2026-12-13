@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {bankLifetime, canUpdate, retryDelay, holdForUpdate} from "../public/bank-refresh.mjs";
+import {bankLifetime, canUpdate, retryDelay, holdForUpdate, bankUpdateMessage} from "../public/bank-refresh.mjs";
 
 const minute=60000, now=Date.parse("2026-12-13T18:00:00Z");
 const stamp=(elapsed=0)=>new Date(now-elapsed).toISOString();
@@ -35,6 +35,22 @@ test("automatic updates require a confirmed, eligible funding source",()=>{
   for(const edit of [{source:null},{confirmed:false},{primaryAccountId:null},{source:"sample"}])
     assert.equal(canUpdate({planning:{...planning,...edit}},pilot),false);
   assert.equal(canUpdate(null,null),false);
+});
+
+test("a temporary interruption pauses spending and uses the existing retry schedule",()=>{
+  const interrupted={...feed,connected:false,retryPending:true};
+  const initial={enabled:true,retry:true,retryAt:now+retryDelay(0)};
+  assert.equal(bankLifetime(plan,interrupted),0);
+  assert.equal(bankUpdateMessage(interrupted,initial,now),
+    "Bank update interrupted. Spending guidance is paused. We’ll retry in about a minute while PennyKeel is open.");
+  const retryAt=now+retryDelay(2);
+  const clock=new Date(retryAt).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"});
+  assert.ok(bankUpdateMessage(interrupted,{...initial,retryAt},now).includes("retry at "+clock));
+  assert.match(bankUpdateMessage(interrupted,initial,initial.retryAt),/while we retry/);
+  assert.match(bankUpdateMessage(interrupted,{...initial,retry:false},now),/while we retry/);
+  assert.match(bankUpdateMessage(interrupted,{...initial,enabled:false},now),/Automatic updates are paused/);
+  assert.match(bankUpdateMessage({...feed,connected:false},initial,now),/Waiting for bank activity/);
+  assert.doesNotMatch(bankUpdateMessage(feed,initial,now),/interrupted/);
 });
 
 test("a sleeping tab removes every actionable recommendation and only previews a coherent snapshot",()=>{

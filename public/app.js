@@ -2,7 +2,7 @@ import {alertBell,alertsPage,alertPrefs,alertPreview,deviceStatus,setupPush,same
 import {paydayPage,paydayPreview} from "./payday.mjs";
 import {pilotPage} from "./pilot.mjs";
 import {livePanel,picker} from "./live-setup.mjs";
-import {canUpdate,bankLifetime,holdForUpdate,retryDelay} from "./bank-refresh.mjs";
+import {canUpdate,bankLifetime,holdForUpdate,retryDelay,bankUpdateMessage} from "./bank-refresh.mjs";
 import {forecastPage,wireForecast,captureForecast,restoreForecast} from "./forecast.mjs";
 import {spendingPage,wireSpending,alreadyTracked} from "./spending.mjs";
 
@@ -203,11 +203,15 @@ let inboxTimer;
 function checkInbox() {
   clearTimeout(inboxTimer);
   inboxTimer=setTimeout(async()=>{
-    if (!user || !state || document.hidden || busy || inFlight || waiting || editor.open || view!=="alerts") return;
+    if (!user || !state || document.hidden || busy || inFlight || editor.open || view!=="alerts") return;
+    // A different tab may have recovered the connection during our retry delay.
+    // Leave a due refresh to autoUpdate. Inbox reads only load the saved snapshot.
+    if (waiting && Date.now() >= retryAt) return;
+    const member = user;
     try {
       if (await load(true)) render();
     } catch(e) {
-      if(e.status===401) clearUser();
+      if(e.status===401 && user===member) clearUser();
     }
   },180);
 }
@@ -220,14 +224,9 @@ function updateStatus() {
   if (!banner) return;
   const enabled = mayRetry();
   const running = !!inFlight && enabled;
-  const retry = !running && failures>0;
-  const message = !enabled ? "Automatic updates are paused. Check your connection in Accounts."
-    : retry ? (!bank?.connected || !bank?.asOf ? "Waiting for bank activity." : "Waiting for a current bank update.") +
-      " We’ll retry automatically while PennyKeel is open."
-    : !bank?.asOf ? "Loading your bank activity automatically…"
-    : "Updating bank data automatically. You can keep browsing your saved information.";
+  const retry = !running && (failures>0 || (waiting && bank?.retryPending));
   banner.hidden = !waiting;
-  if (waiting) banner.textContent = message;
+  if (waiting) banner.textContent = bankUpdateMessage(bank, {enabled, retry, retryAt});
   for (const b of app.querySelectorAll('[data-action="sync"]')) {
     if (source()==="live") b.textContent=retry ? "Try again now" : "Check now";
     b.disabled = running;
@@ -1511,11 +1510,23 @@ const commands = {
   sync: async () => {
     if (inFlight) return;
     clearTimeout(updateTimer);
+    // Discard any older inbox read, even if the manual refresh fails.
+    const version=++loadVersion;
     const task=inFlight={};
     try {
       await api("run", {});
-      await load();
+      if (task!==inFlight || version!==loadVersion) return;
+      if (!(await load())) return;
       render();
+      if (task!==inFlight) return;
+    } catch (error) {
+      if (task!==inFlight) return;
+      // The server may have invalidated our balance even if reloading failed.
+      if (error.status!==401) {
+        holdPlan();
+        render();
+      }
+      throw error;
     } finally {
       if (task===inFlight) {
         inFlight=null;

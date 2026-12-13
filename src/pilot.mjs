@@ -1,7 +1,7 @@
 import {assertThat,blankHousehold,memberDb,RequestError,getSnapshot,saveSnapshot,isSampleAccount,limitRequests} from './store.mjs';
 import {identityKeyConfigured,sealIdentity,openIdentity} from './identity-crypto.mjs';
 import {startHistory,recordReview,historyActive,reportHistory} from './pilot-history.mjs';
-import {pilotCredentialIssue,createPilotLink,exchangePilotLink,readPilotAccounts,pilotFeed,removePilot} from './pilot-provider.mjs';
+import {pilotCredentialIssue,createPilotLink,exchangePilotLink,readPilotAccounts,pilotFeed,removePilot,temporaryBankRead} from './pilot-provider.mjs';
 import {describe} from './transactions.mjs';
 import {analyzePaydays} from './pay-pattern.mjs';
 import {householdDay} from './recurring.mjs';
@@ -67,17 +67,19 @@ function lastCompletePaydays(cache,checking,zone) {
   return paydayBaseline(asOf,analyzePaydays(cache.rows,checking,householdDay(asOf,zone)));
 }
 
-export async function liveInputs(env,id,state,refresh,now,activityOnly=false) {
+export async function liveInputs(env,id,state,refresh,now,{activityOnly=false,retryWhileOpen=false}={}) {
   const p=state.planning, ids=new Set([p.primaryAccountId,...p.savingsAccountIds]);
   assertThat(state[outer] && inWindow(state,now),409,'Bank access has expired.');
   const previous=state.feedCache;
   if(refresh) {
+    let stage='activity';
     try {
       checkWindow(state);
       const data=await pilotFeed(env,id,state.access,ids,()=>checkWindow(state));
       checkWindow(state);
       // A bank webhook only reads the existing Transactions product. Invalidate
       // cash guidance until a regular balance check covers the new activity.
+      if(!activityOnly) stage='balance';
       const balances=activityOnly
         ? state.accounts.map(a=>({...a,observedAt:null,availableCents:null,currentCents:null}))
         : (await readPilotAccounts(env,id,state.access)).filter(a=>ids.has(a.id));
@@ -97,10 +99,18 @@ export async function liveInputs(env,id,state,refresh,now,activityOnly=false) {
           rows:data.transactions,choices,paydayIds:previous?.paydayIds||[],paydayBaseline};
       }
       delete state.readFailed;
+      delete state.bankRetryUntil;
     } catch(error) {
       checkWindow(state);
       if(![409,502,503].includes(error.status??error.code)) throw error;
-      // An unsuccessful refresh invalidates even a recently cached spend decision.
+      // A visible tab already retries after a minute. Allow that first retry
+      // before notifying, without allowing stale data to authorize spending.
+      const temporary=temporaryBankRead(error);
+      const defer=retryWhileOpen && temporary && !state.readFailed && previous?.meta?.history_status===completeHistory;
+      if(defer) state.bankRetryUntil=Date.now()+90_000;
+      else delete state.bankRetryUntil;
+      // Never log the provider message, bank data or household identifiers.
+      console.warn('PennyKeel bank read',stage,temporary?error.readReason:'unavailable',defer?'retry':'hold');
       state.readFailed=true;
       state.accounts=state.accounts.map(a=>({...a,observedAt:null,currentCents:null,availableCents:null}));
     }
@@ -123,7 +133,10 @@ export async function liveInputs(env,id,state,refresh,now,activityOnly=false) {
     }
     state.feedCache.paydayBaseline=paydayBaseline(feed.asOf,feed.payday);
   }
-  if(state.readFailed) feed.connected=false;
+  if(state.readFailed) {
+    feed.connected=false;
+    if(state.bankRetryUntil>Math.max(Date.now(),Date.parse(now))) feed.retryPending=true;
+  }
   feed.candidates=feed.candidates.filter(c=>c.accountId===p.primaryAccountId);
   return {accounts:state.accounts,feed};
 }

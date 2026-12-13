@@ -138,8 +138,8 @@ async function alertFixture(t) {
   };
   // This request is constructed outside the household cookie and Origin helper.
   // The signature rather than the member's browser session authenticates it.
-  async function signed(item_id='raw-provider-item') {
-    const body=JSON.stringify({webhook_type:'TRANSACTIONS',webhook_code:'SYNC_UPDATES_AVAILABLE',
+  async function signed(item_id='raw-provider-item',error=false) {
+    const body=JSON.stringify({webhook_type:error?'ITEM':'TRANSACTIONS',webhook_code:error?'ERROR':'SYNC_UPDATES_AVAILABLE',
       item_id,environment:'production'},null,2);
     const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
     const header=encode({alg:'ES256',typ:'JWT',kid:bank.verificationKey.kid});
@@ -841,6 +841,109 @@ test('automatic imports are scoped, rate limited, and independent of starting a 
   bank.calls.length=0;
   await denied('bank/update',body,409);
   assert.deepEqual(bank.calls,[]);
+});
+
+// Isolate bank failure pushes from other legitimate alerts on a fresh plan.
+async function connectionFixture(t) {
+  const f=await alertFixture(t);
+  await f.ok('alerts',{...f.device,action:'settings',prefs:{kinds:['connection'],quiet:false,start:'21:00',end:'08:00'}});
+  return f;
+}
+
+test('a temporary transaction error recovers within the update without an extra balance read or connection alert',async t=>{
+  const {bank,env,device,ok,pushes}=await connectionFixture(t);
+  t.mock.timers.tick(16*60000);
+  let attempts=0;
+  env.PLAID_PRODUCTION_FETCH=async(url,options)=>{
+    if(url.endsWith('/transactions/sync') && !attempts++)
+      return Response.json({error_code:'INTERNAL_SERVER_ERROR'},{status:503});
+    return bank.fetch(url,options);
+  };
+  await ok('bank/update',device);
+  assert.equal(attempts,3); // two selected accounts and one retry
+  assert.equal(bank.calls.filter(path=>path==='/accounts/get').length,1);
+  assert.equal(bank.calls.filter(path=>path==='/accounts/balance/get').length,1);
+  const state=await ok('state');
+  assert.equal(state.decision.status,'ready');
+  assert.ok(!state.alerts.items.some(a=>a.kind==='connection'));
+  assert.equal(pushes.length,0);
+});
+
+test('an interrupted balance check holds spending quietly until the visible tab retries, then clears',async t=>{
+  const {bank,env,ok,device,pushes}=await connectionFixture(t);
+  const warn=t.mock.method(console,'warn',()=>{});
+  t.mock.timers.tick(16*60000);
+  let attempts=0;
+  env.PLAID_PRODUCTION_FETCH=async(url,options)=>{
+    if(url.endsWith('/accounts/balance/get') && !attempts++) throw new DOMException('raw-provider-secret','TimeoutError');
+    return bank.fetch(url,options);
+  };
+  await ok('bank/update',device);
+  const state=await ok('state'),feed=await ok('bank/feed?source=live');
+  assert.equal(attempts,1);
+  assert.equal(feed.connected,false);
+  assert.equal(feed.retryPending,true);
+  assert.equal(state.decision.status,'hold');
+  assert.equal(state.decision.safeToSpendCents,0);
+  assert.equal(state.decision.availableCents,null);
+  assert.deepEqual(state.alerts.items,[]);
+  assert.equal(pushes.length,0);
+  assert.deepEqual(warn.mock.calls[0].arguments,['PennyKeel bank read','balance','timeout','retry']);
+  t.mock.timers.tick(60_000);
+  await ok('bank/update',device);
+  assert.equal(attempts,2);
+  assert.equal((await ok('state')).decision.status,'ready');
+  assert.equal((await ok('bank/feed?source=live')).retryPending,undefined);
+  assert.equal(pushes.length,0);
+});
+
+test('a repeated interruption notifies once and a manual check clears the warning',async t=>{
+  const {bank,env,ok,device,pushes}=await connectionFixture(t);
+  env.PLAID_PRODUCTION_FETCH=async(url,options)=>url.endsWith('/accounts/balance/get')
+    ? new Response('upstream outage',{status:502}) : bank.fetch(url,options);
+  for(let attempt=0;attempt<3;attempt++) {
+    t.mock.timers.tick(attempt===0?16*60000:60000);
+    await ok('bank/update',device);
+    const state=await ok('state');
+    assert.equal(state.decision.status,'hold');
+    assert.deepEqual(state.alerts.items.map(a=>a.kind),attempt?['connection']:[]);
+    assert.equal(pushes.length,attempt?1:0);
+  }
+  env.PLAID_PRODUCTION_FETCH=bank.fetch;
+  assert.equal((await ok('run',{})).decision.status,'ready');
+  assert.ok(!(await ok('state')).alerts.items.some(a=>a.kind==='connection'));
+});
+
+test('an open-tab retry cannot hide a confirmed bank error or suppress the alert indefinitely',async t=>{
+  const {bank,env,ok,signed,pushes}=await connectionFixture(t);
+  const offline=async(url,options)=>url.endsWith('/accounts/balance/get')
+    ? Promise.reject(Error('offline')) : bank.fetch(url,options);
+  env.PLAID_PRODUCTION_FETCH=offline;
+  await ok('run',{});
+  assert.deepEqual((await ok('state')).alerts.items,[]);
+  t.mock.timers.tick(91_000);
+  assert.deepEqual((await ok('state')).alerts.items.map(a=>a.kind),['connection']);
+  env.PLAID_PRODUCTION_FETCH=bank.fetch;
+  await ok('run',{});
+  const sent=pushes.length;
+  env.PLAID_PRODUCTION_FETCH=offline;
+  await ok('run',{});
+  assert.equal((await ok('bank/feed?source=live')).retryPending,true);
+  await (await signed(undefined,true))();
+  assert.equal((await ok('bank/feed?source=live')).retryPending,undefined);
+  assert.deepEqual((await ok('state')).alerts.items.map(a=>a.kind),['connection']);
+  assert.equal(pushes.length,sent+1);
+});
+
+test('a scheduled failure alerts immediately because no visible tab is expected to retry',async t=>{
+  const {bank,env,ok,pushes}=await connectionFixture(t);
+  t.mock.timers.tick(day);
+  env.PLAID_PRODUCTION_FETCH=async(url,options)=>url.endsWith('/accounts/balance/get')
+    ? Promise.reject(Error('offline')) : bank.fetch(url,options);
+  assert.equal((await runScheduled(env)).failed,0);
+  assert.equal((await ok('bank/feed?source=live')).retryPending,undefined);
+  assert.deepEqual((await ok('state')).alerts.items.map(a=>a.kind),['connection']);
+  assert.equal(pushes.length,1);
 });
 
 test('a failed automatic refresh keeps posted pay and retries without replaying it',async t=>{
