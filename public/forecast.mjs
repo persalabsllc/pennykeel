@@ -62,6 +62,15 @@ export function forecastScenario(calendar,pay,{scenario,amountCents=pay.amountCe
   return {result,useLow};
 }
 
+// A monthly range does not tell us which day a particular check will land.
+// Use the same explanation in Budget and the daily cash forecast.
+export function missingCheckReason(calendar) {
+  if(calendar.manualPay) return 'Your plan uses individual checks instead of repeating past pay.';
+  if(calendar.pattern?.nextDate && calendar.pattern.nextDate!==calendar.nextPayday)
+    return 'Your saved payday differs from the date suggested by past deposits.';
+  return 'There’s no reliable amount for this payday yet.';
+}
+
 function payBasis(plan,calendar,pay,usd) {
   if(calendar.confirmPayday && !calendar.manualPay)
     return 'New payroll detected. Confirm the date of your next check in Payday manager.';
@@ -69,11 +78,8 @@ function payBasis(plan,calendar,pay,usd) {
   if(plan.paycheckHold) return plan.paycheckHold;
   if(calendar.incomeHold) return 'Review the possible deposit in Payday manager before counting another check.';
   if(pay.manual) return 'Starts with your saved take-home estimate for one check. No later deposits are assumed.';
-  if(calendar.manualPay) return 'Past pay isn’t projected automatically. Enter a check in Payday manager or test an amount below.';
   const pattern=calendar.pattern;
-  if(pattern?.nextDate && pattern.nextDate!==calendar.nextPayday)
-    return 'Your saved date differs from the payroll pattern. Check the date or enter an amount for this check.';
-  if(!pattern) return 'No clear payroll pattern yet. Enter an estimate to test a paycheck.';
+  if(!pay.amountCents || !pattern) return missingCheckReason(calendar)+' Enter an amount to test this check.';
   return 'Based on '+pattern.count+' posted checks. Median '+usd(pattern.amountCents)+
     (pattern.lowCents!==pattern.highCents?' ('+usd(pattern.lowCents)+'–'+usd(pattern.highCents)+')':'')+'.';
 }

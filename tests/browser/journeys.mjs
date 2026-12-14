@@ -29,6 +29,31 @@ async function observeHousing(page,id,kind) {
   await form.waitFor({state:'hidden'});
 }
 
+test('posted pay, next month’s estimates and spending stay separate across Penney, Payday and Budget',async t=>{
+  const page=await sample(t);
+  const cash=page.locator('.pk-money');
+  const starting=await cash.innerText();
+  const posted=await ask(page,'How much did I make this month?');
+  assert.match(await posted.innerText(),/\$2,185\.00 across 1 posted payroll deposit/);
+  const projected=await ask(page,'Estimate my income next month');
+  assert.match(await projected.innerText(),/No change to today’s spending limit/);
+  const estimates=await projected.locator('.pn-data b').allTextContents();
+  assert.equal(estimates.length,3);
+  await projected.getByRole('button',{name:'See pay history'}).click();
+  for(const view of ['Payday manager','Budget']) {
+    await page.getByRole('heading',{name:view,exact:true}).waitFor();
+    const monthly=page.locator('.pd-month');
+    await monthly.waitFor();
+    assert.deepEqual(await monthly.locator('dt').allTextContents(),['Conservative','Typical','Optimistic']);
+    assert.deepEqual(await monthly.locator('dd').allTextContents(),estimates);
+    await fitsScreen(page);
+    if(view==='Payday manager')await tab(page,'Budget');
+  }
+  assert.equal(await page.locator('.bp-extras summary b').innerText(),starting);
+  await tab(page,'Today');
+  assert.equal(await cash.innerText(),starting);
+});
+
 test('Today, Penney and Budget agree on mobile through a pending debit, posting, return and reload',async t=>{
   const page=await sample(t);
   const cash=page.locator('.pk-money');

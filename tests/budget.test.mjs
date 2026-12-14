@@ -3,6 +3,7 @@ import test from 'node:test';
 import {buildAdvice} from '../src/advisory.mjs';
 import {paycheckPlan} from '../src/paycheck.mjs';
 import {budgetPage,budgetParts,wireBudget} from '../public/budget.mjs';
+import {forecastPage} from '../public/forecast.mjs';
 import {wireSpending} from '../public/spending.mjs';
 
 const ui={
@@ -142,6 +143,27 @@ test('an upcoming date on its own offers a take-home estimate before the forecas
   const html=budgetPage(plan,state,ui);
   assert.match(html,/Payday · 2026-12-30[\s\S]+take-home estimate[\s\S]+Plan paycheck[\s\S]+data-bp-plot/);
   assert.doesNotMatch(html,/Projected ·|USD240000|data-bp-mode/);
+});
+
+test('monthly estimates and individual checks have separate evidence on both cash screens',async()=>{
+  const {plan,state}=await sample();
+  delete plan.paycheck;
+  const withHistory={...ui,payForecast:'<section>Monthly estimates</section>',entries:()=>''};
+  const card=()=>budgetPage(plan,state,withHistory).split('bp-strip')[0];
+  assert.match(card(),/past deposits to estimate monthly pay.*individual checks/);
+  assert.doesNotMatch(budgetPage(plan,state,ui),/estimate monthly pay/);
+  plan.forecast.manualPay=false;
+  plan.forecast.pattern=null;
+  assert.match(card(),/no reliable amount for this payday/);
+  plan.forecast.pattern={nextDate:'2026-12-31',amountCents:55000,lastDate:'2026-12-17',cadence:'biweekly'};
+  for(const html of [card(),forecastPage(plan,withHistory)]) {
+    assert.match(html,/saved payday differs from the date suggested by past deposits/);
+    assert.doesNotMatch(html,/USD55000/);
+  }
+  plan.paycheckHold='Check transaction matches.';
+  const held=budgetPage(plan,state,withHistory);
+  assert.match(held,/Check transaction matches/);
+  assert.doesNotMatch(held,/estimate monthly pay|Monthly estimates|saved payday differs/);
 });
 
 test('the latest feed must still match the selected account and have no new payroll awaiting review',async()=>{

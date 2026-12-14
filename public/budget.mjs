@@ -1,6 +1,6 @@
 import {budgetParts,spendingStatus} from './plan-status.mjs';
 export {budgetParts};
-import {initialPay,forecastScenario} from './forecast.mjs';
+import {initialPay,forecastScenario,missingCheckReason} from './forecast.mjs';
 
 const pct=n=>Number((100*n).toFixed(3));
 const link='bp-link';
@@ -21,13 +21,13 @@ function essentials(p,state,{usd,action,when}) {
 
 // Upcoming cash is an estimate. Keep the available balance, its reserves
 // and the spending cap entirely separate from the projected deposits.
-function payOutlook(p,{when,usd,nav,action,esc}) {
+function payOutlook(p,{when,usd,nav,action,esc,payForecast}) {
   const f=p.forecast, pay=initialPay(p,f);
   const date=when(f.nextPayday), through=when(p.protectThrough);
   if(!pay.amountCents) {
     const hold=p.paycheckHold || (pay.early?'Check whether your pay already arrived.':'');
-    const reason=hold || (f.manualPay?'Past pay isn’t being repeated. ':'I don’t have a steady pay pattern yet. ')+
-      'Add your take-home estimate to include it in the forecast.';
+    const reason=hold || (payForecast?'I used past deposits to estimate monthly pay. ':'')+
+      missingCheckReason(f)+' Add a take-home estimate to include this check in the cash forecast.';
     return `<div class="bp-outlook">
       <strong>Payday · ${date}</strong>${note(esc(reason))}
       ${hold?nav('payday','Check payday',link):action('coach','Plan paycheck',link,'data-tab="income"')}
