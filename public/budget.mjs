@@ -1,34 +1,12 @@
-import {bankAligned} from './bank-refresh.mjs';
+import {budgetParts,spendingStatus} from './plan-status.mjs';
+export {budgetParts};
 import {initialPay,forecastScenario} from './forecast.mjs';
 
-const money=n=>Number.isSafeInteger(n) && n>=0;
 const pct=n=>Number((100*n).toFixed(3));
 const link='bp-link';
 const shortTime={month:'short', day:'numeric', hour:'numeric', minute:'2-digit'};
 const label=(name,value)=>`<div class="bp-line"><span>${name}</span><strong>${value}</strong></div>`;
 const note=text=>`<p class="bp-note">${text}</p>`;
-
-// The plan funds a share of this month's extras through payday. Counting
-// the whole monthly amount a second time would overstate the balance.
-export function budgetParts(plan) {
-  const p=plan;
-  const lateExtras=p.monthlyFunRemainingCents-p.safeToSpendCents;
-  const payments=p.billsReservedCents+p.pendingOutflowCents+p.creditPaymentsReservedCents;
-  const later=p.futureReserveCents+p.savingsCents+p.investingCents+p.debtCents+lateExtras;
-  const parts=[
-    {key:'payments',name:'Bills & debits',amount:payments},
-    {key:'essentials',name:'Essentials',amount:p.essentialsCents},
-    {key:'cushion',name:'Checking cushion',amount:p.cushionCents},
-    {key:'later',name:'Goals & later costs',amount:later},
-    {key:'extras',name:'Safe for extras',amount:p.safeToSpendCents}
-  ];
-  const total=parts.reduce((n,row)=>n+row.amount,0);
-  if(!Number.isSafeInteger(p.availableCents) || !parts.every(row=>money(row.amount)) ||
-    ![p.shortfallCents,p.monthlyFunCents,p.monthlyFunSpentCents,lateExtras].every(money) ||
-    total!==p.availableCents+p.shortfallCents ||
-    p.monthlyFunSpentCents+p.monthlyFunRemainingCents!==p.monthlyFunCents) return null;
-  return {parts:parts.filter(row=>row.key!=='later'||row.amount),total,lateExtras};
-}
 
 function essentials(p,state,{usd,action,when}) {
   const split=state.coach?.essentials;
@@ -218,17 +196,20 @@ export function budgetPage(p,state,ui) {
   const {intro,action,nav,esc}=ui;
   const heading=intro('Budget',action('settings','Plan settings','quiet'));
   const source=state?.planning?.source;
-  const age=Date.parse(p?.asOf)-Date.parse(p?.observedAt);
   const bank=ui.bank;
   const review=p?.paydayReview || p?.forecast?.confirmPayday || bank?.payday?.newIds?.length;
-  const aligned=!Object.hasOwn(ui,'bank') || bankAligned(p,bank,state?.planning);
-  const ready=source && state.planning.confirmed && aligned && source===p?.source && p.status==='ready' && !p.previewOnly &&
-    !review && !p.creditHoldReasons?.length && !p.issues?.length && p.forecast?.days?.length>=7 &&
-    age>=-1000 && age<900000;
-  const breakdown=ready && budgetParts(p);
+  const status=spendingStatus({plan:p,state,bank});
+  const canShow=status==='ready' || (status==='income' && p.paycheckHold && p.status==='ready' && !p.issues?.length);
+  const breakdown=canShow && p.forecast?.days?.length>=7 && budgetParts(p);
   if(!breakdown) {
+    if(status==='bank' && ui.refreshing) return heading+`<div class="bp-layout">
+      <section class="bp-card bp-hold"><h2>Updating your budget</h2>
+        ${note('You can review saved bills and pay history while the balance updates.')}
+        ${nav('bills','View bills',link)} ${nav('payday','Pay history',link)}
+      </section>${shortcuts(ui)}</div>`;
     const first=p?.issues?.[0] || p?.creditHoldReasons?.[0];
     const reason=!source?'Choose a checking account to see your budget.':
+      status==='inconsistent'?'The cash breakdown does not match checking. Reload your plan before spending.':
       first?.message || first || p?.paycheckHold || (review?'Confirm your next payday to avoid counting a deposit twice.':
         'Check your bank connection and cash plan before relying on an amount.');
     return heading+`<div class="bp-layout"><section class="bp-card bp-hold">
@@ -246,6 +227,7 @@ export function budgetPage(p,state,ui) {
   return heading+`<div class="bp-layout">
     ${checking(p,state,breakdown,ui)}
     ${forecastCard(p,ui)}
+    ${ui.payForecast || ''}
     ${monthly(p,ui)}
     ${shortcuts(ui)}
   </div>`;

@@ -1,6 +1,6 @@
-import {budgetParts} from "./budget.mjs";
+import {spendingStatus} from "./plan-status.mjs";
 import {paycheckPanel} from "./paycheck.mjs";
-import {monthlyPayHistory} from "./pay-history.mjs";
+import {monthlyPayHistory,PAY_HISTORY_DAYS} from "./pay-history.mjs";
 const cadence = {weekly:"Weekly",biweekly:"Every two weeks",semimonthly:"Twice a month",monthly:"Monthly"};
 const plus = (date,days) => new Date(Date.parse(date)+days*86400000).toISOString().slice(0,10);
 const full = {month:"short",day:"numeric",year:"numeric"};
@@ -11,22 +11,18 @@ function paySnapshot(p,bank,state) {
   const {source,primaryAccountId}=state.planning;
   const pay=bank?.payday;
   if(!primaryAccountId || pay?.accountId!==primaryAccountId || !pay.through ||
-    source!==bank.source || p?.source!==source || !bank.asOf || (!bank.connected && source!=="live")) return null;
-  const now=Date.parse(p.asOf);
-  const recent=(stamp,max=900000,skew=1000)=>{
-    const age=now-Date.parse(stamp);
-    return age>=-skew && age<=max;
-  };
+    source!==bank.source || p?.source!==source || !bank.asOf || (!bank.connected && source!=="live") ||
+    !Array.isArray(pay.newIds) || !Array.isArray(pay.sources) ||
+    !pay.sources.every(s=>Array.isArray(s?.deposits) && s.deposits.length))return null;
   const partial=source!=="sample" && bank.historyStatus!=="HISTORICAL_UPDATE_COMPLETE";
-  const providerOK=source==="sample" || (source==="plaid" && !bank.providerUpdatedAt) ||
-    recent(bank.providerUpdatedAt,48*3600000,60000);
   const calendar=p.forecast || p.previewForecast;
-  const aligned=p.transactionsSyncedAt===bank.asOf && (!calendar || pay.through===calendar.days[0].date);
-  const saved=!!(p.previewOnly || p.previewForecast || !bank.connected || partial || !providerOK || !aligned ||
-    !recent(p.observedAt) || (source!=="sample" && !recent(bank.asOf)));
-  const testable=aligned && bank.connected && !partial && !p.paydayReview &&
-    !pay.newIds.length && !p.creditHoldReasons?.length && (saved ? p.previewForecast : p.status==="ready" && p.forecast);
-  return {pay,saved,partial,testable};
+  const status=spendingStatus({plan:p,bank,state});
+  const aligned=p.transactionsSyncedAt===bank.asOf && p.providerUpdatedAt===bank.providerUpdatedAt &&
+    (!calendar || pay.through===calendar.days?.[0]?.date);
+  const saved=!!(p.previewForecast || !aligned || status==="bank");
+  const testable=aligned && bank.connected && !partial && !p.paydayReview && !p.paycheckHold && !calendar?.incomeHold &&
+    !pay.newIds.length && !p.creditHoldReasons?.length && (saved ? p.previewForecast : status==="ready" && p.forecast);
+  return {pay,saved,partial,testable,status};
 }
 
 export function paydayPreview(p,bank,state,{nav,when,esc}) {
@@ -45,6 +41,15 @@ export function paydayPreview(p,bank,state,{nav,when,esc}) {
   </section>`;
 }
 
+// The latest payday can be split across several deposits. During review show
+// only the new evidence, since other parts may already be acknowledged.
+function latestDeposits(pay,review) {
+  const latest=pay.sources[0]?.deposits[0]?.date;
+  return pay.sources.flatMap(s=>s.deposits
+    .filter(d=>review?.size ? review.has(d.id) : d.date===latest)
+    .map(d=>({...d,label:s.label}))).sort((a,b)=>b.date.localeCompare(a.date));
+}
+
 function posted({pay,saved,partial},bank,{esc,usd,when,nav}) {
   const latest = pay.sources[0];
   const stamp=when(bank.asOf,{...full,hour:"numeric",minute:"2-digit"});
@@ -54,11 +59,13 @@ function posted({pay,saved,partial},bank,{esc,usd,when,nav}) {
     <h2>Watching for pay</h2><p>${saved ? "No payroll identified in the saved activity yet." : "No posted payroll identified in checking yet. You can still set the next date."}</p>
     ${nav("activity","Check transactions →")}${foot}</section>`;
   const pending = new Set(saved ? [] : pay.newIds);
-  const checks = pending.size ? pay.sources.flatMap(s=>s.deposits.filter(d=>pending.has(d.id)).map(d=>({...d,label:s.label})))
-    .sort((a,b)=>b.date.localeCompare(a.date)) : [{...latest.deposits[0],label:latest.label}];
+  const checks=latestDeposits(pay,pending);
+  if(!checks.length)return nav("activity","Review payroll activity →");
   const first=checks[0], multi=checks.length>1;
-  const title=multi ? checks.length+" new payroll deposits" : pending.size ? "New payroll deposit" : "Latest posted paycheck";
-  const compare=!multi && latest.deposits.length>1 && latest.deposits[0].id===first.id;
+  const title=multi ? pending.size ? checks.length+" new payroll deposits" : "Latest posted pay · "+checks.length+" deposits"
+    : pending.size ? "New payroll deposit" : "Latest posted paycheck";
+  const compare=!multi && latest.deposits[0].id===first.id && latest.deposits[1]?.date!==first.date &&
+    latest.deposits.length>1 && latest.deposits[1].date!==latest.deposits[2]?.date;
   const delta=compare ? first.amountCents-latest.deposits[1].amountCents : 0;
   return `<section class="hero pd-post">
     <span class="eyebrow">${esc(title)}</span>
@@ -72,7 +79,7 @@ function posted({pay,saved,partial},bank,{esc,usd,when,nav}) {
 
 // Only use a report aligned with the exact checking feed on this screen.
 // The bank can change between the state, plan and history requests.
-function reportCard(report,{pay,saved},bank,p,{esc,usd,when,nav,action}) {
+function reportCard(report,{pay,saved,status:allocation},bank,p,{esc,usd,when,nav,action}) {
   if(!report || saved || report.accountId!==pay.accountId || report.asOf!==bank.asOf ||
       report.through!==pay.through || (report.status==='review')!==!!pay.newIds.length)return '';
   const {status,expectedDate,expectedCents,deltaCents,deposits,postedCents,parts,daysFromExpected,upcoming}=report;
@@ -97,12 +104,12 @@ function reportCard(report,{pay,saved},bank,p,{esc,usd,when,nav,action}) {
     const matches=pay.sources.filter(s=>s.deposits.some(x=>x.date===d.date && x.amountCents===d.amountCents));
     return matches.length===1 ? esc(matches[0].label) : 'Posted';
   };
-  const previous=pay.sources[0]?.deposits[0];
+  const previous=current ? [] : latestDeposits(pay);
   const details=current?`<details><summary>${deposits.length===1?'Deposit details':deposits.length+' deposits'}</summary>
     ${deposits.map(d=>row(payer(d)+' · '+date(d.date),amt(d.amountCents))).join('')}
     ${parts?.map((a,i)=>a?row('Planned '+['base / draw','commission','other'][i],amt(a)):'').join('')||''}
     ${nav('activity','View transactions →')}</details>`:
-    previous && status!=='changed'?row('Last posted · '+date(previous.date),amt(previous.amountCents)):'';
+    previous.length && status!=='changed'?row('Last posted · '+date(previous[0].date),amt(previous.reduce((sum,d)=>sum+d.amountCents,0))):'';
   const statusText=status==='changed'?'The bank activity for your last report changed. Review it before relying on that check.':
     status==='check'?'I haven’t identified this check yet. Look for a pending deposit or a different bank description.':
     !current?(p.paycheckHold?'A deposit needs a closer look. Check your transactions before counting new pay.':
@@ -111,9 +118,8 @@ function reportCard(report,{pay,saved},bank,p,{esc,usd,when,nav,action}) {
     !report.comparable?'I can’t reliably match this payroll with the expected check. Check the dates and payer.':
     deltaCents===null?'There was no take-home estimate to compare.':
     deltaCents<0?'If your pay comes in parts, check for another deposit.':'';
-  const ready=current && status==='confirmed' && p.status==='ready' && !p.paydayReview && !p.creditHoldReasons?.length &&
-    !p.issues?.length && !due && Number.isSafeInteger(p.safeToSpendCents);
-  const balanced=ready && budgetParts(p);
+  const reviewed=status==='confirmed' && !due;
+  const balanced=reviewed && allocation==='ready';
   const label=report.estimateSource==='history'||(!current && upcoming.source==='history')?'Estimated':'Expected';
   const postLabel=current?amt(postedCents):status==='changed'?'Recheck':'Waiting';
   return `<section class="panel pr-card">
@@ -123,7 +129,7 @@ function reportCard(report,{pay,saved},bank,p,{esc,usd,when,nav,action}) {
     ${insights?`<div class="pr-delta${deltaCents<0?' pr-short':''}">${insights}</div>`:''}
     ${statusText?`<p>${statusText}</p>`:''}${details}
     ${balanced?row('Extras through '+date(p.periodEnd),amt(p.safeToSpendCents)):
-      ready?'<p>Check the breakdown. The plan totals don’t match the available balance.</p>':''}
+      reviewed && allocation==='inconsistent'?'<p>Check the breakdown. The plan totals don’t match the available balance.</p>':''}
     ${current?'<p>The plan starts with '+(balanced?amt(p.availableCents)+' in checking':'available checking')+'. Posted pay is never added a second time.</p>':''}
     ${status==='confirmed' && upcoming.date?`<p>${due?'Check for new payroll':'Next expected pay'} · ${date(upcoming.date)}${upcoming.cents?' · '+amt(upcoming.cents):''}</p>`:''}
     ${!current && (status!=='watching'||p.paycheckHold)?nav('activity','Check transactions →'):
@@ -155,15 +161,17 @@ function paydayForm(p,pay,saved,{esc,when,action,err},hasEstimate) {
       ${err}
       <button class="btn" type="submit">Confirm next payday</button>
     </form>
-    <p class="small">${hasEstimate?"Changing the date or confirming posted pay clears this estimate. ":"Confirming saves the date only. "}Future income only counts as available cash once it posts.</p>
+    <p class="small">${hasEstimate?"Changing the date clears this estimate. Confirming pay also clears it unless the deposits match a prior payday. ":"Confirming saves the date only. "}Future income only counts as available cash once it posts.</p>
     ${!hasEstimate && date && p.status==="ready" && !p.paydayReview && !pay.newIds.length && !p.paycheckHold && !p.creditHoldReasons?.length?
       action("coach","Import paycheck","quiet",'data-tab="income" data-import-pay="1"'):""}
   </section>`;
 }
 
-function cash(p,{esc,when,usd,nav,line,note,action,actionRow}) {
-  const problem=p.issues?.[0] || p.creditHoldReasons?.[0] || p.paycheckHold;
-  if(p.status!=="ready" || problem || p.paydayReview) {
+function cash(p,{esc,when,usd,nav,line,note,action,actionRow},status) {
+  const problem=p.issues?.[0] || p.creditHoldReasons?.[0] || p.paycheckHold ||
+    (status==="inconsistent" ? "The plan totals don’t match checking. Reload your plan before spending." :
+      status==="plan" ? "Confirm the accounts and plan settings before using the allowance." : "");
+  if(status!=="ready") {
     return `<section class="panel pd-cash"><h2>Allocation on hold</h2>
       ${note(problem || (p.forecast?.confirmPayday ? "Confirm the next expected date to recalculate your plan." : "Your next check may already be in checking. The allowance stays on hold until the dates are clear."))}
       <div class="actions">${nav("plan","Review your plan →")}${action("settings","Plan settings","smallbtn secondary")}</div></section>`;
@@ -203,7 +211,7 @@ function cash(p,{esc,when,usd,nav,line,note,action,actionRow}) {
   </section>`;
 }
 
-function monthlyForecast(pay,{esc,when,usd}) {
+export function monthlyForecast(pay,{esc,when,usd}) {
   if(!pay) return "";
   const month=when(pay.month,{month:"long",year:"numeric"});
   const count=(n,word)=>esc(n)+" "+word+(n===1?"":"s");
@@ -227,21 +235,25 @@ function monthlyForecast(pay,{esc,when,usd}) {
 
 function history({pay,saved,testable:calendar},{esc,when,usd,action,line,nav}) {
   const testable=calendar && calendar.nextPayday<=calendar.days.at(-1).date;
+  const dates=pay.sources.map(s=>new Set(s.deposits.map(d=>d.date)).size);
+  const canTest=(s,i)=>testable && dates[i]>1 && s.medianCents<=1e11;
   const rows=pay.sources.map((s,i)=>{
     const test=(label,field)=>action("test-pay",label+" "+usd(s[field]),"smallbtn secondary",'data-index="'+i+'" data-estimate="'+field+'"');
-    const count=s.deposits.length;
+    const count=s.deposits.length, dayCount=dates[i];
+    const split=dayCount<count;
+    const detail=split ? count+" posted deposits on "+dayCount+" "+(dayCount===1?"date":"dates") : count+" posted "+(count===1?"check":"checks");
     return `<article class="pd-source">
       <div class="between"><h3>${esc(s.label)}</h3><span class="pill">${esc(cadence[s.cadence]||"No clear schedule")}</span></div>
-      ${count>1 ? line("Median check",usd(s.medianCents))+ (s.lowCents!==s.highCents ? line("Range",usd(s.lowCents)+" – "+usd(s.highCents)):"") : ""}
-      <details><summary>${count} posted ${count===1?"check":"checks"} · last ${when(s.deposits[0].date)}</summary>
+      ${dayCount>1 ? line(split?"Median payday":"Median check",usd(s.medianCents))+ (s.lowCents!==s.highCents ? line("Range",usd(s.lowCents)+" – "+usd(s.highCents)):"") : ""}
+      <details><summary>${detail} · last ${when(s.deposits[0].date)}</summary>
         ${s.deposits.map(d=>line(when(d.date,full),usd(d.amountCents))).join("")}</details>
-      ${testable && count>1 ? `<div class="actions">${s.lowCents<s.medianCents ? test("Test low","lowCents"):""}${test("Test median","medianCents")}</div>`:""}
+      ${canTest(s,i) ? `<div class="actions">${s.lowCents<s.medianCents ? test("Test low","lowCents"):""}${test("Test median","medianCents")}</div>`:""}
     </article>`;
   }).join("");
   return `<details class="panel pd-history"${pay.hasReversal||pay.newIds.length?" open":""}><summary>Pay by source · ${pay.sources.length===1?"1 source":pay.sources.length+" sources"}</summary>
-    <p class="panelintro">Up to 120 days of posted payroll in checking. Predicting a payday requires at least three checks on a regular schedule.</p>
+    <p class="panelintro">Up to ${PAY_HISTORY_DAYS} days of posted payroll in checking. Predicting a payday requires at least three checks on a regular schedule. We add same-day deposits from each source before comparing paydays.</p>
     ${pay.hasReversal?'<p class="issues">A possible payroll reversal was excluded. Check the original transactions.</p>':""}
-    ${testable && pay.sources.some(s=>s.deposits.length>1)?`<p class="small">${saved?"Preview only · using your saved balance. ":""}Test one check on ${when(calendar.nextPayday)} in Forecast. Tests never change your plan.</p>`:""}
+    ${pay.sources.some(canTest)?`<p class="small">${saved?"Preview only · using your saved balance. ":""}Test one check on ${when(calendar.nextPayday)} in Forecast. Tests never change your plan.</p>`:""}
     ${rows}${nav("activity","View transactions →")}
   </details>`;
 }
@@ -261,13 +273,14 @@ export function paydayPage(p,bank,state,ui) {
   </section>` : paydayForm(p,manual?{...pay,sources:[]}:pay,date,ui,!!state.coach?.income);
   const split=saved ? `<section class="panel pd-cash"><h2>Allocation on hold</h2>
     ${note("Payday confirmation and spending amounts will be available once your balance and activity are up to date.")}
-    ${nav("plan","Review your plan →")}</section>` : cash(p,ui);
+    ${nav("plan","Review your plan →")}</section>` : cash(p,ui,snapshot.status);
   const compact=date>pay.through && !p.paydayReview && !p.paycheckHold && !pay.newIds.length && !saved;
   const schedule=compact?`<details class="panel pd-schedule"><summary>Next payday · ${ui.when(date,full)} · Edit</summary>${next}</details>`:next;
   const outlook=saved ? null : monthlyPayHistory({plan:p,bank,state});
+  const preview=!saved && snapshot.status==="ready" ? p : {...p,paycheck:null,previewOnly:true};
   return title+`<div class="pd-grid">
     <div class="stack pd-main">${reportCard(state.paydayReport,snapshot,bank,p,ui)||posted(snapshot,bank,ui)}${schedule}
-      ${monthlyForecast(outlook,ui)}${paycheckPanel(p,state,ui)}</div>
+      ${monthlyForecast(outlook,ui)}${paycheckPanel(preview,state,ui)}</div>
     ${split}${pay.sources.length||pay.hasReversal ? history(snapshot,ui):""}
   </div>`;
 }

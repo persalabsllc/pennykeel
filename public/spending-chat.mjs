@@ -22,7 +22,7 @@ const byCategory=[
 
 // The report is retrospective. "November" means the most recent observed
 // November, not the next date the purchase calendar would choose.
-function periods(q) {
+export function periods(q) {
   return [...q.matchAll(names)].map(([,name,year])=>({
     number:String(namedMonths.indexOf(name.slice(0,3))+1).padStart(2,'0'),year
   }));

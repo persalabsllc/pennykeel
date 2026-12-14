@@ -39,7 +39,14 @@ function combine(rows,ids) {
 }
 function samePayer(deposits) {
   const label=deposits[0].label;
-  return label && label!=='Unidentified payroll' && deposits.every(d=>d.label===label);
+  return !!label && label!=='Unidentified payroll' && deposits.every(d=>d.label===label);
+}
+function matchesPayday(rows,deposits,expected) {
+  // A previous employer's salary estimate must not follow a new employer.
+  if(expected.source==='history' && (!expected.previousId ||
+     rows.get(expected.previousId)?.label!==deposits[0].label))return false;
+  return !!expected.date && samePayer(deposits) &&
+    deposits.every(d=>Math.abs(diff(d.date,expected.date))<=3);
 }
 
 function latestReceipt(state,pay,rows,plan) {
@@ -79,6 +86,20 @@ export function recordPayday(state,feed,plan,confirmed=false) {
   state.paydayRecord=record;
 }
 
+// A late commission or corrected draw can reopen a receipt after the
+// next estimate was saved. Only retain that estimate if the entire review
+// still belongs to one earlier payday, outside the early-pay window.
+export function reviewOfPriorPayday(state,feed) {
+  const pay=feed?.payday, next=state.profile.nextPayday;
+  if(!pay?.newIds?.length || !feed.connected || feed.source!=='live' || state.planning.source!=='live' ||
+    pay.accountId!==state.planning.primaryAccountId || feed.historyStatus!=='HISTORICAL_UPDATE_COMPLETE' ||
+    state.separatePay || state.coach?.income?.date!==next || !(next>pay.through))return false;
+  const latest=book(state,pay).latest;
+  if(!latest?.confirmed || !(latest.expected?.date<next) || !pay.newIds.every(id=>latest.ids.includes(id)))return false;
+  const rows=observations(pay), deposits=combine(rows,latest.ids);
+  return !!deposits && matchesPayday(rows,deposits,latest.expected) && diff(next,deposits.at(-1).date)>3;
+}
+
 export function paydayReport(state,feed,plan) {
   if(!bankAligned(plan,feed,state.planning) || !feed?.payday)return;
   const pay=feed.payday;
@@ -94,11 +115,7 @@ export function paydayReport(state,feed,plan) {
   if(!pay.newIds.length && result.status==='check')return result;
   const last=deposits.at(-1),expected=latest.expected;
   const postedCents=deposits.reduce((n,d)=>n+d.amountCents,0);
-  // A previous employer's salary estimate must not follow a new employer.
-  const sameSource=expected.source!=='history' || (expected.previousId &&
-    rows.get(expected.previousId)?.label===last.label);
-  const comparable=!!sameSource && !!expected.date && deposits.every(d=>Math.abs(diff(d.date,expected.date))<=3)
-    && samePayer(deposits);
+  const comparable=matchesPayday(rows,deposits,expected);
   return {...result,status:pay.newIds.length?'review':'confirmed',
     expectedDate:expected.date,expectedCents:expected.cents,estimateSource:expected.source,
     parts:expected.parts,postedCents,deposits:deposits.map(({date,amountCents})=>({date,amountCents})),comparable,

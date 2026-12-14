@@ -13,7 +13,7 @@ const endOfMonth=d=>new Date(Date.UTC(+d.slice(0,4),+d.slice(5,7),0)).toISOStrin
 // dates, recurring purchases, or unsupported abbreviations such as "$5k".
 export function purchaseAmount(s) {
   const amounts=s.match(/[0-9,.]*\d[\d,.]*/g);
-  if(!amounts || amounts.length!==1 || /[-−%/]|\d(?:[a-z]|\s*(?:thousand|million|hundred|k\b|m\b))|\b(?:daily|weekly|monthly|per|each|every|cents?)\b/i.test(s)) return null;
+  if(!amounts || amounts.length!==1 || /[-−%/]|\d(?:[a-z]|\s*(?:thousand|million|hundred|k\b|m\b))|\b(?:daily|weekly|monthly|per|each|every|cents?|a (?:day|week|month|year)|annually|yearly|biweekly|twice|recurring)\b/i.test(s)) return null;
   const amount=amounts[0].replace(/[.,]$/,'');
   if(!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d\d?)?$/.test(amount)) return null;
   const [whole,fraction='']=amount.replaceAll(',','').split('.');
@@ -45,7 +45,8 @@ export const oneCheck=(prior,f)=>prior?.testPayday && prior.testPayday===f.nextP
 // when the calendar contains several deposits.
 export function absentPay(raw) {
   const q=raw.toLowerCase().replace(/[’']/g,'').replace(/\s+/g,' ');
-  if(/\b(?:without (?:any )?(?:pay|income|deposits?)|(?:no|zero) (?:pay|income|deposits?)|no money coming in)\b/.test(q))return 'none';
+  if(/\b(?:without (?:any )?(?:pay|income|deposits?|pay ?checks)|(?:no|zero) (?:pay|income|deposits?|pay ?checks)|no money coming in)\b/.test(q))return 'none';
+  if(/\b(?:(?:dont|do not|wont|will not|never) (?:get|receive|see)|without|no|skip|miss) (?:(?:that|this|the|a|an|our|my|next|first|payroll|direct) )*(?:pay ?check|payday|check|deposit|pay)\b/.test(q))return 'missed';
   const pay=/\b(?:paychecks?|pay ?day|payroll|deposit|income|pay|paid|check)\b/.test(q);
   if(/\b(?:no paycheck|never (?:comes|arrives|hits)|(?:doesnt|does not|wont|will not) (?:come|arrive|hit|post|land|show up)|(?:dont|do not|wont|will not|never) get paid)\b/.test(q) ||
       pay && (/\b(?:miss(?:ed|ing)?|skip(?:ped)?|falls through|doesnt happen|does not happen|never happens)\b/.test(q) ||

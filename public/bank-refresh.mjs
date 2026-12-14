@@ -19,15 +19,35 @@ export function bankLifetime(plan, feed) {
   return Math.min(balance, remaining(feed.asOf), provider);
 }
 
-// The plan and feed arrive in separate requests. They must refer to the same
-// account and bank update, even if another tab is refreshing the workspace.
+// A bank record belongs to a specific account, observation and household day.
+// Verify that relationship even on a restored or partially loaded screen.
 export function bankAligned(plan,feed,selection) {
   return !!(selection?.primaryAccountId && feed?.connected && !plan?.previewOnly &&
     selection.source===plan?.source && feed.source===selection.source &&
     feed.payday?.accountId===selection.primaryAccountId &&
+    (!plan.forecast?.days?.[0]?.date || !feed.payday.through || plan.forecast.days[0].date===feed.payday.through) &&
     (feed.asOf??null)===(plan?.transactionsSyncedAt??null) &&
     (feed.providerUpdatedAt??null)===(plan?.providerUpdatedAt??null) &&
     bankLifetime(plan,feed)>0);
+}
+
+// A midnight rollover changes which bills are due and the forecast window.
+// Use the server's instant and the household's time zone, even on a phone
+// traveling elsewhere. A saved-plan read is sufficient until the bank ages out.
+export function planLifetime(plan,feed,state) {
+  if(!bankAligned(plan,feed,state?.planning)) return 0;
+  const ttl=bankLifetime(plan,feed);
+  const at=Date.parse(plan.asOf);
+  const format=new Intl.DateTimeFormat('en-US',{timeZone:state.profile?.timeZone || 'UTC',dateStyle:'short'});
+  const day=format.format(at);
+  if(format.format(at+ttl)===day) return ttl;
+  let lo=0,hi=ttl;
+  while(hi-lo>1) {
+    const mid=Math.floor((lo+hi)/2);
+    if(format.format(at+mid)===day) lo=mid;
+    else hi=mid;
+  }
+  return hi;
 }
 
 export function canUpdate(state, pilot) {
@@ -69,16 +89,22 @@ export function chatUpdateLabel(feed,{enabled,running,retryAt},now=Date.now()) {
   return !running && retryAt>now+2000 ? "Checking · Retry at "+retryTime(retryAt) : "Updating checking…";
 }
 
-// Also expire an already-open plan if the device slept through the timer.
-// Never carry a spending decision into a saved-data preview.
-export function holdForUpdate(p, allowPreview) {
+// The server and browser both strip recommendations when the evidence
+// behind a cash decision is unavailable or fails reconciliation.
+export function holdGuidance(p,reason) {
   if (!p) return p;
-  return {...p, status:"hold", previewOnly:true,
-    previewForecast:allowPreview ? p.previewForecast ?? p.forecast : null,
-    forecast:null, paycheck:null, paycheckHold:null, stressLow:null, modelReason:null, safeToSpendCents:0,
+  return {...p, status:"hold", issues:[reason], previewOnly:false, previewForecast:null,
+    forecast:null, goalFunding:null, paycheck:null, paycheckHold:null, stressLow:null, modelReason:null, safeToSpendCents:0,
     savingsCents:0, investingCents:0, debtCents:0, monthlyFunRemainingCents:0,
     monthlyFunCents:p.monthlyFunSpentCents, futureReserveCents:0,
     creditFlags:p.creditFlags?.map(f=>({...f, suggestedCents:0})),
     actions:p.actions?.map(a=>a.decision==="pay"
-      ? {...a, decision:"wait", reason:"Waiting for current bank data."} : a)};
+      ? {...a, decision:"wait", reason} : a)};
+}
+
+// Only a coherent, same-account snapshot may support a saved-data preview.
+export function holdForUpdate(p,allowPreview) {
+  if(!p) return p;
+  return {...holdGuidance(p,"Waiting for current bank data."), issues:p.issues,previewOnly:true,
+    previewForecast:allowPreview ? p.previewForecast ?? p.forecast : null};
 }

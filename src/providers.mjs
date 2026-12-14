@@ -25,7 +25,7 @@ const fixtures = {
   },
 };
 
-export function connectSandbox(scenario, nowISO) {
+export function connectSandbox(scenario, nowISO, day=nowISO.slice(0,10)) {
   const fixture = fixtures[scenario];
   if (!Object.hasOwn(fixtures, scenario)) throw new Error('Choose a sample household.');
   const observedAt = new Date(nowISO).toISOString();
@@ -36,7 +36,7 @@ export function connectSandbox(scenario, nowISO) {
     id: crypto.randomUUID(), kind, label, availableCents, observedAt,
   }));
   const bills = fixture.bills.map(([label, amountCents, days, priority, status, provider]) => {
-    const date = new Date(observedAt);
+    const date = new Date(day);
     date.setUTCDate(date.getUTCDate() + days);
     return {id: crypto.randomUUID(), label, amountCents, dueDate: date.toISOString().slice(0,10),
       priority,status,provider,bankSource:'sample',bankAccountId:accounts[0].id,verified:true,reflected:false};

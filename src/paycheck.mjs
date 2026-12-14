@@ -1,4 +1,5 @@
 import {bankLifetime} from '../public/bank-refresh.mjs';
+import {payrollKind,postedCreditIds} from '../public/pay-history.mjs';
 import {assumptions,simulate} from '../public/projection.mjs';
 import {PAY_DELAY_DAYS} from './forecast.mjs';
 
@@ -27,16 +28,17 @@ function possibleMatch(feed,estimate,date,parts,reviewedId) {
   // Identified payroll can arrive outside the amount range, especially for
   // variable pay. Bank processing can also leave a credit pending for days.
   if(feed.payday.sources.some(s=>s.deposits.some(d=>d.id!==reviewedId && d.date>=since))) return true;
+  const posted=postedCreditIds(feed.transactions,feed.payday.accountId,feed.payday.through);
   return feed.transactions.some(t=>{
     if(t.accountId!==feed.payday.accountId || t.transfer || t.amountCents>=0 || t.date<since) return false;
+    if(t.pending && posted.has(t.id))return false;
     if(reviewedId && !t.pending && t.id===reviewedId) return false;
     const amount=-t.amountCents;
     if(amount===estimate.incomeCents) return true;
-    const category=t.category?.detailed || t.category?.primary || t.category;
-    const text=category+' '+t.merchant;
-    if(/payroll|paycheck|salary|wages/i.test(text)) return true;
+    const kind=payrollKind(t);
+    if(kind==='regular' || kind==='component') return true;
     const inRange=amount>=(estimate.lowCents??estimate.incomeCents) && amount<=(estimate.highCents??estimate.incomeCents);
-    return (inRange || parts.includes(amount)) && /commission|bonus/i.test(text);
+    return (inRange || parts.includes(amount)) && kind==='possible';
   });
 }
 
@@ -46,7 +48,7 @@ export function historicalPayOverlap(calendar,feed,accountId) {
   const {amountCents}=assumptions(calendar);
   if(!amountCents) return false;
   const {lowCents,highCents}=calendar.pattern;
-  const scoped={transactions:feed.transactions||[],payday:{accountId,sources:[]}};
+  const scoped={transactions:feed.transactions||[],payday:{accountId,through:calendar.days[0].date,sources:[]}};
   return possibleMatch(scoped,{incomeCents:amountCents,lowCents,highCents},calendar.nextPayday,[]);
 }
 

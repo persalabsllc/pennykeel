@@ -18,7 +18,7 @@ npm test
 
 The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an existing `data/daybook.sqlite` when the new path does not exist. The server accepts `PENNYKEEL_DB`, `PENNYKEEL_ORIGIN`, `PORT` and `HOST`, and recognizes the earlier database and origin variables. Supply secrets only in the server environment.
 
-See the [household pilot release checks](docs/release-checks.md) for test coverage and live verification steps.
+Run `npm ci` with Node 24 before testing. `npm test` runs the local Node suites. `npm run verify` also runs browser journeys with a temporary database and fictional households. Set `CHROMIUM_PATH` to a local Chrome or Chromium executable if it is outside `/usr/bin/chromium`. See the [household release checks](docs/release-checks.md) for failure cases and live verification steps.
 
 ## What to try
 
@@ -27,7 +27,7 @@ See the [household pilot release checks](docs/release-checks.md) for test covera
 3. In **Bills**, inspect a suggested recurring bill and confirm the payee, due date and amount. Use a fictional bank event to observe a pending debit, a posted payment or a return. Check the monthly bill and activity views after each change.
 4. Open **More → Credit** and consent to the fictional monitor. Review the report date, then load a sample update to see a reported delinquency and collection. Verify, dispute or leave a collection for review. Disconnect to remove the sample projection.
 5. For an integration test, configure the Plaid Sandbox secrets and connect test accounts under **More → Accounts & security**. Select a checking account and approve the planning inputs. Activity loads automatically. The sample and Plaid connections have separate sources.
-6. Open **Budget** to see expected pay and the projected amount above or below the cushion. If pay is missing, use **Plan paycheck**. In **90-day forecast**, try a purchase on a future date and compare a typical paycheck with a smaller late check, a missed check or no deposits. Tap the chart or move the slider to see each day's math. Forecast edits are temporary and never initiate payments.
+6. Open **Budget** to see current checking, the through-payday allowance and the projected amount above or below the cushion. When enough payroll history is available, Budget and Payday manager show the same conservative, typical and optimistic monthly ranges. If pay is missing, use **Plan paycheck**. In **90-day forecast**, try a purchase on a future date and compare a typical paycheck with a smaller late check, a missed check or no deposits. Tap the chart or move the slider to see each day's math. Forecast edits are temporary and never initiate payments.
 
 ## Integrations
 

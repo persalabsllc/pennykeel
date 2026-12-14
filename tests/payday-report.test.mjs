@@ -11,12 +11,12 @@ const ui={
   section:(t,s)=>t+' '+s,actionRow:a=>a.billId+' '+a.reservedCents,
 };
 function setup() {
-  const state={planning:{source:'live',primaryAccountId:'A'},profile:{nextPayday:day}};
+  const state={planning:{source:'live',primaryAccountId:'A',confirmed:true},profile:{nextPayday:day}};
   const payroll={label:'<Plant>',deposits:[{id:'raw',date:day,amountCents:158000}]};
   const pay={accountId:'A',through:day,sources:[payroll],newIds:['raw']};
   const bank={connected:true,source:'live',asOf:now,providerUpdatedAt:now,historyStatus:'HISTORICAL_UPDATE_COMPLETE',payday:pay};
   const p={status:'ready',source:'live',observedAt:now,transactionsSyncedAt:now,asOf:now,providerUpdatedAt:now,
-    protectThrough:next,periodEnd:next,paydayReview:true,actions:[],availableCents:168000,
+    forecast:{days:[{date:day}],nextPayday:next},protectThrough:next,periodEnd:next,paydayReview:true,actions:[],availableCents:168000,
     pendingOutflowCents:0,creditPaymentsReservedCents:0,billsReservedCents:100000,essentialsCents:10000,
     cushionCents:50000,futureReserveCents:0,safeToSpendCents:4000,shortfallCents:0,
     monthlyFunRemainingCents:8000,monthlyFunCents:8000,monthlyFunSpentCents:0,savingsCents:0,investingCents:0,debtCents:0};

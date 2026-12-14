@@ -33,11 +33,21 @@ test('Vercel function supports the rewritten route, durable login, cookie and pu
   assert.match(signup.headers.get('set-cookie'), /HttpOnly; Secure; SameSite=Strict/);
   const cookie = signup.headers.get('set-cookie').split(';')[0];
   const session = await handle(new Request(site + '/api/session', {headers: {cookie}}));
-  assert.equal((await session.json()).user.email, form.email);
+  const {user}=await session.json();
+  assert.equal(user.email,form.email);
   assert.equal((await submit('connect', {scenario: 'steady', consent: true}, {cookie})).status, 200);
   assert.equal((await submit('profile', {}, {cookie, origin: 'https://elsewhere.example'})).status, 403);
   const feed = await handle(new Request(site + '/api/handler?__pennykeel_route=bank%2Ffeed&source=sample', {headers: {cookie}}));
-  assert.ok((await feed.json()).candidates.length);
+  const bank=await feed.json();
+  assert.ok(bank.candidates.length);
+  const response=await handle(new Request(site+'/api/handler?__pennykeel_route=state&include=workspace',
+    {headers:{cookie,'X-PennyKeel-Member':user.id}}));
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const {workspace,decision}=await response.json();
+  assert.deepEqual(workspace.bank,bank);
+  assert.equal(decision.transactionsSyncedAt,bank.asOf);
+  assert.equal(workspace.pilot.sample,true);
   const db = database();
   try {
     const windows = async value => (await db.prepare('SELECT COUNT(*) AS n FROM request_windows WHERE scope=?').bind(hash('auth/ip/' + value)).first()).n;

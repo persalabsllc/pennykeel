@@ -45,9 +45,10 @@ function throughPhrase(raw,base,prior,analysis) {
     if(unit==='m')return addMonths(d,count);
     return plus(d,(unit==='w'?7:1)*count-1);
   }
+  if(/\bend of next month\b/i.test(raw))return plus(addMonths(d.slice(0,7)+'-01',2),-1);
   if(/\b(next month|a month from|in a month)\b/i.test(raw))return addMonths(d,1);
   if(/\b(next year|in a year)\b/i.test(raw))return addMonths(d,12);
-  if(/\b(end of (?:this |the )?month|month end)\b/i.test(raw))return plus(addMonths(d.slice(0,7)+'-01',1),-1);
+  if(/\b(end of (?:this |the )?month|month end|this month)\b/i.test(raw))return plus(addMonths(d.slice(0,7)+'-01',1),-1);
   if(/\b(when|how long)\b/i.test(raw) && !/\bby\b/i.test(raw))return last;
   const parsed=parsePurchaseDate(raw,d);
   if(parsed?.date)return parsed.date;
@@ -299,7 +300,11 @@ export function householdAnswer(raw,q,c,prior,intent,a={}) {
   const previous=prior.outlook;
   const comparisonWords=/\b(better off|worse off|doing better|look like|where (?:will|would|am|do)|ahead|improv\w*|breathing room|room to breathe|outlook|recover|turn around|financially|comfortable|stop (?:being|living)|make (?:it|ends meet)|back on track|how (?:will|are|am) (?:i|we) (?:be|do|doing|look))\b/.test(q);
   const dated=/\b(next month|a month from|in a month|in (?:30|60|90) days|end of (?:the |this )?month|next (?:30|60|90) days)\b/.test(q);
-  const wantsOutlook=!spent.test(q) && (comparisonWords && (dated || !price.test(q)) ||
+  // "What will I have left after bills?" is a cash-flow question. Looking
+  // up one matching bill cannot tell the user how much remains in checking.
+  const afterBills=/\bafter (?:paying )?(?:all )?(?:(?:my|our|the) )?bills?\b/.test(q) &&
+    /\b(?:left|remain\w*|balance|how much (?:will|would) (?:i|we) have)\b/.test(q) && !price.test(q);
+  const wantsOutlook=!spent.test(q) && (afterBills || comparisonWords && (dated || !price.test(q)) ||
     dated && /\b(checking|balance|money|cash|standing|situation|struggling|broke|have|feel)\b/.test(q) && !price.test(q));
   const continued=previous && !price.test(q) && !spent.test(q) && !/\b(save|saving|savings|trip|vacation|rent|mortgage|phone|electricity|utilities|bills?)\b/.test(q) &&
     (follow.test(q)||dated||income.test(q)||/^(?:about |around |roughly |maybe )?[\d ]+$/.test(q));

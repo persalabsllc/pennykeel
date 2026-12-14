@@ -155,8 +155,13 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
   // that date without inferring a posted deposit or a spending allowance.
   const updating=waiting && refreshing && bank?.connected && !bank.retryPending && !credit && !review &&
     state.planning?.confirmed && bank.source===state.planning.source && bank.payday?.accountId===state.planning.primaryAccountId;
+  const today=p.forecast?.days?.[0]?.date || bank?.payday?.through;
+  const setPayday=!ready && !waiting && !review && !credit && today && (!expected || expected<today);
+  const setCosts=!ready && !waiting && !review && !credit && !setPayday &&
+    (p.cushionCents===null || p.essentialsCents===null);
   const amount=ready?usd(p.safeToSpendCents):updating?'Updating…':'On hold';
-  const date=ready?'Extras through '+when(p.periodEnd):review?'Review the latest deposit':credit?'Check your credit alerts':updating?'Checking your balance':waiting?'Waiting for a current balance':'Review the plan before spending';
+  const date=ready?'Extras through '+when(p.periodEnd):review?'Review the latest deposit':credit?'Check your credit alerts':updating?'Checking your balance':waiting?'Waiting for a current balance':
+    setPayday?'Set your next payday':setCosts?'Check essentials and cushion':'Review the plan before spending';
   const task=billRows.find(b=>b.status.group==='review');
   const next=waiting?null:task||billRows.find(b=>b.status.group==='upcoming')||billRows.find(b=>b.status.group==='pending');
   const whenPaid=expected?when(expected):'Set a date';
@@ -164,7 +169,6 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
   const billRow=next?row({action:'bill',attrs:'data-id="'+esc(next.bill.id)+'"',shape:'bills',
     tone:task?'amber':'blue',label:esc(next.bill.label),note:esc(next.status.label+' · Due '+when(next.bill.dueDate)),value:usd(next.bill.amountCents)}):'';
   const report=state.paydayReport;
-  const today=p.forecast?.days?.[0]?.date||bank?.payday?.through;
   const due=ready && today?dueNow(billRows,today):[];
   const focus=ready?checkIn(p,bank,report,task,due,today,ui):null;
   const checking=report && report.asOf===bank?.asOf && report.accountId===bank?.payday?.accountId &&
@@ -172,8 +176,8 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
   const checkPay=ready && report && report.accountId===bank?.payday?.accountId &&
     report.asOf===bank.asOf && report.through===bank.payday?.through && ['check','changed'].includes(report.status);
   const payRow=row({to:'payday',shape:'calendar',tone:review||checkPay?'amber':'teal',
-    label:review?'Review payday':checkPay?'Check bank activity':'Next paycheck',
-    note:review?'Open your payday report card':checkPay?
+    label:setPayday?'Set your next payday':review?'Review payday':checkPay?'Check bank activity':'Next paycheck',
+    note:setPayday?(expected?'Last expected '+esc(whenPaid):'Choose a date for the plan'):review?'Open your payday report card':checkPay?
       (report.status==='changed'?'An earlier payroll match changed':'No new payroll match yet'):(expected?'Expected ':'')+esc(whenPaid),
     value:cash&&!checkPay?'~'+cash:''});
   const amountSize=amount.length>12?'small':amount.length>8?'medium':'large';
@@ -184,9 +188,12 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
       review&&checking?'I found '+usd(report.postedCents)+' in posted payroll. Let’s confirm which check it belongs to.':
       review?'Let’s check the latest deposit before we count another paycheck.':
       credit?'Let’s review the credit alert before we set a spending limit.':
+      setPayday?(expected?'Your saved payday was '+whenPaid+'. Check your deposits, then confirm the next date.':'Pick the next date you expect to be paid. You can enter the amount later.'):
+      setCosts?'Confirm your living expenses and the cushion to keep in checking.':
       (typeof reason==='string'?reason:reason?.message)||'Let’s check the full plan to see what needs attention.') :
     task&&['returned','reversed'].includes(task.status.key)?'A payment came back. Open '+task.bill.label+' to check what happened before paying again.':
     paycheck?.beforePayCents<0?'This one looks tight. Checking could come up '+usd(-paycheck.beforePayCents)+' short before payday. Let’s review what’s due first.':
+    p.shortfallCents>0 && p.protectThrough?'Without another deposit, you’re '+usd(p.shortfallCents)+' short of covering bills, essentials and your cushion through '+when(p.protectThrough)+'.':
     !p.safeToSpendCents?(paycheck?'We’re expecting about '+cash+' on '+whenPaid+', with '+usd(paycheck.billsCents)+' in bills through '+when(paycheck.followingDate)+'. ':'')+'Let’s protect gas and groceries before extras.':
     task?'Let’s check '+task.bill.label+' before counting on the full amount for extras.':
     paycheck?.marginCents<0?'Your next paycheck may leave us '+usd(-paycheck.marginCents)+' short of the cushion. Let’s look at the forecast.':
@@ -194,7 +201,7 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
     next?.status.key==='open'?'Next up is '+next.bill.label+' for '+usd(next.bill.amountCents)+', due '+when(next.bill.dueDate)+'. Want to test a purchase?':
     next?'Let’s check the status of '+next.bill.label+' before paying again.':
     'Your spending estimate uses the bills on file. Let’s check for anything missing.';
-  const detail=waiting?'accounts':review?'payday':credit?'credit':'details';
+  const detail=waiting?'accounts':review||setPayday?'payday':credit?'credit':'details';
   const mainAction=focus && (focus.to?nav(focus.to,focus.label,'pk-query pk-priority'):
     action(focus.due?'due-now':'bill',focus.label,'pk-query pk-priority',focus.billId?'data-id="'+esc(focus.billId)+'"':''));
   const card=`${link(ready?'budget':detail,`${sunset}<span class="pk-label">Safe to spend</span>
@@ -208,6 +215,9 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
       <form id="ask-penney" class="pk-ask"><input type="text" aria-label="Ask Penney" placeholder="Ask Penney…" maxlength="320" name="question" enterkeyhint="send" autocomplete="off"><button type="submit" aria-label="Ask Penney">${icon('arrow',23)}</button></form>
       <div class="pk-queries">${waiting?nav('payday','Payday manager','pk-query')+nav('bills','Show my bills','pk-query'):
         focus?mainAction+action('ask','What can I spend?','pk-query'):
+        setPayday?nav('payday','Set next payday','pk-query pk-priority')+nav('activity','See deposits','pk-query'):
+        setCosts?action('settings','Set living costs','pk-query pk-priority'):
+        credit?nav('credit','Review credit','pk-query pk-priority'):
         review?nav('payday','Review payday','pk-query pk-priority')+nav('bills','Show my bills','pk-query'):
         (ready?['Can I spend $40?', 'Any bills due?']:['What needs attention?', 'Show my bills']).map(q=>action('ask',q,'pk-query')).join('')}</div></section>`;
   const upcoming=focus?.due ? (task?billRow:'')+payRow:review?payRow+billRow:billRow+payRow;

@@ -10,15 +10,16 @@ const ui={
 };
 function setup() {
   const now='2026-12-13T12:00:00Z';
-  const state={profile:{nextPayday:'2026-12-18'},planning:{source:'live',primaryAccountId:'checking'}};
+  const state={profile:{nextPayday:'2026-12-18'},planning:{source:'live',primaryAccountId:'checking',confirmed:true}};
   const source={label:'<Example>',cadence:'weekly',nextDate:'2026-12-18',medianCents:200000,lowCents:100000,highCents:300000,
     deposits:[{id:'raw1',date:'2026-12-11',amountCents:300000},{id:'raw2',date:'2026-12-04',amountCents:100000},{id:'raw3',date:'2026-11-27',amountCents:200000}]};
   const bank={connected:true,source:'live',asOf:now,providerUpdatedAt:now,historyStatus:'HISTORICAL_UPDATE_COMPLETE',
     payday:{accountId:'checking',through:'2026-12-13',newIds:[],sources:[source]}};
-  const p={status:'ready',source:'live',observedAt:now,transactionsSyncedAt:now,asOf:now,protectThrough:'2026-12-31',
+  const p={status:'ready',source:'live',observedAt:now,providerUpdatedAt:now,transactionsSyncedAt:now,asOf:now,protectThrough:'2026-12-31',
     forecast:{nextPayday:'2026-12-18',days:[{date:'2026-12-13'},{date:'2027-03-12'}]},periodEnd:'2026-12-18',
     availableCents:225000,billsReservedCents:90000,essentialsCents:30000,cushionCents:20000,pendingOutflowCents:10000,
     creditPaymentsReservedCents:5000,futureReserveCents:10000,safeToSpendCents:4000,monthlyFunRemainingCents:10000,
+    monthlyFunCents:10000,monthlyFunSpentCents:0,shortfallCents:0,
     savingsCents:30000,investingCents:15000,debtCents:5000,actions:[
       {billId:'open',reservedCents:50000,dueDate:'2026-12-18'},
       {billId:'outstanding',reservedCents:40000,dueDate:'2027-01-01',inFlight:true},

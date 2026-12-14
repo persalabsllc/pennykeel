@@ -8,12 +8,15 @@
   },
   "scripts": {
     "start": "node local/server.mjs",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:browser": "node --test tests/browser/journeys.mjs tests/browser/refresh.mjs",
+    "verify": "npm test && npm run test:browser"
   },
   "dependencies": {
     "@libsql/client": "0.18.0"
   },
   "devDependencies": {
-    "jsqr": "1.4.0"
+    "jsqr": "1.4.0",
+    "playwright-core": "1.66.0"
   }
 }

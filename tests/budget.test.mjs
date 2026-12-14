@@ -6,6 +6,7 @@ import {budgetPage,budgetParts,wireBudget} from '../public/budget.mjs';
 import {wireSpending} from '../public/spending.mjs';
 
 const ui={
+  bank:{source:'sample',connected:true,payday:{accountId:'c',through:'2026-12-27',newIds:[]}},
   usd:n=>'USD'+n,
   when:t=>String(t).slice(0,10),
   action:(k,label)=>label,nav:(k,label)=>label,

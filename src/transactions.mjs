@@ -3,6 +3,7 @@ import { plaidTransactionConnection } from './plaid.mjs';
 import { matchBills, recurringActivity, spendSummary } from './matches.mjs';
 import { householdDay } from './recurring.mjs';
 import { analyzePaydays } from './pay-pattern.mjs';
+import { payrollHint } from '../public/pay-history.mjs';
 
 const feedWhere = 'owner_id=? AND source=?';
 const writeGuard = 'EXISTS(SELECT 1 FROM bank_feeds WHERE owner_id=? AND source=? AND stamp=?)';
@@ -129,7 +130,10 @@ export function describe(stored, state, source, context, at) {
   const validPay=new Set(payday.sources.flatMap(s=>s.deposits.map(d=>d.id)));
   payday.newIds=source==='live'?(stored?.paydayIds||[]).filter(id=>validPay.has(id)):[];
   const candidates=activity.candidates.filter(c=>!aliases.has(JSON.stringify([c.accountId,c.merchant.trim().toLowerCase()])));
-  const matches=matchBills(scoped,transactions,stored?.choices || {},now);
+  // Older bills lack an explicit account. The planner reserves them against
+  // checking, so a similar savings debit must never release that reserve.
+  const bills=scoped.map(b=>b.bankAccountId ? b : {...b,bankAccountId:context?.checking});
+  const matches=matchBills(bills,transactions,stored?.choices || {},now);
   const sampleBalanceAdjustments=Object.create(null);
   if (source==='sample') for (const tx of transactions) {
     if (tx.simulatedEvent) sampleBalanceAdjustments[tx.accountId]=(sampleBalanceAdjustments[tx.accountId]||0)-tx.amountCents;
@@ -175,9 +179,12 @@ async function normalized(tx,context,id,accountCache) {
   const primary=tx.personal_finance_category?.primary;
   const detail=tx.personal_finance_category?.detailed;
   const category=String(detail || primary || (Array.isArray(tx.category)?tx.category[0]:'') || 'Uncategorized').slice(0,100);
-  return {id,accountId,date:tx.date,amountCents:cents,pending:tx.pending,merchant:(tx.merchant_name||tx.name).slice(0,160),
+  const row={id,accountId,date:tx.date,amountCents:cents,pending:tx.pending,merchant:(tx.merchant_name||tx.name).slice(0,160),
     category:category.replaceAll('_',' '),transfer:/^TRANSFER_(IN|OUT)$/.test(primary),balanceReflected:null,
     ...(tx.pending_transaction_id ? {pendingTransactionId:await context.link.transactionId(checkedId(tx.pending_transaction_id))} : {})};
+  const hint=payrollHint(row,tx.name);
+  if(hint) row.payrollHint=hint;
+  return row;
 }
 
 async function download(context,stream,start) {

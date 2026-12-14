@@ -1,6 +1,6 @@
 import {assertThat,blankHousehold,memberDb,RequestError,getSnapshot,saveSnapshot,isSampleAccount,limitRequests,digest} from './store.mjs';
 import {identityKeyConfigured,sealIdentity,openIdentity} from './identity-crypto.mjs';
-import {startHistory,recordReview,historyActive,reportHistory} from './pilot-history.mjs';
+import {startHistory,recordReview,historyActive,reportHistory,hasOpeningObservation} from './pilot-history.mjs';
 import {pilotCredentialIssue,createPilotLink,exchangePilotLink,readPilotAccounts,pilotFeed,removePilot,temporaryBankRead} from './pilot-provider.mjs';
 import {describe} from './transactions.mjs';
 import {analyzePaydays} from './pay-pattern.mjs';
@@ -54,9 +54,12 @@ export async function saveWorkspace(env,db,id,revision,state) {
   await saveSnapshot(db,id,revision,raw||state);
 }
 
+function withoutBalances(accounts) {
+  return accounts.map(a=>({...a,observedAt:null,currentCents:null,availableCents:null}));
+}
 function withholdBalances(book) {
   book.readFailed=true;
-  book.accounts=book.accounts.map(a=>({...a,observedAt:null,currentCents:null,availableCents:null}));
+  book.accounts=withoutBalances(book.accounts);
 }
 
 // Failed imports must revoke the previous spending decision even when the new
@@ -121,50 +124,77 @@ function reconcileActivity(previous,data) {
       choices[tx.id]=assigned[old.id];
   }
   if(!complete) {
-    for(const [id,tx] of prior) if(!current.has(id)) current.set(id,tx);
-    for(const [id,bill] of Object.entries(assigned)) if(!choices[id] && !superseded.has(id)) choices[id]=bill;
+    // Keep assignments only for absent rows. A changed row that failed the
+    // identity checks above must not regain its old choice on a partial sync.
+    for(const [id,tx] of prior) if(!current.has(id) && !superseded.has(id)) {
+      current.set(id,tx);
+      if(assigned[id]) choices[id]=assigned[id];
+    }
   }
   return {rows:[...current.values()].filter(t=>!superseded.has(t.id)),choices};
+}
+
+async function applyActivity(state,data,now) {
+  const previous=state.feedCache;
+  const stamp=Date.parse(data.providerUpdatedAt), prior=Date.parse(previous?.meta?.provider_updated_at);
+  // Never replace newer payment evidence with an older provider snapshot.
+  // Ignore an impossible timestamp already saved by an earlier release.
+  const future=stamp>Date.parse(data.asOf)+60_000;
+  const regressed=stamp<prior && prior<=Date.parse(previous?.meta?.as_of)+60_000;
+  assertThat(!future && !regressed,409,'Bank activity timestamps are inconsistent.');
+  const paydayBaseline=await lastCompletePaydays(previous,state.planning.primaryAccountId,state.profile.timeZone);
+  if(data.historyStatus===completeHistory) delete state.historyIncompleteSince;
+  else state.historyIncompleteSince??=now;
+  // An empty partial stream contains no new evidence or timestamps.
+  if(data.historyStatus!==completeHistory && !data.transactions.length && previous?.rows?.length) {
+    state.feedCache={...previous,paydayBaseline,meta:{...previous.meta,history_status:data.historyStatus}};
+  } else {
+    const {rows,choices}=reconcileActivity(previous,data);
+    state.feedCache={meta:{as_of:data.asOf,provider_updated_at:data.providerUpdatedAt,history_status:data.historyStatus},
+      rows,choices,paydayIds:previous?.paydayIds||[],paydayCorrections:previous?.paydayCorrections||[],paydayBaseline};
+  }
 }
 
 export async function liveInputs(env,id,state,refresh,now,{activityOnly=false,retryWhileOpen=false}={}) {
   const p=state.planning, ids=new Set([p.primaryAccountId,...p.savingsAccountIds]);
   assertThat(state[outer] && inWindow(state,now),409,'Bank access has expired.');
   const previous=state.feedCache;
+  let activityUpdated=false;
   if(refresh) {
     let stage='activity';
     try {
       checkWindow(state);
       const data=await pilotFeed(env,id,state.access,ids,()=>checkWindow(state));
       checkWindow(state);
-      // A bank webhook only reads the existing Transactions product. Invalidate
-      // cash guidance until a regular balance check covers the new activity.
-      if(!activityOnly) stage='balance';
-      const balances=activityOnly
-        ? state.accounts.map(a=>({...a,observedAt:null,availableCents:null,currentCents:null}))
-        : (await readPilotAccounts(env,id,state.access)).filter(a=>ids.has(a.id));
+      // A subsequent balance outage must not hide new posted pay, returns or
+      // bill matches. Both still commit together, with spending on hold.
+      await applyActivity(state,data,now);
+      activityUpdated=true;
+      checkWindow(state);
+      // A webhook or partial import cannot authorize guidance. Wait for
+      // complete history before requesting a paid balance check.
+      const checkBalances=!activityOnly && data.historyStatus===completeHistory;
+      if(checkBalances) stage='balance';
+      const balances=checkBalances
+        ? (await readPilotAccounts(env,id,state.access)).filter(a=>ids.has(a.id))
+        : withoutBalances(state.accounts);
       checkWindow(state);
       assertThat(balances.length===ids.size,409,'An account is unavailable. Refresh your connection.');
       state.accounts=balances;
-      if(!activityOnly) {
+      if(checkBalances) {
         const checking=balances.find(a=>a.id===p.primaryAccountId);
         if(Number.isSafeInteger(checking?.availableCents)) delete state.balanceMissingSince;
         else state.balanceMissingSince??=now;
       }
-      // An empty partial stream contains no new evidence or timestamps.
-      const paydayBaseline=await lastCompletePaydays(previous,p.primaryAccountId,state.profile.timeZone);
-      if(data.historyStatus===completeHistory) delete state.historyIncompleteSince;
-      else state.historyIncompleteSince??=now;
-      if(data.historyStatus!==completeHistory && !data.transactions.length && previous?.rows?.length) {
-        state.feedCache={...previous,paydayBaseline,meta:{...previous.meta,history_status:data.historyStatus}};
-      } else {
-        const {rows,choices}=reconcileActivity(previous,data);
-        state.feedCache={meta:{as_of:data.asOf,provider_updated_at:data.providerUpdatedAt,history_status:data.historyStatus},
-          rows,choices,paydayIds:previous?.paydayIds||[],paydayCorrections:previous?.paydayCorrections||[],paydayBaseline};
+      // A webhook can repair a transaction failure. It cannot verify that
+      // the balance endpoint recovered, or restart its notification grace.
+      if(checkBalances || !state.balanceReadFailed) {
+        delete state.readFailed;
+        delete state.balanceReadFailed;
+        delete state.bankFailureSince;
+        delete state.bankRetryUntil;
       }
-      delete state.readFailed;
       delete state.historyTooLarge;
-      delete state.bankRetryUntil;
       delete state.activityRetryAt;
     } catch(error) {
       checkWindow(state);
@@ -179,15 +209,25 @@ export async function liveInputs(env,id,state,refresh,now,{activityOnly=false,re
       console.warn('PennyKeel bank read',stage,temporary?error.readReason:'unavailable',defer?'retry':'hold');
       if(activityOnly && temporary) state.activityRetryAt=Date.now()+15*60_000;
       else delete state.activityRetryAt;
+      if(stage==='balance') state.balanceReadFailed=true;
+      state.bankFailureSince??=now;
       withholdBalances(state);
     }
   }
   const context={accountIds:ids,checking:p.primaryAccountId};
+  if(refresh) now=new Date(Math.max(Date.parse(now),Date.now())).toISOString();
   const feed=describe(state.feedCache,state,'live',context,now);
-  if(refresh && !state.readFailed && feed.historyStatus===completeHistory) {
+  // A bank can report tomorrow's payroll before local midnight. A still
+  // fresh saved snapshot must surface it for review as soon as it becomes
+  // eligible. Reuse the bank observation time, never extend its lifetime.
+  const previousPay=state.feedCache?.paydayBaseline;
+  const lastDay=!activityUpdated && !state.readFailed && state.history && previousPay &&
+    householdDay(previousPay.asOf,state.profile.timeZone);
+  const overnightPay=lastDay && feed.payday.through>lastDay && feed.payday.sources.some(s=>
+    s.deposits.some(d=>d.date>lastDay && !previousPay.versions?.[d.id]));
+  if((activityUpdated || overnightPay) && feed.historyStatus===completeHistory) {
     // Only complete reads advance the baseline. A recent credit can become
     // recognizable as payroll without a change to its transaction ID.
-    const previousPay=state.feedCache.paydayBaseline;
     const currentPay=await paydayBaseline(feed.asOf,feed.payday);
     if(state.history && previousPay) {
       const since=householdDay(previousPay.asOf,state.profile.timeZone);
@@ -231,7 +271,7 @@ export async function checkpoint(env,id,state,plan,now,begin) {
   }
   if(!historyActive(history,now)) return;
   recordReview(history,plan,now);
-  if(begin) assertThat(history.reviews.length===1&&!history.reviews[0].holdReasons.length,409,'Refresh and check the plan before starting.');
+  if(begin) assertThat(hasOpeningObservation(history),409,'Refresh and check the plan before starting.');
   if(live) state.history=history;
   else {
     state.reviewTrial=await sealIdentity(env,id,practice,history);
@@ -268,6 +308,32 @@ async function close(env,db,id,{revision,state:raw},keepReport=false) {
   return {ok:true};
 }
 
+// The signed-in workspace and standalone Accounts endpoint share one public
+// projection. Only loadWorkspace can attach the authenticated private book.
+// Never serialize the backing record or open a different revision for a panel.
+export async function pilotStatus(env,db,user,origin,state,now) {
+  const raw=state[outer] || state, row=raw.privateBank, id=user.id;
+  let enabled=state[outer] ? true : await eligible(env,db,id,origin);
+  const setupIssue=enabled && (!row || row.phase==='link') ? pilotCredentialIssue(env) : null;
+  if(setupIssue) enabled=false;
+  const sample=raw.planning.source==='sample'&&raw.connection.enabled;
+  let book=state[outer] ? state : null;
+  if(!book && enabled && row && !row.stopRequested) {
+    try { book=await openBank(env,id,row); } catch { enabled=false; }
+  }
+  const history=book?.history || (raw.reviewTrial && await openIdentity(env,id,practice,raw.reviewTrial));
+  const expired=book && (hasBook(row.phase)||row.phase==='choose') && !inWindow(book,now);
+  const settingUp=book && !expired && (row.phase==='choose'||row.phase==='selected');
+  return {available:row?enabled:identityKeyConfigured(env),sample,disposable:isSampleAccount(user.email),
+    mode:row?'live':history?'sample':null,history:history?reportHistory(history,now):null,
+    issue:row&&!enabled?'Live access is locked. Disconnect in Accounts or restore private access.':
+      expired&&!history?'Setup expired. Disconnect in Accounts to try again.':null,
+    disconnectPending:row?.phase==='revoking'||!!row?.stopRequested,
+    live:{enabled,setupIssue,phase:expired?(history?'finished':'expired'):row?.phase||null,
+      ...(settingUp?{setupExpiresAt:new Date(book.setupUntil).toISOString()}:{}),
+      accounts:book&&!expired&&hasBook(row.phase)?book.accounts:[]}};
+}
+
 export async function pilotRequest(env,db,user,url,body,run) {
   const action=url.pathname.slice('/api/pilot'.length);
   const {id}=user, now=new Date().toISOString();
@@ -277,27 +343,11 @@ export async function pilotRequest(env,db,user,url,body,run) {
     assertThat(body.confirm===true,400,'Confirm removal of the review.');
     return close(env,db,id,snapshot);
   }
+  if(!action && !body) return pilotStatus(env,db,user,url.origin,raw,now);
   let enabled=await eligible(env,db,id,url.origin);
   const setupIssue=enabled && (!row || row.phase==='link') ? pilotCredentialIssue(env) : null;
   if(setupIssue) enabled=false;
   const sample=raw.planning.source==='sample'&&raw.connection.enabled;
-  if(!action && !body) {
-    let book;
-    if(enabled && row && !row.stopRequested) {
-      try { book=await openBank(env,id,row); } catch { enabled=false; }
-    }
-    const history=book?.history || (raw.reviewTrial && await openIdentity(env,id,practice,raw.reviewTrial));
-    const expired=book && (hasBook(row.phase)||row.phase==='choose') && !inWindow(book,now);
-    const settingUp=book && !expired && (row.phase==='choose'||row.phase==='selected');
-    return {available:row?enabled:identityKeyConfigured(env),sample,disposable:isSampleAccount(user.email),
-      mode:row?'live':history?'sample':null,history:history?reportHistory(history,now):null,
-      issue:row&&!enabled?'Live access is locked. Disconnect in Accounts or restore private access.':
-        expired&&!history?'Setup expired. Disconnect in Accounts to try again.':null,
-      disconnectPending:row?.phase==='revoking'||!!row?.stopRequested,
-      live:{enabled,setupIssue,phase:expired?(history?'finished':'expired'):row?.phase||null,
-        ...(settingUp?{setupExpiresAt:new Date(book.setupUntil).toISOString()}:{}),
-        accounts:book&&!expired&&hasBook(row.phase)?book.accounts:[]}};
-  }
   assertThat(body,404,'Route not found.');
   if(action==='/start') {
     assertThat(body.consent===true && ['live','sample'].includes(body.source),400,'Confirm your review and data source.');

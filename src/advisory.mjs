@@ -1,4 +1,8 @@
 import {pendingPayroll} from '../public/pay-history.mjs';
+import {billStatus} from '../public/bill-status.mjs';
+import {holdGuidance} from '../public/bank-refresh.mjs';
+import {budgetParts} from '../public/plan-status.mjs';
+import {fundedPaymentIds} from './engine.mjs';
 import {householdDay} from './recurring.mjs';
 import {cashCalendar,futureBills,PAY_DELAY_DAYS} from './forecast.mjs';
 import {assumptions,simulate} from '../public/projection.mjs';
@@ -69,6 +73,35 @@ function split(surplus, goal, savingsBalance, savingsTarget, creditFlags, spent)
   const investing=Math.floor(extra*({stability:0,balanced:.5,growth:.75}[goal]??0));
   return {fun,savings:left-investing,investing,debt,collection};
 }
+
+// Check the final allocations against checking, then independently total the
+// calendar's debits. No expected deposits participate in either comparison.
+function reconciles(plan) {
+  const f=plan.forecast;
+  if(!budgetParts(plan) || f.openingCents!==plan.availableCents-plan.pendingOutflowCents-plan.creditPaymentsReservedCents ||
+    f.cushionCents!==plan.cushionCents) return false;
+  let bills=0, essentials=0;
+  for(const day of f.days) {
+    if(!dollarsKnown(day.billsCents) || !dollarsKnown(day.essentialsCents)) return false;
+    if(day.date>plan.protectThrough) continue;
+    bills+=day.billsCents;
+    essentials+=day.essentialsCents;
+  }
+  // A distant payday can require more than the 90 visible days of reserves.
+  if(f.days.at(-1).date<plan.protectThrough)
+    return bills<=plan.billsReservedCents && essentials<=plan.essentialsCents;
+  return bills===plan.billsReservedCents && essentials===plan.essentialsCents;
+}
+
+function matchesBillAmount(bill,match) {
+  const posted=match.postedCents??0;
+  const remaining=match.status==='review'?bill.amountCents:Math.max(0,bill.amountCents-posted);
+  return dollarsKnown(posted) && dollarsKnown(match.pendingCents??0) &&
+    (match.expectedCents??bill.amountCents)===bill.amountCents &&
+    (match.remainingCents??remaining)===remaining &&
+    (match.status!=='matched' || remaining===0);
+}
+
 export async function buildAdvice({state,accounts,feed,credit,now}) {
   const {profile:p,planning}=state, source=planning.source;
   const today=householdDay(now,p.timeZone)||now.slice(0,10);
@@ -120,8 +153,15 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
   const attached=new Set();
   let pendingExcess=0;
   const actions=bills.map(b=>{
-    const m=byBill.get(b.id), posted=m?.postedCents||0, pending=m?.pendingCents||0;
-    const matched=m?.status==='matched', returned=m?.status==='returned', uncertain=m?.status==='review';
+    let m=byBill.get(b.id);
+    if(m && !matchesBillAmount(b,m)) {
+      const message='A bank match does not agree with the current bill amount. Review Bills before paying.';
+      if(!issues.includes(message)) issues.push(message);
+      m={...m,status:'review',remainingCents:b.amountCents};
+    }
+    const posted=m?.postedCents||0, pending=m?.pendingCents||0;
+    const evidence=billStatus(b,m);
+    const matched=m?.status==='matched', returned=['returned','reversed'].includes(m?.status), uncertain=evidence.key==='review' || m?.status==='review';
     const paid=matched || (!returned && !uncertain && b.status==='paid' && b.reflected && !posted && !pending);
     const remaining=paid?0:m?.remainingCents??Math.max(0,b.amountCents-posted);
     const inFlight=pending>0 || (!returned && b.status!=='open');
@@ -131,18 +171,29 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
     const reflectedAtBank=m?.reflectedPendingCents??pendingRows.reduce((n,tx)=>
       n+(tx.balanceReflected===true?tx.amountCents:0),0);
     const manualReflection=b.status!=='open' && b.reflected && inFlight && !uncertain && !returned;
-    const reflected=uncertain || returned ? 0 : manualReflection?remaining:Math.min(remaining,reflectedAtBank);
+    // A checkbox can confirm a whole payment in the absence of bank evidence.
+    // Once a partial debit appears, protect the unmatched part until it clears.
+    const manualLimit=posted || pending ? pendingRows.reduce((sum,tx)=>
+      sum+(tx.balanceReflected===false?0:tx.amountCents),0) : remaining;
+    const reflected=uncertain || returned ? 0 : Math.min(remaining,manualReflection?manualLimit:reflectedAtBank);
     const reserve=paid?0:Math.max(0,remaining-reflected);
     const unreflected=Math.max(0,pending-reflectedAtBank);
     const covered=manualReflection?Math.max(0,remaining-reflectedAtBank):reserve;
     pendingExcess+=Math.max(0,unreflected-covered);
     let decision='wait', reason='Reserve this amount until its payment window.', status=m?.status||'open';
     if(pending>remaining) {decision='verify';reason='Pending debits exceed the unpaid amount. Check for a duplicate payment before sending more.';}
-    else if(paid) {decision='paid';reason=matched?'Matched to posted checking activity.':'Marked settled by you.';status=matched?'matched':'user_confirmed';}
-    else if(b.status==='open' && b.reflected) {decision='verify';reason='This unpaid bill is marked as reflected in checking. Confirm the payment status before paying.';}
-    else if(uncertain || returned || (!b.verified || b.requiresReview)) {decision='verify';reason=returned?'A payment was returned. Check the current bill before paying again.':uncertain?'Review the possible transaction matches.':'Verify the current statement amount and due date.';}
+    else if(paid) {
+      // A member may have assigned a larger posted debit. Keep that match and
+      // the register's warning about the difference without asking to pay again.
+      decision='paid';reason=matched?evidence.detail:'Marked settled by you.';status=matched?'matched':'user_confirmed';
+    }
+    else if(uncertain || returned || evidence.key==='partial') {decision='verify';reason=evidence.detail;}
+    else if(!b.verified || b.requiresReview) {decision='verify';reason='Verify the current statement amount and due date.';}
     else if(inFlight) {reason='A payment is in progress. Wait for posting and avoid a duplicate payment.';if(status==='open')status='in_progress';}
-    else if(b.dueDate<=plusDays(today,2)) {decision='pay';reason='The verified bill is due soon and fits the cash plan.';}
+    else if(b.dueDate<=plusDays(today,2)) {
+      if(b.dueDate>end) reason='Recheck this bill on payday. Allow time for the payment to arrive.';
+      else {decision='pay';reason='The verified bill is due soon and fits the cash plan.';}
+    }
     return {billId:b.id,label:b.label,dueDate:b.dueDate,amountCents:b.amountCents,remainingCents:remaining,
       postedCents:posted,pendingCents:pending,reservedCents:reserve,status,priority:b.priority,inFlight,decision,reason};
   }).sort((a,b)=>a.dueDate.localeCompare(b.dueDate)||a.label.localeCompare(b.label));
@@ -157,7 +208,6 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
     }
   }
   const obligations=actions.concat(estimates);
-  const committed=until=>obligations.filter(a=>a.inFlight||a.dueDate<=until).reduce((n,a)=>n+a.reservedCents,0);
   const essentials=until=>{
     const days=daysBetween(today,until);
     return dollarsKnown(p.essentialsCents)?Math.ceil(p.essentialsCents*days/p.horizonDays):Math.ceil((daily??0)*days);
@@ -201,9 +251,12 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
     const priorReserve=actions.filter(a=>linkedIds.has(a.billId)).reduce((sum,a)=>sum+a.reservedCents,0);
     creditPaymentsReservedCents+=Math.max(0,f.sentAmountCents-priorReserve);
   }
+  // Include credit payments marked in flight above, regardless of due date.
+  const protectedBills=obligations.filter(a=>a.inFlight||a.dueDate<=protectThrough);
+  const billsReservedCents=protectedBills.reduce((n,a)=>n+a.reservedCents,0);
   const openingCents=(amountAvailable??0)-pendingOutflow-creditPaymentsReservedCents;
-  const fund=until=>openingCents-committed(until)-essentials(until)-(p.cushionCents??0);
-  const surplus=fund(end), protectedSurplus=fund(protectThrough);
+  const cashAfterEssentials=openingCents-essentials(protectThrough)-(p.cushionCents??0);
+  const protectedSurplus=cashAfterEssentials-billsReservedCents;
   const risk=creditFlags.some(f=>f.type==='past_due' || f.type==='collection'&& !['verified','payment_sent'].includes(f.status));
   const savingBalances=accounts.filter(a=>a.kind==='savings');
   const hasSavings=savingBalances.length>0 && savingBalances.every(a=>dollarsKnown(a.availableCents)&&fresh(a.observedAt,now)) &&
@@ -253,7 +306,8 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
   }
   // A saved estimate may tighten this limit through the following payday.
   // Neither that estimate nor any historical check can release current funds.
-  const safeBase=forecast && !paydayReview && !plan.paycheckHold ?
+  const canAdvise=!!forecast && !paydayReview && !plan.paycheckHold;
+  const safeBase=canAdvise ?
     Math.max(0,Math.min(protectedSurplus,historyStress?.headroomCents??Infinity,previewStress?.headroomCents??Infinity)):0;
   const futureReserveCents=forecast?Math.max(0,protectedSurplus-safeBase):0;
   const stress=plan.paycheckHold?null:manualPay?(previewStress?.breach?previewStress:null):historyStress;
@@ -274,27 +328,30 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
   // The spend-now share cannot exceed the part already funded this month.
   const monthlyRemaining=allocation.fun;
   const spendNow=end<monthEnd?Math.floor(monthlyRemaining*daysBetween(today,end)/daysBetween(today,monthEnd)):monthlyRemaining;
-  // Immediate payment timing is separate from the stricter cap on extras.
-  let budget=Math.max(0,openingCents-(p.cushionCents??0)-essentials(end)-
-    obligations.filter(a=>a.inFlight || a.decision!=='pay' && a.dueDate<=end).reduce((n,a)=>n+a.reservedCents,0));
-  for(const a of [...actions].sort((a,b)=>(a.priority==='essential'?0:1)-(b.priority==='essential'?0:1)||a.dueDate.localeCompare(b.dueDate))) {
-    if(a.decision!=='pay') continue;
-    if(pendingPay) {
-      a.decision='wait';a.reason='Wait for the pending deposit to post or verify cleared funds with your bank.';
-    } else if(issues.length || a.dueDate>end || a.reservedCents>budget || (surplus<0 && a.priority!=='essential')) {
-      a.decision='wait';a.reason=issues.length?'Payment guidance is on hold until your plan is current.':
-        a.dueDate>end?'Recheck this bill on payday. Allow time for the payment to arrive.':'Protected cash is insufficient for this payment.';
-    } else budget-=a.reservedCents;
+  // Use the same protected bills and living costs as Budget. A due date
+  // controls timing, never permission to spend a future paycheck.
+  const funded=canAdvise?fundedPaymentIds(protectedBills,cashAfterEssentials):new Set();
+  for(const a of actions) {
+    if(a.decision!=='pay' || funded.has(a.billId)) continue;
+    a.decision='wait';
+    a.reason=canAdvise?'Protected cash is insufficient for this payment.':
+      plan.paycheckHold || (paydayReview?'Review recent deposits in Payday manager before paying.':
+        'Payment guidance is on hold until your plan is current.');
   }
   Object.assign(plan,{
     ...(calendar && !forecast && source==='live' ? {previewOnly:true,previewForecast:calendar} : {}),
     protectThrough,delayDays:PAY_DELAY_DAYS,futureReserveCents,
     stressLow:stress?{date:stress.low.date,amountCents:stress.low.lowCents,firstBreach:stress.breach?.date??null}:null,
     cushionCents:p.cushionCents,essentialsCents:daily===null?null:essentials(protectThrough),
-    essentialsBasis:dollarsKnown(p.essentialsCents)?'household':'categorized_history',billsReservedCents:committed(protectThrough),pendingOutflowCents:pendingOutflow,creditPaymentsReservedCents,shortfallCents:amountAvailable===null||daily===null||p.cushionCents===null?0:Math.max(0,-protectedSurplus),
+    essentialsBasis:dollarsKnown(p.essentialsCents)?'household':'categorized_history',billsReservedCents,pendingOutflowCents:pendingOutflow,creditPaymentsReservedCents,shortfallCents:amountAvailable===null||daily===null||p.cushionCents===null?0:Math.max(0,-protectedSurplus),
     safeToSpendCents:spendNow,monthlyFunCents:trends.fun+monthlyRemaining,monthlyFunSpentCents:trends.fun,
     monthlyFunRemainingCents:monthlyRemaining,savingsCents:allocation.savings,investingCents:allocation.investing,
     debtCents:allocation.debt,actions,creditFlags});
+  // Goals move integer cents between already funded categories. Validate
+  // those inputs before allocating, then check the resulting split as well.
+  const mismatch='The budget totals do not match checking and the cash forecast. Review your bills and balances before spending.';
+  if(canAdvise && !reconciles(plan)) return holdGuidance(plan,mismatch);
   allocateGoals(state,plan,today);
+  if(plan.goalFunding && !budgetParts(plan)) return holdGuidance(plan,mismatch);
   return plan;
 }

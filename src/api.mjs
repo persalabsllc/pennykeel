@@ -1,6 +1,6 @@
 import {paymentPracticeRequest} from './autopay.mjs';
 import {editGoals,publicGoals} from './goals.mjs';
-import {loadWorkspace,saveWorkspace,saveBankUpdate,liveInputs,checkpoint,pilotRequest} from './pilot.mjs';
+import {loadWorkspace,saveWorkspace,saveBankUpdate,liveInputs,checkpoint,pilotRequest,pilotStatus} from './pilot.mjs';
 import {alertCenter,alertRequest,receiveBankNotice,reservePush,deliverReserved} from './alerts.mjs';
 import {finishChallenge, manageMfa} from './mfa.mjs';
 import {updatePassword,resetPassword} from './password.mjs';
@@ -9,7 +9,7 @@ import {accountData} from './account-data.mjs';
 import {closeAccount} from './account-close.mjs';
 import { analystStatus, requestBriefing, requestChat, setAnalystPrivacy } from './analyst.mjs';
 import { buildAdvice } from './advisory.mjs';
-import {paydayReport,recordPayday} from './payday-receipt.mjs';
+import {paydayReport,recordPayday,reviewOfPriorPayday} from './payday-receipt.mjs';
 import { bankLifetime } from '../public/bank-refresh.mjs';
 import { materializeRecurring, householdDay, conflictsWithSchedule, RecurringLimitError } from './recurring.mjs';
 import { connectSandbox, refreshSandbox } from './providers.mjs';
@@ -299,6 +299,7 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO, begi
         state.notices.hooks?.includes(hook.id)) return null;
       if(hook.kind==='error') {
         state.readFailed=true;
+        state.bankFailureSince??=now;
         delete state.bankRetryUntil;
         delete state.activityRetryAt;
         state.accounts=state.accounts.map(a=>({...a,observedAt:null,currentCents:null,availableCents:null}));
@@ -445,9 +446,9 @@ async function dispatch(request,env) {
   }
   if(path==='/api/run' && request.method==='POST') return json(await runForTenant(env,user.id,{origin:url.origin}));
   if(path==='/api/bank/update' && request.method==='POST') {
-    const {source,primaryAccountId}=await payload(request);
-    await runForTenant(env,user.id,{origin:url.origin,background:{source,primaryAccountId}});
-    return json({ok:true});
+    const {source,primaryAccountId,reportChange}=await payload(request);
+    const update=await runForTenant(env,user.id,{origin:url.origin,background:{source,primaryAccountId}});
+    return json(reportChange===true ? {ok:true,updated:!!update} : {ok:true});
   }
   if(['/api/analyst','/api/analyst/privacy','/api/analyst/chat'].includes(path) && request.method==='POST') {
     assertThat(expectedMember===user.id,401,'Reopen your plan before requesting AI help.');
@@ -484,20 +485,29 @@ async function dispatch(request,env) {
   if(request.method==='POST' && (live||state.privateBank))
     assertThat(live && ['/api/profile','/api/coach','/api/goals','/api/payday','/api/refresh','/api/bills','/api/templates','/api/bank/match'].includes(path),409,'Finish the private bank review in Accounts first.');
   if(state.reviewTrial && path==='/api/planning') throw new RequestError(409,'Erase your practice review before switching accounts.');
-  if(live && path==='/api/bank/feed' && request.method==='GET') {
-    projectBills(state,now);
-    return json((await liveInputs(env,user.id,state,false,now)).feed);
-  }
-  projectBills(state,now);
   if(request.method==='GET') {
-    if(path==='/api/bank/feed') return json(await getBankFeed(env,user.id,state,{source:choice(url.searchParams.get('source')||state.planning.source,['sample','plaid'],'bank source'),nowISO:now}));
+    if(path==='/api/bank/feed') {
+      projectBills(state,now);
+      if(live) return json((await liveInputs(env,user.id,state,false,now)).feed);
+      return json(await getBankFeed(env,user.id,state,{source:choice(url.searchParams.get('source')||state.planning.source,['sample','plaid'],'bank source'),nowISO:now}));
+    }
     assertThat(['/api/state','/api/plan'].includes(path),404,'Route not found.');
     const {accounts,plan,feed}=await planSnapshot(env,user.id,state,now);
     state.decision=plan;
     if(path==='/api/plan') return json(plan);
     const analyst=await analystStatus(env,user,{state,revision,plan,feed});
-    return json({...publicState(state,accounts,feed),analyst,alerts:await alertCenter(state,plan,feed)});
+    const result={...publicState(state,accounts,feed),analyst,alerts:await alertCenter(state,plan,feed)};
+    // The client must receive the exact feed used for the decision, the
+    // payroll report and bill matches. A refresh in another tab can commit
+    // between two HTTP calls even when the timestamps happen to be equal.
+    if(url.searchParams.get('include')==='workspace') {
+      assertThat(expectedMember===user.id,401,'Reopen your workspace after signing in.');
+      const pilot=await pilotStatus(env,db,user,url.origin,state,now);
+      result.workspace={bank:feed,pilot};
+    }
+    return json(result);
   }
+  projectBills(state,now);
   const f=await payload(request);
   if(live && path==='/api/bank/match') {
     const {feed}=await liveInputs(env,user.id,state,false,now);
@@ -587,7 +597,7 @@ async function dispatch(request,env) {
         state.feedCache.paydayIds=[];
         state.feedCache.paydayCorrections=[];
       }
-      if(feed.payday.newIds.length || date!==state.profile.nextPayday) clearExpectedPay(state);
+      if(date!==state.profile.nextPayday || (feed.payday.newIds.length && !reviewOfPriorPayday(state,feed))) clearExpectedPay(state);
       state.profile.nextPayday=date;
       message='Next expected payday confirmed.';
       break;
@@ -619,7 +629,7 @@ async function dispatch(request,env) {
         assertThat(state.connection.scenario===scenario,409,'Reconnect the original sample to preserve its history.');
         state.accounts=refreshSandbox(state.accounts,now);
       } else {
-        const seed=connectSandbox(scenario,now);
+        const seed=connectSandbox(scenario,now,householdDay(now,state.profile.timeZone));
         state.accounts=seed.accounts;
         if(scenario==='steady' && isSampleAccount(user.email)) {
           // In the disposable walkthrough housing and internet recur monthly.
@@ -635,7 +645,7 @@ async function dispatch(request,env) {
       const primary=state.accounts.find(a=>a.kind==='checking');
       state.planning={source:'sample',primaryAccountId:primary.id,savingsAccountIds:state.accounts.filter(a=>a.kind==='savings').map(a=>a.id),confirmed:true};
       // Sample planning preferences can be changed in the same form as a connected plan.
-      state.profile.nextPayday??=new Date(Date.parse(now)+14*86400000).toISOString().slice(0,10);
+      state.profile.nextPayday??=new Date(Date.parse(householdDay(now,state.profile.timeZone))+14*86400000).toISOString().slice(0,10);
       message='Sample checking and savings connected for read-only planning.';break;
     }
     case '/api/refresh': {

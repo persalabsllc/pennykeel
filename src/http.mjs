@@ -48,6 +48,7 @@ export const pages = {
   '/app.js': {file:'app.js', type:'text/javascript; charset=utf-8'},
   '/projection.mjs': {file:'projection.mjs', type:'text/javascript; charset=utf-8'},
   '/payday.mjs': {file:'payday.mjs', type:'text/javascript; charset=utf-8'},
+  '/plan-status.mjs': {file:'plan-status.mjs',type:'text/javascript; charset=utf-8'},
   '/bank-refresh.mjs': {file:'bank-refresh.mjs', type:'text/javascript; charset=utf-8'},
   '/forecast.mjs': {file:'forecast.mjs', type:'text/javascript; charset=utf-8'},
   '/spending.mjs': {file:'spending.mjs', type:'text/javascript; charset=utf-8'},

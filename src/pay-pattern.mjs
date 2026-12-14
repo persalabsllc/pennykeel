@@ -1,10 +1,10 @@
 import {cleanTransactions} from './matches.mjs';
+import {PAY_HISTORY_DAYS,payByDate,payrollKind} from '../public/pay-history.mjs';
 
 const day = iso => Date.parse(iso + 'T00:00:00Z') / 86_400_000;
 const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase()
   .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const payroll = /\b(?:payroll|pay ?checks?|salary|wages?)(?=\b|\d)/;
-const returned = /\b(?:return(?:ed)?|reversal|reversed|refund|chargeback)\b/;
+const returned = /\b(?:return(?:ed)?|reversal|reversed|refund(?:ed)?|charge ?back)\b/;
 const reference = tx => tx.reversalOf || tx.refundedTransactionId;
 const category = tx => normalize(tx.category?.detailed || tx.category?.primary || tx.category);
 const maxAge = {weekly:10, biweekly:17, semimonthly:20, monthly:34};
@@ -12,11 +12,11 @@ const maxAge = {weekly:10, biweekly:17, semimonthly:20, monthly:34};
 function postedRows(transactions,accountId,today) {
   if (!accountId || !Array.isArray(transactions) || !/^\d{4}-\d{2}-\d{2}$/.test(today)) return [];
   return cleanTransactions(transactions.filter(t => t?.accountId === accountId),today)
-    .filter(t => !t.pending && day(today)-day(t.date) <= 120);
+    .filter(t => !t.pending && day(today)-day(t.date) < PAY_HISTORY_DAYS);
 }
 
 function amountStats(deposits) {
-  const values = deposits.map(t => Math.abs(t.amountCents)).sort((a,b) => a-b);
+  const values = [...payByDate(deposits).daily.values()].sort((a,b) => a-b);
   const mid = Math.floor(values.length/2);
   const medianCents = values.length%2 ? values[mid] : values[mid-1] + Math.round((values[mid]-values[mid-1])/2);
   return {medianCents,lowCents:values[0],highCents:values.at(-1)};
@@ -49,9 +49,10 @@ function cadenceFor(dates) {
 export function detectPayPattern(transactions, accountId, today, through) {
   const posted = postedRows(transactions,accountId,today);
   const rows = posted.filter(t => !t.transfer && !/^transfer\b/.test(category(t)));
-  const deposits = rows.filter(t => t.amountCents < 0 && !reference(t) && normalize(t.merchant)
-    && payroll.test(category(t) + ' ' + normalize(t.merchant))
-    && !returned.test(category(t) + ' ' + normalize(t.merchant)));
+  // A derived hint or variable component can inform a range, but doesn't
+  // establish the stable, single-description schedule for repeated pay.
+  const deposits = rows.filter(t => t.amountCents < 0 && normalize(t.merchant)
+    && !t.payrollHint && payrollKind(t)==='regular');
   if (deposits.some(d => -d.amountCents > 1e11)) return null;
   if (deposits.length < 3 || new Set(deposits.map(t => normalize(t.merchant))).size !== 1) return null;
   const lastDate = deposits.at(-1).date;
@@ -85,14 +86,13 @@ export function detectPayPattern(transactions, accountId, today, through) {
 
 // The authenticated payday screen can show evidence for more than one payer.
 // It never promotes these more permissive groups into a funded cash plan.
-const otherCredit = /\b(?:transfer|xfer|p2p|venmo|zelle|cash app|cash deposit|loan|reimbursement|rebate|interest|dividends?|rewards?|(?:payroll|pay ?checks?|salary|wages?|cash) advance)\b/;
 const bankLabel = /^(?:ach|deposit|credit|income|direct|ppd|unknown|employer|adp|paychex|gusto|paylocity|paycom|workday)$/;
 function payerName(merchant) {
   // A bank may append a trace number, posting date and employee's name after
   // PAYROLL. Keep only the employer prefix. A bare processor is ambiguous.
   const label = merchant.normalize('NFKC').replace(/[_\s]+/g,' ').trim()
     .replace(/^(?:(?:ach(?: credit)?|ppd|direct deposit|dir dep|reversal|return)\s+)+/i,'')
-    .split(/\b(?:payroll|pay[ -]?checks?|salary|wages?|commissions?|bonus|direct deposit|dir dep|ppd|trace|ref(?:erence)?|reversal|return)(?:\b|(?=\d))|#|\b\w*\d{5}/i,1)[0]
+    .split(/\b(?:payroll|pay[ -]?checks?|salary|wages?|commissions?|bonus(?:es)?|draws?|direct deposit|dir dep|ppd|trace|ref(?:erence)?|reversal|return)(?:\b|(?=\d))|#|\b\w*\d{5}/i,1)[0]
     .replace(/[^\p{L}\p{N} &'.-]+/gu,' ').replace(/[ .-]+$/,'').trim();
   const key = normalize(label);
   return !/\p{L}/u.test(key) || bankLabel.test(key) ? '' : label;
@@ -144,9 +144,8 @@ function summarizePaydays(rows,today,{includeToday=false}={}) {
   const linked = new Map(), byAmount = new Map();
   for (const tx of rows) {
     if (tx.amountCents >= 0 || -tx.amountCents > 1e11 || tx.transfer || reference(tx)) continue;
-    const name = normalize(tx.merchant), kind = category(tx), evidence = kind+' '+name;
-    if (!name || returned.test(evidence) || otherCredit.test(kind) || otherCredit.test(name)) continue;
-    if (!payroll.test(evidence) && !(/^income\b/.test(kind) && /\b(?:commissions?|bonus)(?=\b|\d)/.test(name))) continue;
+    const kind=payrollKind(tx);
+    if (!normalize(tx.merchant) || (kind!=='regular' && kind!=='component')) continue;
     const label = payerName(tx.merchant);
     const credit = {tx,label,key:normalize(label)};
     if (!byAmount.has(-tx.amountCents)) byAmount.set(-tx.amountCents,[]);

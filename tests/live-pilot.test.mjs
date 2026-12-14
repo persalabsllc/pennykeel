@@ -541,7 +541,10 @@ test('split checks reconcile once, survive confirmation, and lose the comparison
     return ok('payday',{source:'live',primaryAccountId:first.planning.primaryAccountId,asOf:feed.asOf,
       expectedPayday:(await ok('state')).profile.nextPayday,reviewIds:feed.payday.newIds,nextPayday:entry.income.followingDate});
   };
-  await confirm();
+  const afterDraw=await confirm();
+  const following={date:entry.income.followingDate,followingDate:'2027-04-07',
+    baseCents:110000,commissionCents:50000,otherCents:0};
+  await save(afterDraw,{tab:'income',income:following});
   t.mock.timers.tick(60000);
   bank.activity.push({...credit,name:'Rainier Auto commission',amount:-400,transaction_id:'raw-provider-commission'});
   bank.accounts[0].balances.available+=400;
@@ -555,6 +558,10 @@ test('split checks reconcile once, survive confirmation, and lose the comparison
   assert.equal(confirmed.paydayReport.status,'confirmed');
   assert.equal(confirmed.paydayReport.deltaCents,5000);
   assert.equal(confirmed.decision.availableCents,310000);
+  assert.equal(confirmed.coach.income.date,following.date);
+  assert.equal(confirmed.coach.income.commissionCents,following.commissionCents);
+  assert.equal(confirmed.decision.paycheck.incomeCents,160000);
+  assert.deepEqual((await ok('state')).coach.income,confirmed.coach.income);
   assert.doesNotMatch(JSON.stringify(await snapshot()),/Rainier|paydayRecord|paydayReport/);
   t.mock.timers.tick(16*60000);
   assert.equal((await ok('state')).paydayReport,undefined);
@@ -1560,4 +1567,31 @@ test('repeated partial imports warn once after two days and upgrade an ID-only p
   assert.deepEqual((await ok('state')).alerts.items,[]);
   credit.amount=-500;
   assert.equal((await ok('run',{})).paydayReport.status,'review');
+});
+
+test('the workspace returns one authenticated private snapshot for checking, activity and review without a bank read',async t=>{
+  const {env,bank,ok,enroll,request}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  bank.calls.length=0;
+  const url='state?include=workspace';
+  const read=()=>request(url,null,{'x-pennykeel-member':env.PENNYKEEL_LIVE_MEMBER_ID});
+  for(const headers of [{},{'x-pennykeel-member':'another'}])
+    assert.equal((await request(url,null,headers)).status,401);
+  const {status,data}=await read();
+  assert.equal(status,200);
+  const {workspace,...plain}=data;
+  assert.deepEqual(plain,await ok('state'));
+  assert.deepEqual(workspace.bank,await ok('bank/feed?source=live'));
+  assert.deepEqual(workspace.pilot,await ok('pilot'));
+  assert.equal(workspace.bank.asOf,plain.decision.transactionsSyncedAt);
+  assert.equal(workspace.bank.payday.through,plain.decision.forecast.days[0].date);
+  assert.equal(workspace.bank.payday.accountId,plain.planning.primaryAccountId);
+  assert.deepEqual(workspace.pilot.live.accounts,plain.accounts);
+  assert.deepEqual(bank.calls,[]);
+  await ok('pilot/erase',{confirm:true});
+  const after=(await read()).data;
+  assert.equal(after.workspace.bank,null);
+  assert.equal(after.workspace.pilot.mode,null);
+  assert.deepEqual(after.accounts,[]);
 });

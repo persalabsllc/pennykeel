@@ -3,7 +3,7 @@
 // come from the local plan. Briefings are a separate permission.
 import {savingsTime,calculateTimeline,isTimeline} from './savings-time.mjs';
 import {householdAnswer,payReportAnswer} from './household-chat.mjs';
-import {payHistoryQuestion,purchaseHistory,withoutLookback} from './pay-history-chat.mjs';
+import {lastPayroll,payHistoryQuestion,purchaseHistory,withoutLookback} from './pay-history-chat.mjs';
 import {orb} from './mobile.mjs';
 import {purchaseAmount,datedPurchase,paycheckMention,project as projectPurchase,oneCheck,absentPay,priceEdit,revisedPrice} from './purchase.mjs';
 import {simulate} from './projection.mjs';
@@ -62,7 +62,7 @@ function recordedPay(c,q,hold) {
     !/^\d{4}-\d\d-\d\d$/.test(income.date) || !Number.isFinite(Date.parse(income.date)) ||
     !/\b(?:how much|what|when|saved|on file|entered|input)\b/.test(q) ||
     !/\b(?:paycheck|pay check|payday|take home|my pay|next check|income|salary)\b/.test(q) ||
-    /\b(?:if|late|miss|missed|no|without|spent|spend|buy|afford|left|budget|save|bills?|last|post|posted|received|cleared|arrived|hit|paid|pending)\b/.test(q))return;
+    /\b(?:if|late|miss|missed|no|without|spent|spend|buy|afford|left|budget|save|bills?|last|post|posted|received|cleared|arrived|hit|paid|pending|months?|days|actual|previous|earned|made|historical|forecast|typical|optimistic|conservative)\b/.test(q))return;
   const parts=[income.baseCents,income.commissionCents,income.otherCents];
   const amount=parts.reduce((sum,n)=>sum+n,0);
   if(!parts.every(n=>Number.isSafeInteger(n)&&n>=0) || !Number.isSafeInteger(amount) || amount<=0 || amount>1e10)return;
@@ -273,7 +273,7 @@ function resolveQuestion(question,c,prior,intent,analysis) {
   const checkingCost=/\b(?:can|could|should) (?:i|we) (?:afford to )?pay\b|\b(?:enough|on track|afford) to pay\b/.test(q);
   if(!checkHistory && (/\b(send|submit|transfer|wire|move money|make a payment|set up autopay|schedule a|autopay|cancel)\b/.test(q) ||
     /\bschedule\b.*\d/.test(q) || !checkingCost && (/\bpay (my|the|this|it|now)\b/.test(q) ||
-      !describingPay && (/^pay\b/.test(q) || /\bpay\b.*\d/.test(withoutLookback(q).replace(/\b(?:next|in|over) (?:30|60|90) days\b/,''))))))
+      !describingPay && (/^pay\b/.test(q) || /\bpay\b.*\d/.test(withoutLookback(q).replace(/\b(?:next|in|over|last|past|previous|trailing) \d+ days?\b/,''))))))
     return reply('I can check a payment or show you a bill. I can’t send, schedule or change payments here.','bills','View bills');
   if(/\b(privacy|share|openai|sharing)\b/.test(q))
     return reply(c.askAI?'With chat enabled, OpenAI gets your message, up to two earlier shared questions and your tone.'+
@@ -322,11 +322,8 @@ function resolveQuestion(question,c,prior,intent,analysis) {
   }
   const pay=intent==='income_estimate' || /\b(paychecks?|payday|pay day|payroll|deposits?|income|salary|commission|pay check|get paid|got paid|my check|pay is|pay comes)\b/.test(q);
   const late=/\b(late|smaller|delayed|delay|slips)\b/.test(q);
-  if(!absence && (previousPay || pay && /\b(post|posted|cleared|arrive|arrived|come in|come through|hit|received|got paid|get paid|landed|show up)\b/.test(q) && !/\b(when|will|expect|next|if|late)\b/.test(q))) {
-    const last=(c.bank.payday.sources||[]).flatMap(s=>s.deposits||[]).filter(d=>d.date && !d.pending && Number.isSafeInteger(d.amountCents))
-      .sort((a,b)=>b.date.localeCompare(a.date))[0];
-    return reply(last?`The latest payroll I could identify posted on ${day(last.date)} for ${usd(last.amountCents)}. Check the deposit to see whether it’s the one you expected.`:
-      'I haven’t identified posted payroll yet. Your bank may label it differently.','payday','Check pay history');
+  if(!absence && (previousPay || pay && /\b(post|posted|cleared|arrive|arrived|come in|come through|hit|received|got paid|get paid|landed|deposited|show up)\b/.test(q) && !/\b(when|will|expect|next|if|late)\b/.test(q))) {
+    return lastPayroll(c);
   }
   const targetedBill=/\b(due|clear|cleared|payments?|paid|post|posted|bills?|pending|reversed|returned|mortgage|rent|go through|come out)\b/.test(q);
   if(!absence && (!pay || /\bbills?\b/.test(q)) && (targetedBill || prior.billId || !/\d/.test(q) && !late)) {
@@ -411,29 +408,51 @@ export function recheckAfterPay(c) {
     return result;
   };
 }
+// Only carry an explicit purchase input into a temporary update. The
+// estimate, receipt, computed balances and model context all expire.
+function purchaseInput(input) {
+  if(!input?.amount || input.testPay || input.preview || input.awaitingPay || input.awaitingTotal)return;
+  const {amount,date,month,item,scenario}=input;
+  return {amount,date,month,item,scenario};
+}
+
+// Re-evaluate the uninterrupted sequence of waiting questions locally, in
+// order. A short reply such as "the 18th" needs its original purchase. Never
+// call the model again, replay UI actions or retain old financial answers.
+function refreshTurns(active,c,held) {
+  const turns=[];
+  let resume;
+  const past=active.turns;
+  if(held?.updating || active.held?.updating){
+    let start=past.length;
+    while(start && (past[start-1].answer.updating || held?.updating && past[start-1].answer.pending))start--;
+    const input=start?purchaseInput(past[start-1].answer.context):active.resume;
+    if(held?.updating)resume=input;
+    for(const {q} of past.slice(start)){
+      const prior=turns.length?turns.at(-1).answer.context:input;
+      turns.push({q,answer:answerPenney(q,c,prior)});
+    }
+  }
+  if(!turns.length){
+    for(const turn of past.slice().reverse()){
+      const input=turn.answer.context?.timeline;
+      if(!input)break;
+      turns.unshift({q:turn.q,answer:calculateTimeline(input,c,held)});
+    }
+  }
+  return {turns,resume};
+}
+
 function conversation(c) {
   // Reset after a fresh workspace load or a hold, even without navigation.
   const held=bankHold(c)||planHold(c);
-  const marker=JSON.stringify([c.key,c.state.planning?.primaryAccountId,c.state.coach?.version,c.state.profile?.nextPayday,
-    !!c.askAI,!!c.state.analyst?.planChatEnabled,c.plan?.asOf,c.plan?.observedAt,c.plan?.transactionsSyncedAt,held?.text,c.canBrief]);
-  const scope=JSON.stringify([c.key,c.source,c.state.planning?.primaryAccountId,c.state.planning?.savingsAccountIds]);
+  const scope=JSON.stringify([c.key,c.source,c.state.planning?.primaryAccountId,c.state.planning?.savingsAccountIds,
+    c.state.analyst?.chatEnabled,c.state.analyst?.planChatEnabled]);
+  const marker=JSON.stringify([scope,c.state.coach?.version,c.state.profile?.nextPayday,
+    !!c.askAI,c.plan?.asOf,c.plan?.observedAt,c.plan?.transactionsSyncedAt,held?.text,c.canBrief]);
   if(!session || session.marker!==marker || session.plan!==c.plan || session.bank!==c.bank){
-    const turns=[];
-    // Carry only an uninterrupted, local what-if across a same-account refresh.
-    // Never retain a previous balance, calculated answer or shared history.
-    if(c.key && session?.scope===scope && !session.pending){
-      const last=session.turns.at(-1);
-      // Answer the latest question that actually had to wait, locally, after
-      // the bank returns. Never submit a question again or replay actions.
-      if(last?.q && last.answer.updating && session.held?.updating)
-        turns.push({q:last.q,answer:answerPenney(last.q,c)});
-      for(const turn of session.turns.slice().reverse()){
-        const input=turn.answer.context?.timeline;
-        if(!input)break;
-        turns.unshift({q:turn.q,answer:calculateTimeline(input,c,held)});
-      }
-    }
-    session={marker,scope,plan:c.plan,bank:c.bank,turns,held};
+    const local=c.key && session?.scope===scope?refreshTurns(session,c,held):{turns:[]};
+    session={marker,scope,plan:c.plan,bank:c.bank,held,...local};
   }
   return session;
 }
@@ -472,7 +491,10 @@ export async function submitQuestion(question,getContext,typed=true) {
   } catch(e) {error=e;}
   if(session!==active || !turns.includes(turn))return;
   const current=getContext();
-  if(conversation(current)!==active)return;
+  if(conversation(current)!==active){
+    active.notify?.();
+    return;
+  }
   const valid=response && response.snapshot===snapshot && current.state.analyst?.snapshot===snapshot;
   const local=answerPenney(q,current,prior,valid?response.intent:'',valid?response.analysis:undefined);
   turn.shared=!!valid;
@@ -590,9 +612,11 @@ export function wirePenney(app,getContext) {
     const target=question?.offsetHeight>feed.clientHeight/2?turn.querySelector('.pn-who'):turn;
     feed.scrollTop+=target.getBoundingClientRect().top-feed.getBoundingClientRect().top-10;
   }
-  let active=conversation(getContext());
-  const pending=()=>{form.querySelector('button').disabled=!!active.pending;};
-  active.notify=()=>{if(root.isConnected)update();};
+  const pending=()=>{
+    const active=conversation(getContext());
+    active.notify=()=>{if(root.isConnected)update();};
+    form.querySelector('button').disabled=!!active.pending;
+  };
   pending();
   scroll();
   function update(q) {
@@ -623,9 +647,6 @@ export function wirePenney(app,getContext) {
     if(!button)return;
     if(button.hasAttribute('data-pn-clear')){
       clearPenney();
-      const fresh=conversation(getContext());
-      active=fresh;
-      active.notify=()=>{if(root.isConnected)update();};
       input.value='';
       update();
     }else if(button.dataset.ask)update(prompts[button.dataset.ask]);

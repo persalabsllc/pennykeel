@@ -1,7 +1,8 @@
 // Server only. The caller gates enrollment, MFA, owner, consent and expiry.
 // No sandbox credentials, persistent cursors, account access grants or payment endpoints.
+import {PAY_HISTORY_DAYS, payrollHint} from '../public/pay-history.mjs';
+
 const origin='https://production.plaid.com';
-const days=120;
 const valid=value=>typeof value==='string' && value.trim().length>0 && value.length<=512;
 const timestamp=value=>valid(value)&&Number.isFinite(Date.parse(value))?new Date(value).toISOString():null;
 const cents=value=>typeof value==='number'&&Number.isSafeInteger(Math.round(value*100))?Math.round(value*100):null;
@@ -39,12 +40,14 @@ export function pilotCredentialIssue(env) {
   return null;
 }
 
-async function post(env,path,body) {
+async function post(env,path,body,deadline=Infinity) {
   const client=env?.PLAID_PRODUCTION_CLIENT_ID?.trim(), secret=env?.PLAID_PRODUCTION_SECRET?.trim();
   check(!pilotCredentialIssue(env),503,'Check the live bank credentials before connecting.');
+  const timeout=Math.min(12_000,deadline-Date.now());
+  if(timeout<=0) unavailable('timeout');
+  const signal=AbortSignal.timeout(timeout);
   let result,ok,status;
   try {
-    const signal=AbortSignal.timeout(12_000);
     const response=await (env.PLAID_PRODUCTION_FETCH??fetch)(origin+path,{
       method:'POST',redirect:'error',signal,
       headers:{'Content-Type':'application/json','PLAID-CLIENT-ID':client,'PLAID-SECRET':secret,'Plaid-Version':'2020-09-14'},
@@ -57,10 +60,11 @@ async function post(env,path,body) {
     if(status===408) unavailable('non-json-response','timeout');
     if(status>=500) unavailable('non-json-response','provider-error');
     if(status && !ok) unavailable(status===403?'http-forbidden':'non-json-response');
-    if(error?.name==='TimeoutError') unavailable('timeout');
+    if(signal.aborted || error?.name==='TimeoutError') unavailable('timeout');
     if(status) unavailable('non-json-response');
     unavailable('connection-error');
   }
+  if(ok && (signal.aborted || Date.now()>=deadline)) unavailable('timeout');
   if(!ok && path==='/transactions/sync' && result?.error_code==='TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION') throw mutation;
   if(!ok || result?.error_code) {
     if(setupErrors.has(result?.error_code)) unavailable(result.error_code,
@@ -99,7 +103,7 @@ export async function createPilotLink(env,owner) {
   // Desktop web Link uses a popup. Embedded webviews require a redirect handler.
   const {link_token:linkToken,expiration}=await post(env,'/link/token/create',{
     user_id:providerUser,client_name:'PennyKeel',language:'en',country_codes:['US'],
-    products:['transactions'],transactions:{days_requested:days},
+    products:['transactions'],transactions:{days_requested:PAY_HISTORY_DAYS},
     account_filters:{depository:{account_subtypes:['checking','savings']}}
   });
   const expiresAt=timestamp(expiration);
@@ -183,10 +187,13 @@ async function normalize(tx,accountId,hash) {
   check(amountCents!==null&&typeof tx.pending==='boolean'&&typeof name==='string');
   const primary=tx.personal_finance_category?.primary;
   const category=String(tx.personal_finance_category?.detailed||primary||tx.category?.[0]||'Uncategorized');
-  return {id:await hash(tx.transaction_id),accountId,date:tx.date,merchant:name.slice(0,160),amountCents,
+  const row={id:await hash(tx.transaction_id),accountId,date:tx.date,merchant:name.slice(0,160),amountCents,
     category:category.slice(0,100).replaceAll('_',' '),transfer:/^TRANSFER_(IN|OUT)$/.test(primary),
     pending:tx.pending,balanceReflected:null,
     ...(tx.pending_transaction_id?{pendingTransactionId:await hash(tx.pending_transaction_id)}:{})};
+  const hint=payrollHint(row,tx.name);
+  if(hint) row.payrollHint=hint;
+  return row;
 }
 
 export async function pilotFeed(env,owner,connection,selectedIds,checkWindow=()=>{}) {
@@ -196,21 +203,25 @@ export async function pilotFeed(env,owner,connection,selectedIds,checkWindow=()=
   // pages. Repeat only the interrupted request, never a paid balance check,
   // Link exchange or other change. Leave time to finish the rest of the run.
   let retryAvailable=true;
-  const retryBy=Date.now()+25_000;
+  // Bound the entire paginated import as well as each request. Leave time
+  // for the single balance read and a durable hold before the 60s host limit.
+  const deadline=Date.now()+30_000, retryBy=deadline-5_000;
   async function read(path,body) {
-    try {return await post(env,path,body);}
+    try {return await post(env,path,body,deadline);}
     catch(error) {
       if(!retryAvailable || !temporaryBankRead(error) || Date.now()>=retryBy) throw error;
       retryAvailable=false;
       await new Promise(resolve=>setTimeout(resolve,500));
       checkWindow();
       if(Date.now()>=retryBy) throw error;
-      return post(env,path,body);
+      return post(env,path,body,deadline);
     }
   }
   const accounts=await accountsFor(owner,connection,body=>read('/accounts/get',body));
   check(ids.every(id=>accounts.has(id)),409,'The selected bank accounts changed. Review your selection.');
-  const from=new Date(Date.now()-days*86400000).toISOString().slice(0,10);
+  // Normalize the inclusive window on the household calendar downstream.
+  // UTC can be a day ahead when US accounts report a new posting date.
+  const from=new Date(Date.now()-PAY_HISTORY_DAYS*86400000).toISOString().slice(0,10);
   const latest=new Date().toISOString().slice(0,10);
   const hash=id=>scoped(owner,connection.itemId,'transaction',id);
   let status=statuses.length-1;

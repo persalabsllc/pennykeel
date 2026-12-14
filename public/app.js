@@ -9,12 +9,14 @@ import {roadmapPage} from "./roadmap.mjs";
 import {goalEditor,reserveEditor,wireGoalEditor,goalFields} from "./saving.mjs";
 import {billStatus,billRegister,billTimeline} from "./bill-status.mjs";
 import {alertBell,alertsPage,alertPrefs,alertPreview,deviceStatus,setupPush,sameDevice,subscribePush,unsubscribePush} from "./alerts.mjs";
-import {paydayPage,paydayPreview} from "./payday.mjs";
+import {spendingStatus} from "./plan-status.mjs";
+import {monthlyPayHistory} from "./pay-history.mjs";
+import {monthlyForecast,paydayPage,paydayPreview} from "./payday.mjs";
 import {coachEditor,wireCoachEditor,coachValues} from "./coach-editor.mjs";
 import {address,paycheckBrief} from "./coach-voice.mjs";
 import {pilotPage} from "./pilot.mjs";
 import {livePanel,picker} from "./live-setup.mjs";
-import {canUpdate,bankLifetime,bankAligned,holdForUpdate,retryDelay,bankUpdateMessage,chatUpdateLabel} from "./bank-refresh.mjs";
+import {canUpdate,bankLifetime,planLifetime,bankAligned,holdForUpdate,retryDelay,bankUpdateMessage,chatUpdateLabel} from "./bank-refresh.mjs";
 import {forecastPage,wireForecast,applyPurchase,captureForecast,restoreForecast} from "./forecast.mjs";
 import {spendingPage,wireSpending,alreadyTracked} from "./spending.mjs";
 
@@ -152,29 +154,31 @@ let mfaStatus = null;
 // Navigation only reads the current snapshot. One timer owns all automatic work.
 let loadVersion = 0, updateTimer, inFlight = null, syncKey = "";
 let expiresAt = Infinity, retryAt = 0, failures = 0, waiting = false;
-let reloadSaved = false;
+let reloadSaved = false, dayRollover = false;
 let penneyOwner;
 const accountKey = () => JSON.stringify([user?.id, state?.planning?.source, state?.planning?.primaryAccountId]);
 function resetUpdates() {
   clearTimeout(updateTimer);
   expiresAt = Infinity;
   retryAt = failures = 0;
-  reloadSaved = false;
+  reloadSaved = dayRollover = false;
   syncKey = "";
   waiting = false;
   inFlight = null;
 }
-function holdPlan() {
+function holdPlan(allowPreview=true) {
   waiting = true;
   expiresAt = Infinity;
   if (editor.querySelector("#analyst, [data-briefing-result]")) {
     closeEditor();
     announce("Your plan needs an update. Request a new briefing when the balance is current.");
   }
-  const aligned = plan && bank?.connected && bank.source===plan.source &&
+  const aligned = allowPreview && plan && bank?.connected && bank.source===plan.source &&
+    bank.payday?.accountId===state.planning.primaryAccountId &&
     plan.transactionsSyncedAt===bank.asOf && plan.providerUpdatedAt===bank.providerUpdatedAt &&
     (plan.source==="sample" || bank.historyStatus==="HISTORICAL_UPDATE_COMPLETE");
   plan = holdForUpdate(plan, aligned);
+  if(state) state.decision=plan;
   if (state?.alerts) state.alerts.items=state.alerts.items.filter(a=>!["savings","shortfall","spending"].includes(a.kind));
   if (pilot) pilot.ready=false;
 }
@@ -184,19 +188,22 @@ function trackAge(started) {
     resetUpdates();
     syncKey = key;
   }
-  if (!state?.planning?.source) return;
-  expiresAt = started + bankLifetime(plan, bank);
+  if (!state?.planning?.source) {
+    resetUpdates();
+    return;
+  }
+  const lifetime=planLifetime(plan,bank,state);
+  dayRollover=lifetime>0 && lifetime<bankLifetime(plan,bank);
+  expiresAt = started + lifetime;
   waiting = false;
-  if (Date.now() >= expiresAt) holdPlan();
+  if (Date.now() >= expiresAt) expirePlan();
   else {
     retryAt = failures = 0;
     reloadSaved = false;
   }
   scheduleUpdate();
 }
-// A temporary failure fetching review status can be retried without a bank read.
-const missingStatus = () => state?.planning?.source==="live" && !pilot;
-const mayRetry = () => !bank?.historyTooLarge && (canUpdate(state,pilot) || missingStatus());
+const mayRetry = () => reloadSaved || (!bank?.historyTooLarge && canUpdate(state,pilot));
 const chatStamp = () => waiting ? chatUpdateLabel(bank,{enabled:mayRetry(),running:!!inFlight,retryAt}) : "";
 function scheduleUpdate() {
   clearTimeout(updateTimer);
@@ -208,9 +215,13 @@ function scheduleUpdate() {
   if (document.hidden || inFlight || !mayRetry()) return;
   updateTimer = setTimeout(autoUpdate, Math.max(0,retryAt-Date.now()));
 }
+function expirePlan() {
+  if(dayRollover) reloadSaved=true;
+  holdPlan(!dayRollover);
+}
 function checkExpiry() {
   if (Date.now() < expiresAt) return;
-  holdPlan();
+  expirePlan();
   render();
   scheduleUpdate();
 }
@@ -274,21 +285,15 @@ async function autoUpdate() {
   updateStatus();
   try {
     if (recovering) {
-      if (await load(true)) render();
+      loaded=await load(true);
+      if (loaded) render();
       return;
-    }
-    if (missingStatus()) {
-      const status=await api("pilot");
-      if (task!==inFlight || version!==loadVersion || busy) return;
-      if (!canUpdate(state,status)) {
-        if (await load(true)) render();
-        return;
-      }
     }
     const {source,primaryAccountId} = state.planning;
     try {
       sent=true;
-      await api("bank/update",{source,primaryAccountId});
+      const result=await api("bank/update",{source,primaryAccountId,reportChange:true});
+      if(result.updated) notifyTabs("changed");
     } catch (error) {
       // Another tab may have completed the update or disconnected this account.
       if (![402,409,413,429].includes(error.status)) throw error;
@@ -306,10 +311,11 @@ async function autoUpdate() {
     if (task===inFlight) {
       inFlight=null;
       if (waiting) {
-        const mixed=bank?.connected && plan && (plan.transactionsSyncedAt!==bank.asOf ||
-          plan.providerUpdatedAt!==bank.providerUpdatedAt);
-        reloadSaved=sent && (!loaded || mixed);
-        retryAt=Date.now()+(reloadSaved ? 1500 : retryDelay(failures++));
+        // A failed saved read must retry that read, never repeat a possibly
+        // committed mutation or turn a lost response into a second bank call.
+        if(!loaded && (sent || recovering)) reloadSaved=true;
+        const immediate=reloadSaved && !recovering;
+        retryAt=Date.now()+(immediate ? 1500 : retryDelay(failures++));
       }
       updateStatus();
       scheduleUpdate();
@@ -329,10 +335,14 @@ function announce(message) {
   }, 6500);
 }
 async function api(path, payload) {
+  // A suspended connection may never settle on its own. Give a bank refresh
+  // the server's full 60-second execution window, then recover the saved copy.
+  const timeout=payload===undefined ? 20000 : 65000;
   const response = await fetch("/api/" + path, {
     method: payload === undefined ? "GET" : "POST",
     credentials: "same-origin",
     cache: "no-store",
+    signal: AbortSignal.timeout?.(timeout),
     headers: {
       Accept: "application/json",
       ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
@@ -344,7 +354,9 @@ async function api(path, payload) {
   try {
     data = await response.json();
   } catch {
-    throw Error("The server returned an unreadable response. Try again.");
+    const error=Error("The server returned an unreadable response. Try again.");
+    if(!response.ok) error.status=response.status;
+    throw error;
   }
   if (!response.ok) {
     const e = Error(data.error || data.message || "Please try again.");
@@ -372,7 +384,7 @@ async function load(background=false) {
   const started = Date.now(), version = ++loadVersion;
   let next;
   try {
-    next = await api("state");
+    next = await api("state?include=workspace");
   } catch (e) {
     if (e.status !== 402) throw e;
     const [payment, permissions, security] = await Promise.all([
@@ -388,42 +400,76 @@ async function load(background=false) {
     return true;
   }
   if (version !== loadVersion) return false;
-  const src = next.planning?.source;
-  const calls = [
-    next.decision ? Promise.resolve(next.decision) : api("plan"),
-    src === "live" ? Promise.resolve(null) : api("credit/status"),
-    api("plaid/status"),
-    api("billing/status"),
-    src ? api("bank/feed?source=" + encodeURIComponent(src)) : Promise.resolve(null),
-    api("pilot"),
-    temporarySampleLogin() ? Promise.resolve(null) : api("security/mfa"),
-  ];
-  const [p, c, l, s, b, review, security] = await Promise.allSettled(calls);
-  // Give a foreground edit, logout or newer workspace load priority.
+  const {workspace,...snapshot}=next;
+  if(!workspace?.pilot || !snapshot.decision || !Object.hasOwn(workspace,"bank")) throw Error("Your plan is incomplete. Reload PennyKeel to try again.");
+  const live=snapshot.planning.source==="live";
+  // A routine live update needs only the workspace. Billing and security
+  // controls are independent of the cash calculation.
+  const keep=background && live && source()==="live";
+  const [c,l,s,security]=await Promise.allSettled([
+    live ? null : api("credit/status"),
+    live ? null : api("plaid/status"),
+    keep ? billing : api("billing/status"),
+    temporarySampleLogin() ? null : keep ? mfaStatus : api("security/mfa"),
+  ]);
   if (version !== loadVersion || (background && busy)) return false;
-  const unauthorized=[p,c,l,s,b,review,security].find(result=>result.reason?.status===401);
+  const unauthorized=[c,l,s,security].find(result=>result.reason?.status===401);
   if (unauthorized) throw unauthorized.reason;
-  if (background && src && src===source() && next.planning.primaryAccountId===state.planning.primaryAccountId) {
-    const failure=[p,b,...(src==="live"?[review]:[])].find(result=>result.status==="rejected");
-    if (failure) throw failure.reason;
-  }
-  state = next;
-  mfaStatus = security.value || null;
-  plan = p.value || null;
-  pilot = review.value ? {...review.value,ready:plan?.status==="ready"&&!plan.paydayReview&&!plan.creditHoldReasons?.length} : null;
-  credit = c.value || null;
-  plaid = l.value || null;
-  billing = s.value || null;
-  bank = b.value || null;
-  bankError = b.reason?.message || "";
-  creditError = c.reason?.message || "";
-  planError = p.reason?.message || "";
+  state=snapshot;
+  plan=state.decision;
+  bank=workspace.bank;
+  pilot=workspace.pilot;
+  mfaStatus=security.value || null;
+  credit=c.value || null;
+  plaid=l.value || null;
+  billing=s.value || null;
+  bankError=planError="";
+  creditError=c.reason?.message || "";
   trackAge(started);
+  // The review can record a pending deposit, even though it cannot yet
+  // quote an allowance. Eligibility for observation is separate from advice.
+  if(pilot) pilot.ready=currentBank() && plan.status==="ready" && !plan.paydayReview && !plan.creditHoldReasons?.length;
   return true;
 }
+
+// Only send invalidations across tabs. No amounts, identifiers, conversation
+// history or credentials leave this page. Fetch the replacement under the
+// receiving tab's original member header before allowing any more decisions.
+const changes=typeof window.BroadcastChannel==="function" ? new window.BroadcastChannel("pennykeel-workspace") : null;
+const notifyTabs=message=>changes?.postMessage(message);
+function invalidateWorkspace() {
+  if(!user || !state) return;
+  ++loadVersion;
+  holdPlan(false);
+  reloadSaved=true;
+  retryAt=0;
+  render();
+  scheduleUpdate();
+}
+changes?.addEventListener("message",({data})=>{
+  if(!user) return;
+  if(data==="signed-out") clearUser();
+  else if(data==="changed") invalidateWorkspace();
+});
+
 async function mutate(path, payload, message) {
-  await api(path, payload);
-  await load();
+  let saved=false;
+  try {
+    await api(path, payload);
+    saved=true;
+    notifyTabs("changed");
+    await load();
+  } catch(error) {
+    if(error.status===401) throw error;
+    if(saved || !error.status || error.status>=500 || error.status===409) {
+      // Don't keep quoting the pre-edit budget after a lost response. A
+      // confirmed save should never ask the user to send the same change twice.
+      if(saved && editor.open) closeEditor();
+      invalidateWorkspace();
+      if(saved) throw Error("Saved. Reopening your updated plan…");
+    }
+    throw error;
+  }
   if (editor.open) closeEditor();
   render();
   if (message) announce(message);
@@ -470,12 +516,10 @@ function shell(content) {
     </main>${dock(view,views)}`;
 }
 const currentBank=()=>!waiting && !bankError && Date.now()<expiresAt && bankAligned(plan,bank,state?.planning);
-const planReady=()=>Boolean(currentBank() && state.planning.confirmed && plan.status==="ready" && !plan.issues?.length &&
-  plan.forecast?.days?.length && !plan.forecast.confirmPayday && !plan.paycheckHold && !plan.paydayReview && !bank?.payday?.newIds?.length &&
-  !plan.creditHoldReasons?.length && Number.isSafeInteger(plan.safeToSpendCents) && plan.safeToSpendCents>=0);
+const planReady=()=>spendingStatus({state,plan,bank,waiting:waiting || Date.now()>=expiresAt,bankError})==="ready";
 const planningContext=()=>({state,plan,bank,ready:planReady()});
 const canBrief=()=>!!(!temporarySampleLogin() && state?.analyst?.status==="ready" &&
-  state.analyst.snapshot && state.analyst.mode!=="off" && currentBank());
+  state.analyst.snapshot && state.analyst.mode!=="off" && planReady());
 const penneyContext=()=>({
   ready:planReady(),
   key:accountKey(), state,plan,bank,bills:visibleBills(),bankError,source:source(),canBrief:canBrief(),
@@ -730,14 +774,14 @@ function planPage() {
       )
     );
   const p = plan,
-    ready = p.status === "ready" && !p.paycheckHold && !p.paydayReview && !p.creditHoldReasons?.length,
+    ready = planReady(),
     items = p.actions || [];
   const notes = [...(p.issues || []), ...(p.creditHoldReasons || [])]
     .filter(i=>!waiting || failures>0 || !String(i).startsWith("Waiting for"))
     .map((i) => "<li>" + esc(typeof i === "string" ? i : i.message) + "</li>")
     .join("");
   const metric = (label, value, style = "") =>
-    `<div class="alloc-item ${style}"><span>${esc(label)}</span><b>${waiting ? "On hold" : usd(value)}</b></div>`;
+    `<div class="alloc-item ${style}"><span>${esc(label)}</span><b>${!ready ? "On hold" : usd(value)}</b></div>`;
   const debtTargets = (p.creditFlags || [])
     .filter((f) => f.suggestedCents > 0)
     .map((f) => line(f.label, usd(f.suggestedCents)))
@@ -1438,11 +1482,12 @@ function render() {
       "</main>";
     return;
   }
-  if (Date.now()>=expiresAt) holdPlan();
-  const priorInput=view==="penney" && penneyOwner===accountKey() && app.querySelector(".pn-form input");
+  if (Date.now()>=expiresAt) expirePlan();
+  const queryField=view==="penney" ? ".pn-form input" : view==="plan" ? "#ask-penney input" : null;
+  const priorInput=queryField && penneyOwner===accountKey() && app.querySelector(queryField);
   const draft=priorInput && {text:priorInput.value,focused:document.activeElement===priorInput,
     start:priorInput.selectionStart,end:priorInput.selectionEnd};
-  penneyOwner=view==="penney"?accountKey():null;
+  penneyOwner=queryField?accountKey():null;
   const previous = app.querySelector("[data-forecast]");
   const keep = previous && previous.dataset.account===accountKey();
   const simulation = keep ? captureForecast(previous) : null;
@@ -1455,7 +1500,9 @@ function render() {
       plan: today,
       details: planPage,
       more: () => morePage(state,{...coachUI,demo:temporarySampleLogin()}),
-      budget: () => budgetPage(plan,state,{intro,action,nav,esc,when,usd,bank}),
+      budget: () => budgetPage(plan,state,{intro,action,nav,esc,when,usd,bank,
+        refreshing:waiting && mayRetry() && !failures,
+        payForecast:monthlyForecast(monthlyPayHistory(planningContext()),coachUI)}),
       outlook: () => outlookPage(planningContext(),coachUI),
       roadmap: () => roadmapPage(planningContext(),coachUI),
       penney: () => penneyPage(penneyContext()),
@@ -1476,15 +1523,13 @@ function render() {
   if(view==="activity") wireActivity(app,bank,spendingContext());
   if(view==="budget") wireBudget(app,plan,{esc,when,usd});
   if(view==="outlook") wireOutlook(app);
-  if(view==="penney") {
-    wirePenney(app,penneyContext);
-    if(draft) {
-      const input=app.querySelector(".pn-form input");
-      input.value=draft.text;
-      if(draft.focused){
-        input.focus({preventScroll:true});
-        input.setSelectionRange(draft.start,draft.end);
-      }
+  if(view==="penney") wirePenney(app,penneyContext);
+  const input=draft && app.querySelector(queryField);
+  if(input) {
+    input.value=draft.text;
+    if(draft.focused){
+      input.focus({preventScroll:true});
+      input.setSelectionRange(draft.start,draft.end);
     }
   }
   if(view==="autopay") wireAutopay(app,api,coachUI);
@@ -1767,6 +1812,7 @@ const commands = {
   demo,
   signout: async () => {
     await api("auth/signout", {});
+    notifyTabs("signed-out");
     clearUser();
   },
   'purchase-forecast': b=>{
@@ -1887,6 +1933,7 @@ const commands = {
     const task=inFlight={};
     try {
       await api("run", {});
+      notifyTabs("changed");
       if (task!==inFlight || version!==loadVersion) return;
       if (!(await load())) return;
       render();
@@ -1895,19 +1942,22 @@ const commands = {
       if (task!==inFlight) return;
       // The server may have invalidated our balance even if reloading failed.
       if (error.status!==401) {
-        holdPlan();
+        reloadSaved=true;
+        holdPlan(false);
         render();
       }
       throw error;
     } finally {
       if (task===inFlight) {
         inFlight=null;
-        if (waiting) retryAt=Date.now()+retryDelay(failures++);
+        if (waiting) retryAt=Date.now()+(reloadSaved ? 1500 : retryDelay(failures++));
         updateStatus();
         scheduleUpdate();
       }
     }
-    announce(plan?.paydayReview ? "Review your next payday in Plan → Payday manager." : plan?.status==="ready" ? "Bank data refreshed and plan recalculated." : "Plan on hold. Open Plan to see what needs attention.");
+    if(!waiting) announce(planReady() ? "Bank data refreshed and plan recalculated." :
+      plan?.paycheckHold || (plan?.paydayReview ? "Review the latest deposit in Payday manager." :
+      plan?.issues?.[0] || plan?.creditHoldReasons?.[0] || "Check the full cash plan before spending."));
   },
   "credit-bill": (b) => {
     const a = credit.accounts.find((a) => a.id === b.dataset.id);
@@ -2106,6 +2156,7 @@ async function saveForm(form) {
       const demo=form.dataset.demo==="true";
       await api("account/close",{confirm:true,proof:form.dataset.proof,expiresAt:Number(form.dataset.expires),
         ...(demo?{}:{phrase:get("phrase"),password:get("password"),code:get("code").trim()})});
+      notifyTabs("signed-out");
       clearUser();
       announce(demo?"Demo deleted.":"Your account and household have been deleted.");
       break;

@@ -1,4 +1,20 @@
-# PennyKeel household pilot · December 13, 2026
+# PennyKeel household release checks
+
+## Repeatable checks
+
+Use Node 24 and `npm ci`. Run `npm run verify` with `CHROMIUM_PATH` set to the installed browser. The browser tests start the standalone app on a loopback port with an in-memory database and reject external requests. Vercel runs the Node suites before the optional private setup check. The test process receives no production credentials. A failure stops the build. GitHub also runs the browser checks on pushes and pull requests.
+
+| Scenario | What must stay true |
+| --- | --- |
+| [Shared plan](../tests/workspace.test.mjs) | An expired, mismatched or unreconciled snapshot cannot quote cash. Household midnight refreshes the date without advancing the bank observation. |
+| [Mobile session](../tests/browser/journeys.mjs) | Today, Penney and Budget agree through a pending bill, posting, return, reload and sign-out. |
+| [Interrupted sessions](../tests/browser/refresh.mjs) | A draft survives balance expiry. A dropped reply recovers from a saved read. A second tab stops using an obsolete decision after an edit or sign-out. |
+| [Bills and reserves](../tests/plan-integrity.test.mjs) | Partial and returned payments keep the correct reserve. A one-cent mismatch prevents a payment recommendation. |
+| [Bank failures](../tests/bank-integrity.test.mjs) | New transaction evidence survives a balance failure. Incomplete history cannot fund advice. An old snapshot cannot overwrite newer evidence. |
+| [Payroll](../tests/pay-integrity.test.mjs) | A same-day draw and commission remain separate deposits and count as one payday. No forecast funds spending. |
+| [Penney](../tests/penney-integrity.test.mjs) | Past deposits, projected income and purchases stay distinct. Local follow-ups never replay an AI request. |
+
+## Earlier pilot verification · December 13, 2026
 
 The private pilot can test a full payday with these changes. Keep live billing disabled and payments in practice mode. Use fictional accounts for repeatable tests. The examples below are synthetic.
 
@@ -13,7 +29,7 @@ The private pilot can test a full payday with these changes. Keep live billing d
 | Bills | Partially pay a sample bill, match the remainder and simulate a return. Edit an older copy in another tab. | The returned amount goes back into reserves. Stale edits cannot erase a newer payment. Review or undo an incorrect assignment. |
 | Account | Open More → Accounts & security. | Eligible accounts can download a budget, create a reset key before lockout and review deletion eligibility. A budget download excludes bank activity and credentials. Two-step recovery codes are separate. |
 
-## Verification on the release tree
+## Historical baseline
 
 Run `npm test` with Node 24. All 490 tests passed. The baseline at `9b0b6f8` had 374 passing tests and missed several financial errors.
 

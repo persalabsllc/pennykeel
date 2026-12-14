@@ -13,7 +13,7 @@ async function render(t,status,permissions) {
     fetch:async (url,opts)=>{
       if(url==='/api/session')return Response.json({user:{id:'one',email:'one@example.test'}});
       assert.equal(opts.headers['X-PennyKeel-Member'],'one');
-      if(url==='/api/state')return Response.json({error:'No subscription'},{status:402});
+      if(url==='/api/state?include=workspace')return Response.json({error:'No subscription'},{status:402});
       if(url==='/api/security/mfa')return Response.json({enabled:true});
       if(url==='/api/billing/status')return Response.json({required:true,configured:true,testMode:true,hasCustomer:true,status});
       if(url==='/api/account/permissions')return Response.json(permissions);

@@ -70,7 +70,7 @@ function classify(b, today, end) {
     reason = 'Checking already shows a debit for this open bill. Reconcile the payment.';
   } else if (!inWindow) {
     reason = 'The bill falls after this planning period.';
-  } else if (!b.verified) {
+  } else if (!b.verified || b.requiresReview) {
     reason = 'Verify the amount, due date and payment status before paying.';
   } else if (due - today > leadDays) {
     decision = 'reserve'; reason = 'Set aside the bill amount until its payment window opens.';
@@ -80,9 +80,27 @@ function classify(b, today, end) {
     candidate = true; decision = 'reserve'; reason = 'Hold the amount until funding has been evaluated.';
   }
   const reserved = inWindow && !b.reflected ? b.amountCents : 0;
-  return { bill: b, due, candidate, inWindow, reserved, started, action: {
+  return { bill: b, candidate, inWindow, reserved, started, action: {
     billId: b.id, amountCents: b.amountCents, decision, reason, executionEligible: false, executionReason: ''
   } };
+}
+
+// Both planning paths use the same payment priority. Rows contain only the
+// protected window and outstanding payments, with reflected amounts removed.
+// In a shortfall the entire urgent set must fit, regardless of display order.
+export function fundedPaymentIds(rows, cashAfterEssentials) {
+  const candidates = rows.filter(row => row.decision === 'pay');
+  const total = rows.reduce((sum, row) => sum + row.reservedCents, 0);
+  if (total <= cashAfterEssentials) return new Set(candidates.map(row => row.billId));
+  const urgent = candidates.filter(row => row.priority === 'essential');
+  if (!urgent.length) return new Set();
+  const lastDue = urgent.reduce((date, row) => row.dueDate > date ? row.dueDate : date, '');
+  const protectedCents = rows.reduce((sum, row) => {
+    const canDefer = row.priority === 'normal' && row.dueDate > lastDue &&
+      !row.inFlight && row.decision !== 'verify';
+    return sum + (canDefer ? 0 : row.reservedCents);
+  }, 0);
+  return protectedCents <= cashAfterEssentials ? new Set(urgent.map(row => row.billId)) : new Set();
 }
 
 function suggestAllocation(cash, profile, mandate, savingsBalance) {
@@ -154,19 +172,13 @@ export function calculate(state = {}, nowISO = new Date().toISOString()) {
   const protectedCash = p.essentialsCents + p.cushionCents + earmarked;
   const afterReserves = available - protectedCash - result.committedCents;
   result.shortfallCents = Math.max(0, -afterReserves);
-  const candidates = classified.filter(e => e.candidate);
-  // During a shortfall release a jointly funded set of essential payments only.
-  // Protect all issued funds, earlier or equally urgent obligations and later essential bills.
-  const urgent = candidates.filter(e => e.bill.priority === 'essential');
-  const latestUrgent = Math.max(-Infinity, ...urgent.map(e => e.due));
-  const criticalReserves = classified.reduce((sum, e) => {
-    const senior = e.started || e.bill.priority === 'essential' || !e.bill.verified || e.due <= latestUrgent;
-    return sum + (senior ? e.reserved : 0);
-  }, protectedCash);
-  const canProtectUrgent = available >= criticalReserves;
+  const fundedIds = fundedPaymentIds(classified.map(({bill, candidate, started, reserved}) => ({
+    billId: bill.id, dueDate: bill.dueDate, priority: bill.priority, inFlight: started, reservedCents: reserved,
+    decision: candidate ? 'pay' : !bill.verified || bill.requiresReview ? 'verify' : 'wait'
+  })), available - protectedCash);
   for (const e of classified) {
     if (e.candidate) {
-      const funded = afterReserves >= 0 || (e.bill.priority === 'essential' && canProtectUrgent);
+      const funded = fundedIds.has(e.bill.id);
       e.action.decision = funded ? 'pay' : 'hold';
       e.action.reason = funded ? (afterReserves >= 0
         ? 'This verified bill is in its payment window. Cash covers other obligations, expenses and the cushion.'
@@ -182,7 +194,7 @@ export function calculate(state = {}, nowISO = new Date().toISOString()) {
     return result;
   }
   if (classified.some(e => e.inWindow && e.bill.amountCents > 0)) {
-    const paying = candidates.length > 0;
+    const paying = fundedIds.size > 0;
     result.status = paying ? 'pay_bills' : 'reserve';
     result.summary = paying ? 'Pay the funded bills in their payment windows. Keep discretionary transfers on hold until settlement.'
       : 'Keep cash reserved while payments are outstanding or upcoming.';

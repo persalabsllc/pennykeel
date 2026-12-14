@@ -32,7 +32,10 @@ export function alertCandidates({state,plan,feed,now}) {
   const failed=state.readFailed || !feed.connected;
   if(source!=='sample' && (failed || delayed)) {
     if(source==='live' && state.readFailed && feed.retryPending && !delayed) return [];
-    const event=feed.historyTooLarge?'capacity':incomplete?['incomplete',state.historyIncompleteSince]:feed.providerUpdatedAt||null;
+    // A successful activity import can advance during a balance outage.
+    // Keep one notification identity until the failed read has recovered.
+    const event=feed.historyTooLarge?'capacity':failed && state.bankFailureSince?['failed',state.bankFailureSince]:
+      incomplete?['incomplete',state.historyIncompleteSince]:feed.providerUpdatedAt||null;
     add('connection',event,failed?'Bank update failed':'Bank activity is delayed',
       feed.historyTooLarge?'The bank history exceeds this review’s storage limit. Check your connection in Accounts.':
         'The plan is on hold. Check your bank connection in Accounts.','accounts','high');

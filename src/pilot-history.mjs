@@ -21,6 +21,7 @@ export function historyActive(history,nowISO) {
 }
 
 // Keep only predefined messages. A plan issue can contain a creditor name.
+const pendingPayReason='Check for pending or overlapping pay in Payday manager.';
 function holds(plan,validBalance,date) {
   const reasons=new Set();
   if(!validBalance) reasons.add('Refresh the checking balance.');
@@ -36,13 +37,20 @@ function holds(plan,validBalance,date) {
   if(plan.creditHoldReasons?.length) reasons.add('Review outstanding payment information.');
   if(!reasons.size && (plan.status!=='ready'||plan.forecast?.days?.[0]?.date!==date))
     reasons.add('Review the plan before using this forecast.');
+  if(plan.paycheckHold || plan.forecast?.incomeHold) reasons.add(pendingPayReason);
   return [...reasons];
+}
+
+// The review can observe a pending deposit from day one. Withhold the
+// spending amount and forecast until that uncertainty actually clears.
+export function hasOpeningObservation(history) {
+  return history.reviews.length===1 && history.reviews[0].holdReasons.every(reason=>reason===pendingPayReason);
 }
 
 function snapshot(plan,nowISO,date,zone) {
   const age=Date.parse(nowISO)-Date.parse(plan.observedAt);
   // A cached reading from before local midnight cannot serve as tomorrow's observation.
-  const fresh=age>=-1000 && age<=15*60000 && householdDay(plan.observedAt,zone)===date;
+  const fresh=age>=-1000 && age<15*60000 && householdDay(plan.observedAt,zone)===date;
   const availableCents=fresh?cents(plan.availableCents):null;
   const holdReasons=holds(plan,availableCents!==null,date);
   const held=holdReasons.length>0;
