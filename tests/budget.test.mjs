@@ -98,10 +98,49 @@ test('a possible early check leaves the forecast deposit-free until reviewed',as
   plan.paycheckHold='Check transaction matches.';
   const html=budgetPage(plan,state,ui);
   assert.doesNotMatch(html,/data-bp-mode/);
-  assert.match(html,/Check transaction matches/);
+  assert.match(html,/Check transaction matches[\s\S]+Check payday[\s\S]+data-bp-plot/);
   const plot={};
   wireBudget({querySelector:()=>({querySelector:()=>plot,querySelectorAll:()=>[]})},plan,ui);
   assert.match(plot.innerHTML,/No deposits counted/);
+});
+
+test('the checking card puts payday and projections before the current cash breakdown',async()=>{
+  const {plan,state}=await sample(79);
+  const before=structuredClone(plan);
+  const html=budgetPage(plan,state,ui);
+  const card=html.slice(0,html.indexOf('bp-strip'));
+  assert.match(card,/In checking today[\s\S]+USD79[\s\S]+Expected · 2026-12-30[\s\S]+USD240000/);
+  // One check, less a pending debit, electric bill, seven days of essentials and the cushion.
+  const expected=79+240000-6500-8000-12600-50000;
+  assert.match(card,/Projected · 2027-01-02/);
+  assert.ok(card.includes('USD'+expected+' left'));
+  assert.match(card,/dip below your cushion on 2026-12-27/);
+  assert.match(html,/Extras through 2026-12-30[\s\S]+USD0/);
+  assert.deepEqual(plan,before);
+});
+
+test('the projection includes each modeled deposit through the protection date and never repeats a manual check',async()=>{
+  const {plan,state}=await sample();
+  plan.protectThrough='2027-01-13';
+  const card=()=>budgetPage(plan,state,ui).split('bp-strip')[0];
+  const net=160000-6500-8000-18*1800-50000;
+  assert.ok(card().includes('USD'+(net+240000)+' left'));
+  plan.forecast.manualPay=false;
+  plan.forecast.pattern={amountCents:100000,lastDate:'2026-12-23',cadence:'weekly'};
+  delete plan.paycheck;
+  assert.match(card(),/3 checks through 2027-01-13[\s\S]+USD300000/);
+  assert.ok(card().includes('USD'+(net+300000)+' left'));
+  plan.forecast.pattern.amountCents=3000;
+  plan.forecast.openingCents=1500;
+  assert.ok(card().includes('USD79900 short'));
+});
+
+test('an upcoming date on its own offers a take-home estimate before the forecast chart',async()=>{
+  const {plan,state}=await sample();
+  delete plan.paycheck;
+  const html=budgetPage(plan,state,ui);
+  assert.match(html,/Payday · 2026-12-30[\s\S]+take-home estimate[\s\S]+Plan paycheck[\s\S]+data-bp-plot/);
+  assert.doesNotMatch(html,/Projected ·|USD240000|data-bp-mode/);
 });
 
 test('the latest feed must still match the selected account and have no new payroll awaiting review',async()=>{

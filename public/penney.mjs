@@ -1,7 +1,8 @@
 // Penney answers from the same account, feed and plan as the rest of the app.
-// This module performs no requests or writes. The optional briefing action
-// opens the app's existing consent flow without supplying the transcript.
+// Chat interpretation is optional. All amounts, dates, and payment evidence
+// come from the local plan. Briefings are a separate permission.
 import {orb} from './mobile.mjs';
+import {purchaseAmount,datedPurchase} from './purchase.mjs';
 import {simulate} from './projection.mjs';
 import {bankAligned} from './bank-refresh.mjs';
 import {billStatus} from './bill-status.mjs';
@@ -18,7 +19,7 @@ const norm = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const reply = (text,view,cta,extra) => ({text,view,cta,...extra});
 const budget = (text,extra) => reply(text,'budget','View budget',extra);
-const prompts = {spend:'What can I spend?',bills:'Any bills due?',pay:'When is payday?',late:'What if pay is late?',
+const prompts = {noPay:'What if there are no deposits?',math:'Show the math',onTime:'What if it’s on time?',spend:'What can I spend?',bills:'Any bills due?',pay:'When is payday?',late:'What if pay is late?',
   food:'Gas and groceries?',buy:'Can I spend $40?',explain:'Show the math',month:'What about last month?',dining:'Dining this month?',today:'How am I doing?'};
 
 function bankHold(c) {
@@ -40,27 +41,18 @@ function planHold({plan:p,bank,state}) {
   return null;
 }
 
-// Parse one unambiguous amount. Never guess at ranges, grouping, percentages,
-// dates, recurring purchases, or unsupported abbreviations such as "$5k".
-function purchaseAmount(s) {
-  const amounts=s.match(/[0-9,.]*\d[\d,.]*/g);
-  if(!amounts || amounts.length!==1 || /[-−%/]|\d(?:[a-z]|\s*(?:thousand|million|hundred|k\b|m\b))|\b(?:daily|weekly|monthly|per|each|every|cents?)\b/i.test(s)) return null;
-  const amount=amounts[0].replace(/[.,]$/,'');
-  if(!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d\d?)?$/.test(amount)) return null;
-  const [whole,fraction='']=amount.replaceAll(',','').split('.');
-  const n=Number(whole)*100+Number(fraction.padEnd(2,'0'));
-  return Number.isSafeInteger(n) && n>0 && n<=1e11 ? n : null;
-}
 function purchase(p,n) {
   const left=p.safeToSpendCents-n;
   const lower=p.paycheck?.lowBalanceCents;
   const low=Number.isSafeInteger(lower) && !p.paycheckHold ? lower-n : null;
   const short=low!=null && low<p.cushionCents;
   const context={amount:n};
-  const statement=left<0
+  const statement=!p.safeToSpendCents
+    ? `I’d wait on the ${usd(n)}. There’s no room for extras through ${day(p.periodEnd)}. Want to try a later date?`
+    : left<0
     ? `${usd(n)} is ${usd(-left)} over your ${usd(p.safeToSpendCents)} extras budget through ${day(p.periodEnd)}.`
     : `Spending ${usd(n)} would leave ${usd(left)} for extras through ${day(p.periodEnd)}.`;
-  const warning=short ? ` I’d hold off. Checking could dip ${usd(p.cushionCents-low)} below your cushion on ${day(p.paycheck.lowDate)}.` :
+  const warning=short && p.safeToSpendCents ? ` I’d hold off. Checking could dip ${usd(p.cushionCents-low)} below your cushion on ${day(p.paycheck.lowDate)}.` :
     p.actions?.some(a=>a.decision==='verify') ? ' Some bills still need a check.' : '';
   return budget(statement+warning,{context,next:['late','explain','bills']});
 }
@@ -194,22 +186,28 @@ function breakdown(p) {
     'details','See full plan',{parts:parts.filter(([_,n],i)=>i===0||n>0),next:['bills','food','late']});
 }
 
-export function answerPenney(question,c,prior={}) {
+export function answerPenney(question,c,prior={},intent='') {
   const raw=String(question||'').trim().slice(0,320), q=norm(raw), p=c.plan;
   const checkHistory=/\b(did i|did we|have i|have we|did you|was|were)\b/.test(q);
+  const describingPay=/\b(?:my|our|next|expected|take home) pay\b|\bpay (?:is|comes|will be|ends up)\b/.test(q);
   if(!checkHistory && (/\b(send|submit|transfer|wire|move money|make a payment|set up autopay|schedule a|autopay|cancel|pay (my|the|this|it|now))\b/.test(q) ||
-    /^pay\b/.test(q) || /\b(pay|schedule)\b.*\d/.test(q)))
+    /\bschedule\b.*\d/.test(q) || !describingPay && (/^pay\b/.test(q) || /\bpay\b.*\d/.test(q))))
     return reply('I can check a payment or show you a bill. I can’t send, schedule or change payments here.','bills','View bills');
   if(/\b(privacy|share|openai|sharing)\b/.test(q))
-    return reply('Your typed questions stay in this tab. You can choose whether to share plan figures for an OpenAI briefing.','privacy','AI privacy');
+    return reply(c.askAI?'With chat enabled, OpenAI gets your message, up to two earlier shared questions and your tone. I calculate the numbers here.':'Your questions stay in this tab. Chat sharing and OpenAI briefings have separate controls.','privacy','AI privacy');
   const offline=bankHold(c);
   if(offline)return offline;
+  const held=planHold(c);
+  if(!held) {
+    const projected=datedPurchase(raw,p,prior,intent);
+    if(projected)return projected;
+  }
   const spendCategory=categories.find(([rx])=>rx.test(q))?.[1];
   const lastMonth=/\b(last|previous) month\b/.test(q);
   const historical=/\b(spent|did i spend|have i spent|spending on|transactions|where did|where is my money going|eating out|how much went|spending by)\b/.test(q);
   const period=lastMonth||/\bthis month\b/.test(q);
   const changeCategory=spendCategory && Object.hasOwn(prior,'label') && /\b(what about|how about|and)\b/.test(q) && !/\b(budget|planned|left)\b/.test(q);
-  if(historical || changeCategory || period && (spendCategory || Object.hasOwn(prior,'label') || /\bspending\b/.test(q))){
+  if(historical || intent==='spending' || changeCategory || period && (spendCategory || Object.hasOwn(prior,'label') || /\bspending\b/.test(q))){
     if(/\b(at|from)\b/.test(q) || !spendCategory && /\b(on|for)\b/.test(q))
       return reply('I can total spending by category. Search your transactions to check a specific merchant.','activity','Search transactions');
     if(/\b(yesterday|today|week|daily|year|weekend)\b/.test(q))
@@ -228,14 +226,13 @@ export function answerPenney(question,c,prior={}) {
     const answer=billAnswer(c,q,prior);
     if(answer)return answer;
   }
-  const held=planHold(c);
   if(held)return held;
   if(/\bneeds attention\b/.test(q))return billAnswer(c,'any bills due',{});
   if(/\b(missed|miss|no paycheck|never arrives|never comes|doesn t come|no pay|without pay)\b/.test(q))
     return missedPay(p,prior.amount);
   if(pay && /\d/.test(q) && !/\b(spend|buy|afford)\b/.test(q))
     return reply('You can test a different take-home amount in Forecast. Your current spending limit stays based on funds already available.','forecast','Test a paycheck');
-  const testPurchase=/\d/.test(q) && (/\b(spend|buy|afford|purchase|dinner|what about|how about|instead|another|more|extra)\b/.test(q)||/^[\d$.,\s?]+$/.test(raw));
+  const testPurchase=intent==='purchase' && /\d/.test(q) || /\d/.test(q) && (/\b(spend|buy|afford|purchase|dinner|what about|how about|instead|another|more|extra)\b/.test(q)||/^[\d$.,\s?]+$/.test(raw));
   if(testPurchase){
     let amount=purchaseAmount(raw);
     if(!amount) return budget('Try one purchase amount in dollars, like “Can I spend $40.50?”');
@@ -249,22 +246,33 @@ export function answerPenney(question,c,prior={}) {
   }
   if(prior.amount && /\b(left|remaining|after that|what s left|still afford|leaves)\b/.test(q) &&
     !/\b(gas|grocer\w*|bills?|payday|budget|month)\b/.test(q))return purchase(p,prior.amount);
-  if(!late && /\b(gas|fuel|grocer\w*|food|essentials|living costs)\b/.test(q))return essentials(c);
+  if(intent==='essentials' || !late && /\b(gas|fuel|grocer\w*|food|essentials|living costs)\b/.test(q))return essentials(c);
+  if(intent==='missed')return missedPay(p,prior.amount);
+  if(intent==='late')return paycheck(p,'late',prior.amount);
+  if(intent==='payday')return paycheck(p,'expected',prior.amount);
+  if(intent==='bills')return billAnswer(c,q,prior) || billAnswer(c,'any bills due',{});
   if(late || (pay && !/\b(spend|afford|left|extras|budget|fun)\b/.test(q)) || /\b(on time|forecast)\b/.test(q))
     return paycheck(p,late?'late':'expected',/\b(without|ignore|forget|start over)\b/.test(q)?0:prior.amount);
-  if(/\b(why|how come|breakdown|break down|show the math|math|broke|tight|zero|explain|cushion|details)\b/.test(q))return breakdown(p);
+  if(intent==='breakdown' || /\b(why|how come|breakdown|break down|show the math|math|broke|tight|zero|explain|cushion|details)\b/.test(q))return breakdown(p);
   if(/\b(allowance|fun|extras|spend|spending)\b/.test(q) && period)
     return budget(`You have ${usd(p.monthlyFunRemainingCents)} left in this month’s funded allowance. The amount for extras through ${day(p.periodEnd)} is ${usd(p.safeToSpendCents)}.`,{next:['explain','dining','bills']});
   if(/\b(savings|investing|debt|save)\b/.test(q))
     return reply('These are suggested amounts. Nothing has been moved.','details','Check set-asides',
       {parts:[['Savings',p.savingsCents],['Investing',p.investingCents],['Extra debt payment',p.debtCents]]});
-  if(/\b(spend|afford|checking|budget|balance|safe|money|extras|fun|today|this week|plan|doing|left|situation|cash|summary|available|how am i)\b/.test(q)){
+  if(intent==='budget' || /\b(spend|afford|checking|budget|balance|safe|money|extras|fun|today|this week|plan|doing|left|situation|cash|summary|available|how am i)\b/.test(q)){
     const extra=p.safeToSpendCents?`You have ${usd(p.safeToSpendCents)} for extras through ${day(p.periodEnd)}.`:`There’s no room for extras through ${day(p.periodEnd)}.`;
-    const gap=p.shortfallCents>0 ? ` Without another deposit, we’re ${usd(p.shortfallCents)} short of covering planned costs and keeping your cushion through ${day(p.protectThrough)}.`:
+    const pay=p.paycheck;
+    const preview=pay && !p.paycheckHold && pay.date===p.periodEnd && Number.isSafeInteger(pay.marginCents);
+    const gap=preview?
+      ` If the ${usd(pay.incomeCents)} check arrives on ${day(pay.date)}, we’d be ${usd(Math.abs(pay.marginCents))} ${pay.marginCents<0?'short of':'above'} your cushion after bills and essentials through ${day(pay.followingDate)}.`+
+        (pay.lowBalanceCents<pay.cushionCents && pay.marginCents>=0?` Watch ${day(pay.lowDate)} though. Checking could dip below it that day.`:''):
+      p.shortfallCents>0 ? ` Without another deposit, we’re ${usd(p.shortfallCents)} short of covering planned costs and keeping your cushion through ${day(p.protectThrough)}.`:
       ` That’s after bills, everyday needs and your cushion.`;
     return budget(`${extra}${gap}`,{parts:[['Available checking',p.availableCents],['Safe for extras',p.safeToSpendCents]],next:['explain','buy','food']});
   }
-  return reply('I can check a bill by name, show your budget or test a purchase. Try “Can I spend $40?” or “What if my paycheck is late?”','budget','View budget');
+  if(/^(?:hi|hello|hey|hey bro|hey penney|good morning|good evening)$/.test(q))
+    return {text:address(c.state.coach?.personal,'What are we figuring out today?'),next:['buy','bills','pay']};
+  return {text:'I’m not sure what you meant. Are we checking a purchase, looking for a payment, or planning around payday?',clarify:true,next:['buy','bills','pay']};
 }
 
 let session;
@@ -272,7 +280,7 @@ export function clearPenney() {session=null;}
 function conversation(c) {
   // Reset after a fresh workspace load or a hold, even without navigation.
   const held=bankHold(c)||planHold(c);
-  const marker=JSON.stringify([c.key,c.plan?.asOf,c.plan?.observedAt,c.plan?.transactionsSyncedAt,held?.text,c.canBrief]);
+  const marker=JSON.stringify([c.key,!!c.askAI,c.plan?.asOf,c.plan?.observedAt,c.plan?.transactionsSyncedAt,held?.text,c.canBrief]);
   if(!session || session.marker!==marker || session.plan!==c.plan || session.bank!==c.bank)
     session={marker,plan:c.plan,bank:c.bank,turns:[],held};
   return session;
@@ -289,6 +297,45 @@ export function askPenney(question,c) {
 }
 
 
+// Quick suggestions stay local. Only explicitly opted-in typed questions go
+// to chat. A late response cannot re-open a cleared tab or cross plans.
+export async function submitQuestion(question,getContext,typed=true) {
+  const q=String(question||'').trim().slice(0,320);
+  const c=getContext(),active=conversation(c);
+  if(!q || active.pending)return;
+  if(!typed || !c.askAI || active.held)return askPenney(q,c);
+  const {turns}=active;
+  const prior=turns.at(-1)?.answer.context;
+  const history=turns.filter(t=>t.shared).slice(-2).map(t=>t.q);
+  const turn={q,answer:{text:'Let me check…',next:[],pending:true}};
+  active.pending=true;
+  turns.push(turn);
+  if(turns.length>20)turns.shift();
+  active.notify?.();
+  const snapshot=c.state.analyst.snapshot;
+  let response,error;
+  try {
+    response=await c.askAI(q,history);
+  } catch(e) {error=e;}
+  if(session!==active || !turns.includes(turn))return;
+  const current=getContext();
+  if(conversation(current)!==active)return;
+  const valid=response && response.snapshot===snapshot && current.state.analyst?.snapshot===snapshot;
+  const local=answerPenney(q,current,prior,valid?response.intent:'');
+  if(valid) {
+    turn.shared=true;
+    const smallTalk=(response.intent==='conversation'||response.intent==='unknown') && (local.clarify||!local.view);
+    turn.answer=smallTalk ? {text:response.message,next:['buy','bills','pay']} :
+      {...local,text:response.intent==='unknown'||response.intent==='conversation'?local.text:response.message+' '+local.text};
+  } else {
+    const note=error?.status===429?'Chat limit reached':error?.status===400?'Question kept out of OpenAI':'OpenAI unavailable';
+    turn.answer={...local,note:note+' · Local answer'};
+  }
+  active.pending=false;
+  active.notify?.();
+  return turn.answer;
+}
+
 const icons={
   up:'M12 19V5M5 12L12 5L19 12',
   forward:'M9 6L15 12L9 18',
@@ -301,12 +348,16 @@ const icons={
 };
 const icon=(name,size=19)=>`<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="${icons[name]}"/></svg>`;
 const card=(label,value,sub='')=>`<span>${esc(label)}${sub?`<small>${esc(sub)}</small>`:''}</span><b>${esc(value)}</b>`;
-const jump=answer=>`<button class="pn-link" type="button" data-action="nav" data-view="${esc(answer.view)}">${esc(answer.cta)}${icon('forward',15)}</button>`;
+const jump=answer=>answer.projection?
+  `<button type="button" class="pn-link" data-action="purchase-forecast" data-amount="${answer.projection.amount}" data-date="${esc(answer.projection.date)}" data-scenario="${esc(answer.projection.scenario)}" data-test-pay="${answer.projection.testPay||''}">${esc(answer.cta)}${icon('forward',15)}</button>`:
+  !answer.view?'':`<button class="pn-link" type="button" data-action="nav" data-view="${esc(answer.view)}">${esc(answer.cta)}${icon('forward',15)}</button>`;
 function message(answer) {
   const summary=answer.parts?.map(([key,amount])=>`<div>${card(key,usd(amount))}</div>`).join('');
   const items=answer.items?.map(b=>`<button type="button" data-action="bill" data-id="${esc(b.id)}">${card(b.label,usd(b.amount),b.status.label+' · Due '+(Number.isFinite(Date.parse(b.due))?billDate.format(new Date(b.due)):'unknown'))}${icon('forward',16)}</button>`).join('');
   return `<div class="pn-answer"><div class="pn-text">${esc(answer.text)}</div>
     ${summary||items?`<div class="pn-data">${summary||items}</div>`:''}
+    ${answer.note?`<small>${esc(answer.note)}</small>`:''}
+    ${answer.editPay?`<button class="pn-link" type="button" data-action="coach" data-tab="income" data-estimate="${answer.projection?.testPay||''}">${answer.projection?.testPay?'Review pay estimate':'Plan paycheck'}</button>`:''}
     ${jump(answer)}</div>`;
 }
 const starters=[
@@ -327,10 +378,11 @@ function welcome(c,hold) {
 
 function messages(c,turns,held) {
   if(!turns.length)return welcome(c,held);
-  return turns.map(({q,answer})=>`<div class="pn-turn"><div class="pn-you">${esc(q)}</div>
-    <div class="pn-who">${orb} Penney</div>${message(answer)}</div>`).join('');
+  return turns.map(({q,answer,shared})=>`<div class="pn-turn"><div class="pn-you">${esc(q)}</div>
+    <div class="pn-who">${orb} Penney${shared?' · OpenAI chat':''}</div>${message(answer)}</div>`).join('');
 }
 function choices(c,turns,held) {
+  if(turns.at(-1)?.answer.pending)return '';
   const next=held?[]:turns.length ? turns.at(-1).answer.next || ['spend','bills','pay'] : ['buy','food','dining'];
   const ai=!held&&c.canBrief?`<button type="button" data-action="analyst" aria-haspopup="dialog">${icon('spark',17)} OpenAI briefing</button>`:'';
   return ai+next.map(key=>`<button type="button" data-ask="${key}">${esc(prompts[key])}</button>`).join('');
@@ -356,7 +408,7 @@ export function penneyPage(c) {
         <input type="text" aria-label="Ask Penney" placeholder="Ask Penney…" autocomplete="off" autocorrect="off" maxlength="320" spellcheck="false" enterkeyhint="send" required>
         <button type="submit" aria-label="Send question">${icon('up',24)}</button>
       </form>
-      <small>Questions stay in this tab · No payments sent</small>
+      <small>${c.askAI&&!held?'Typed messages use OpenAI · No payments sent':'Questions stay in this tab · No payments sent'}</small>
     </div>
   </section>`;
 }
@@ -371,6 +423,10 @@ export function wirePenney(app,getContext) {
     if(turn?.classList.contains('pn-turn'))feed.scrollTop+=turn.getBoundingClientRect().top-feed.getBoundingClientRect().top-10;
     else feed.scrollTop=0;
   }
+  let active=conversation(getContext());
+  const pending=()=>{form.querySelector('button').disabled=!!active.pending;};
+  active.notify=()=>{if(root.isConnected)update();};
+  pending();
   scroll();
   function update(q) {
     const c=getContext();
@@ -381,20 +437,28 @@ export function wirePenney(app,getContext) {
     feed.innerHTML=messages(c,turns,held);
     suggestions.innerHTML=choices(c,turns,held);
     suggestions.scrollLeft=0;
+    pending();
     scroll();
   }
   form.addEventListener('submit',event=>{
     event.preventDefault();
     event.stopPropagation();
+    if(conversation(getContext()).pending)return;
     const q=input.value.trim();
     input.value='';
-    if(q)update(q);
+    if(q) {
+      void submitQuestion(q,getContext);
+      update();
+    }
   });
   root.addEventListener('click',event=>{
     const button=event.target.closest('button');
     if(!button)return;
     if(button.hasAttribute('data-pn-clear')){
       clearPenney();
+      const fresh=conversation(getContext());
+      active=fresh;
+      active.notify=()=>{if(root.isConnected)update();};
       input.value='';
       update();
     }else if(button.dataset.ask)update(prompts[button.dataset.ask]);

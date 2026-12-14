@@ -69,6 +69,17 @@
   line-height:1.13;
   margin-bottom:.23rem;
 }
+.bp-outlook {
+  margin:.85rem 0 .72rem;
+  background:linear-gradient(125deg,#edf4ff,#f2f0ff);
+  border-radius:1.1rem;
+  padding:.7rem .86rem .08rem;
+  font-size:.94rem;
+}
+.bp-outlook>.bp-line:first-child {padding-top:0;}
+.bp-outlook>.bp-note {margin-top:.25rem;}
+.bp-checking>.bp-note+.bp-note {margin-top:.35rem;}
+.fc-inputs input[type="date"] {display:block;max-width:100%;appearance:none;}
 .bp-gap,.bp-status {
   font-size:.88rem;
   line-height:1.4;

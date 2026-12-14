@@ -1,13 +1,13 @@
 const options=[
   ['ask','Ask each time','Decide before every AI briefing.'],
   ['remember','Allow when I ask','Remember my choice for this plan and account.'],
-  ['off','Off','Use only PennyKeel’s own answers.'],
+  ['off','Off','Turn off both OpenAI briefings and chat.'],
 ];
 
 function disclosure(){
   return `<div class="pk-disclosure">
     <p>When you ask for an AI briefing, PennyKeel sends OpenAI your checking balance, plan totals, dates, goal, style and forecast risks. This may include estimated pay, late pay scenarios, gas and grocery totals.</p>
-    <p>Chat messages, names, notes, login information, individual bills, transactions and credit reports stay out of the request.</p>
+    <p>The briefing excludes your chat, name, notes, login details, individual bills, transactions and credit reports.</p>
     <p>Briefings may use API credits. There’s no background sharing or permission to move money.</p></div>`;
 }
 
@@ -16,13 +16,20 @@ export function privacyPage(analyst,ui){
   if(!analyst?.scope)
     return `<section class="panel"><h1>AI privacy</h1><p>AI briefings aren’t available for this plan. You can still ask Penney about your plan privately.</p>${nav('penney','Ask Penney')}</section>`;
   return `<section class="pk-privacy">
-    ${nav('more','‹ More')}<h1>AI privacy</h1><p class="muted">Penney answers everyday questions inside PennyKeel. Choose how to use OpenAI for optional briefings.</p>
+    ${nav('more','‹ More')}<h1>AI privacy</h1><p class="muted">Choose how Penney uses OpenAI. PennyKeel always calculates the amounts in your plan.</p>
     <form id="ai-privacy" class="form" data-scope="${esc(analyst.scope)}">
+      <h2>Chat with Penney</h2>
+      <label class="pk-chat-opt check"><input type="checkbox" name="chatEnabled" ${analyst.chatEnabled?'checked':''}
+        ${analyst.mode==='off' || analyst.status!=='ready'&&!analyst.chatEnabled?'disabled':''}>
+        <span><b>Use OpenAI for chat</b><small>Remember this choice for this plan. When you send a message, OpenAI gets what you type, up to two earlier messages you shared in this chat, and your tone preference. This can use API credits.</small></span></label>
+      <small class="muted">Keep passwords, account numbers and other sensitive details out of chat. Leave this unchecked to keep questions in this tab.</small>
+      <h2>AI briefings</h2>
       <fieldset class="pk-group"><legend class="sr-only">OpenAI permission</legend>${options.map(([id,title,note])=>
         `<label class="pk-row"><span class="pk-rowtext"><b>${title}</b><small>${note}</small></span>
         <input type="radio" name="mode" value="${id}" ${analyst.mode===id?'checked':''} ${id==='remember'&&analyst.status!=='ready'&&analyst.mode!==id?'disabled':''}></label>`).join('')}</fieldset>
       ${analyst.status!=='ready'?'<small class="muted">You can enable remembered permission when your plan and AI briefings are available.</small>':''}
-      ${disclosure()}<small class="muted">Change this setting anytime. New types of shared information will need your approval again.</small>
+      <details class="pk-sharing"><summary>What’s included in a briefing?</summary>${disclosure()}</details>
+      <small class="muted">You can change either choice anytime.</small>
       ${err}<button class="btn" type="submit">Save preference</button>
     </form></section>`;
 }

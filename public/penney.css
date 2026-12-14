@@ -160,3 +160,7 @@
   .pn-examples{gap:5px;margin-top:10px}
   .pn-chat .pn-examples button{min-height:44px;padding:5px 12px}
 }
+.pn-answer:not(:has(button)){padding-bottom:15px}
+.pn-answer>small{display:block;color:var(--pn-dim);font-size:.77rem;margin-top:8px}
+.pn-answer .pn-link+.pn-link{margin-left:8px}
+.pn-chat .pn-form button:disabled{background:#677da2;box-shadow:none}

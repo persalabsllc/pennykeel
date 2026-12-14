@@ -30,11 +30,15 @@ function payday(first,cadence,index) {
   return iso(Date.UTC(year,m,Math.min(ordinal,last)));
 }
 
-export function simulate(calendar,{amountCents,cadence,scenario='expected',purchaseCents=0}) {
+export function simulate(calendar,{amountCents,cadence,scenario='expected',purchaseCents=0,purchaseDate}) {
   if(![amountCents,purchaseCents].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=1e11) ||
     !(cadence==='once'||Object.hasOwn(periods,cadence)) ||
     !['expected','stress','missed','none'].includes(scenario)) throw new RangeError('Check the forecast inputs.');
   const {days,openingCents,cushionCents,nextPayday,delayDays}=calendar;
+  // The calendar starts on the household's date, which can differ from the
+  // browser's date. Reject out-of-range dates instead of charging today.
+  const purchaseIndex=purchaseDate===undefined?0:days.findIndex(d=>d.date===purchaseDate);
+  if(purchaseIndex<0) throw new RangeError('Choose a purchase date within the forecast.');
   const credits=new Map();
   if(scenario!=='none' && amountCents) {
     for(let i=0;i<days.length;i++) {
@@ -46,13 +50,14 @@ export function simulate(calendar,{amountCents,cadence,scenario='expected',purch
       credits.set(arrival,stress?Math.floor(amountCents*3/4):amountCents);
     }
   }
-  let balance=openingCents-purchaseCents;
-  const series=days.map(day=>{
+  let balance=openingCents;
+  const series=days.map((day,i)=>{
     // A debit can post before payroll on the same date.
-    const lowCents=balance-day.billsCents-day.essentialsCents;
+    const purchase=i===purchaseIndex?purchaseCents:0;
+    const lowCents=balance-day.billsCents-day.essentialsCents-purchase;
     const payCents=credits.get(day.date)??0;
     balance=lowCents+payCents;
-    return {...day,lowCents,payCents,closingCents:balance};
+    return {...day,...(purchase?{purchaseCents:purchase}:{}),lowCents,payCents,closingCents:balance};
   });
   const low=series.reduce((a,b)=>a.lowCents<=b.lowCents?a:b);
   const breach=series.find(d=>d.lowCents<cushionCents);

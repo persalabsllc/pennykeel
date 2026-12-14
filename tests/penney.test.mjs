@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {answerPenney,askPenney,clearPenney,penneyPage} from '../public/penney.mjs';
+import {answerPenney,askPenney,clearPenney,penneyPage,submitQuestion} from '../public/penney.mjs';
 import {spendSummary} from '../src/matches.mjs';
 
 const asOf='2027-01-04T12:00:00Z';
@@ -120,4 +120,145 @@ test('a payroll search only references identified deposits and a question about 
   assert.match(answerPenney('Did I pay my rent?',c).text,/matching debit posted/);
   assert.match(answerPenney('Any bills due?',c).text,/posted bank match/);
   assert.equal(answerPenney('How much did I spend at Store X?',c).view,'activity');
+});
+
+function winter() {
+  const c=context();
+  c.state.profile.nextPayday=c.plan.periodEnd='2026-12-15';
+  c.plan.paycheck=null;
+  c.plan.safeToSpendCents=0;
+  c.plan.protectThrough='2026-12-31';
+  c.plan.asOf=c.plan.observedAt=c.plan.transactionsSyncedAt=c.plan.providerUpdatedAt=
+    c.bank.asOf=c.bank.providerUpdatedAt='2026-12-13T16:00:00Z';
+  c.plan.forecast={nextPayday:c.plan.periodEnd,delayDays:3,openingCents:70000,cushionCents:50000,
+    days:Array.from({length:90},(_,i)=>({date:new Date(Date.UTC(2026,11,13+i)).toISOString().slice(0,10),
+      billsCents:[4,37].includes(i)?200000:0,essentialsCents:1000}))};
+  return c;
+}
+
+test('a purchase correction preserves the price and date, then accepts a one-check estimate and follow-ups',()=>{
+  const c=winter(),before=structuredClone(c);
+  const ask=q=>askPenney(q,c);
+  assert.match(ask('Can i afford to buy a new $800 paycheck in mid january?').text,/day in January/);
+  const corrected=ask('I meant can i buy an $800 fishtank january 15th');
+  assert.equal(corrected.projection.date,'2027-01-15');
+  assert.equal(corrected.projection.amount,80000);
+  assert.match(corrected.text,/fish tank.*Jan 15.*take home.*Dec 15/);
+  assert.doesNotMatch(corrected.text,/one purchase amount|over your.*extras/);
+  assert.match(ask('Can i spend $800 in january?').text,/Jan 15.*rough estimate/);
+  const pay=ask('About $5400');
+  assert.equal(pay.projection.testPay,540000);
+  assert.equal(pay.projection.amount,80000);
+  assert.match(pay.text,/Jan 15.*\$5,400.00 on Dec 15 only/);
+  assert.equal(pay.parts[0][1],70000+540000-400000-50000-80000);
+  const stress=ask('What if pay is late?');
+  assert.match(stress.text,/Jan 15.*\$4,050.00 on Dec 18/);
+  assert.equal(stress.projection.scenario,'stress');
+  assert.equal(ask('What if it’s on time?').projection.scenario,'expected');
+  assert.equal(ask('What about $500 instead?').projection.amount,50000);
+  const math=ask('Show the math');
+  assert.equal(math.parts.at(-1)[1],70000+540000-200000-34000-50000);
+  assert.equal(ask('What if there are no deposits?').projection.scenario,'none');
+  assert.deepEqual(c,before);
+});
+
+test('months, follow-up days, holding the estimate, and the end of a forecast use the household calendar',()=>{
+  const c=winter();
+  assert.match(askPenney('Can I spend $800 in January?',c).text,/Which day in January/);
+  assert.equal(askPenney('the 15th',c).projection.date,'2027-01-15');
+  assert.match(askPenney('Can I buy a fish tank for $800 on May 5?',c).text,/forecast runs through Mar/);
+  assert.match(askPenney('Can I spend $800 on February 31?',c).text,/month and day/);
+  c.plan.paycheckHold='Verify deposits first.';
+  assert.match(answerPenney('Can I buy an $800 tank on January 15th?',c).text,/Verify deposits/);
+  c.waiting=true;
+  assert.doesNotMatch(askPenney('Can I afford an $800 tank on Jan 15th?',c).text,/\$/);
+});
+
+test('a saved check is counted once, a low before a purchase stays distinct, and unknowns get a clarification',()=>{
+  const c=winter();
+  const f=c.plan.forecast;
+  f.openingCents=0;
+  f.manualPay=true;
+  c.plan.paycheck={source:'manual',date:f.nextPayday,incomeCents:700000,followingDate:'2026-12-30',
+    stressIncomeCents:400000,stressDate:'2026-12-18'};
+  const a=askPenney('Can I buy a tank for $800 Jan 15?',c);
+  assert.match(a.text,/Jan 15.*earlier gap.*\$7,000.00.*Dec 15 only/);
+  assert.equal(a.parts[0][1],170000);
+  assert.match(askPenney('Can I spend $80 tomorrow?',c).text,/over your funded allowance/);
+  assert.match(answerPenney('Can I spend $20 or $80 in January?',c).text,/single price/);
+});
+
+test('chat sharing is opt-in, excludes local questions, limits context, and falls back on failure',async()=>{
+  const c=winter();
+  c.state.analyst={snapshot:'snapshot'};
+  const runs=[];
+  const ask=q=>submitQuestion(q,()=>c);
+  await ask('My private question');
+  c.askAI=async(question,history)=>{
+    runs.push({question,history});
+    return {snapshot:'snapshot',intent:'purchase',message:'Let’s check that tank.'};
+  };
+  await submitQuestion('Any bills due?',()=>c,false);
+  assert.equal(runs.length,0);
+  const first=await ask('Thinking of a $500 tank on January 21st');
+  assert.match(first.text,/Let’s check that tank.*Jan 21/);
+  assert.deepEqual(runs[0].history,[]);
+  await ask('What about $700 instead?');
+  await ask('Actually $800 instead');
+  await ask('January 15 instead');
+  assert.deepEqual(runs[3].history,['What about $700 instead?','Actually $800 instead']);
+  c.askAI=async()=>{throw Error('Network');};
+  const fallback=await ask('Can I buy something for $300 Jan 10th?');
+  assert.match(fallback.text,/Jan 10/);
+  assert.match(fallback.note,/Local answer/);
+  c.askAI=async()=>{throw Error('No calls allowed');};
+  c.waiting=true;
+  assert.match((await ask('Can I spend $100?')).text,/refresh/);
+});
+
+test('a canceled conversation discards a pending model response',async()=>{
+  const c=winter();
+  c.state.analyst={snapshot:'s'};
+  let finish;
+  c.askAI=()=>new Promise(resolve=>{finish=resolve;});
+  const pending=submitQuestion('Hi there',()=>c);
+  clearPenney();
+  finish({snapshot:'s',intent:'conversation',message:'Private response'});
+  await pending;
+  assert.doesNotMatch(penneyPage(c),/Private response|Hi there/);
+});
+
+test('a paycheck change, skipped check and projected balance stay tied to the dated purchase',()=>{
+  const c=winter();
+  const ask=q=>askPenney(q,c);
+  ask('Can I buy a fish tank for $800 on January 15?');
+  const expected=ask('My pay is $5400');
+  assert.match(expected.text,/fish tank.*Jan 15/);
+  assert.equal(expected.projection.testPay,540000);
+  const changed=ask('What if my paycheck is $4800 instead?');
+  assert.equal(changed.projection.testPay,480000);
+  assert.equal(changed.projection.amount,80000);
+  assert.equal(changed.projection.date,'2027-01-15');
+  const left=ask('What would I have left?');
+  assert.match(left.text,/Jan 15/);
+  assert.equal(left.parts.at(-1)[1],70000+480000-200000-34000-80000);
+  for(const q of ['What if I miss my paycheck?','What if no paycheck?','What if it doesn’t come?']) {
+    const skip=ask(q);
+    assert.equal(skip.projection.scenario,'missed');
+    assert.match(skip.text,/Jan 15.*no deposits/);
+  }
+  assert.equal(ask('What about on time?').projection.testPay,480000);
+  assert.match(ask('Pay my rent $400').text,/can’t send/);
+  assert.match(answerPenney('Can I spend $800 tomorrow?',c).text,/over your funded allowance/);
+  assert.match(answerPenney('Can I spend $50 on Dec 13?',c).text,/over your funded allowance/);
+});
+
+test('the budget question distinguishes expected money from funded extras',()=>{
+  const c=winter();
+  c.plan.paycheck={source:'manual',date:c.plan.periodEnd,followingDate:'2026-12-30',
+    incomeCents:300000,marginCents:32000,lowBalanceCents:25000,cushionCents:50000,lowDate:'2026-12-14'};
+  const answer=answerPenney('How’s my budget?',c);
+  assert.match(answer.text,/no room for extras.*\$3,000.00.*Dec 15.*\$320.00 above.*Dec 30.*Dec 14/);
+  assert.equal(answer.parts[1][1],0);
+  assert.equal(answerPenney('Can I swing an $800 tank on Jan 15?',c).projection.amount,80000);
 });

@@ -3,7 +3,7 @@ import {loadWorkspace,saveWorkspace,liveInputs,checkpoint,pilotRequest} from './
 import {alertCenter,alertRequest,receiveBankNotice,reservePush,deliverReserved} from './alerts.mjs';
 import {finishChallenge, manageMfa} from './mfa.mjs';
 import {handleIdentity} from './identity.mjs';
-import { analystStatus, requestBriefing, setAnalystPrivacy } from './analyst.mjs';
+import { analystStatus, requestBriefing, requestChat, setAnalystPrivacy } from './analyst.mjs';
 import { buildAdvice } from './advisory.mjs';
 import { paycheckPlan } from './paycheck.mjs';
 import { bankLifetime } from '../public/bank-refresh.mjs';
@@ -376,7 +376,7 @@ async function dispatch(request,env) {
       const {revision,state}=await getSnapshot(db,user.id);
       if(state.planning.source==='plaid') {
         clearExpectedPay(state);
-        if(state.analystPrivacy?.mode==='remember') delete state.analystPrivacy;
+        if(state.analystPrivacy?.mode!=='off') delete state.analystPrivacy;
         state.planning={source:null,primaryAccountId:null,savingsAccountIds:[],confirmed:false};
         state.decision=null;
         await saveSnapshot(db,user.id,revision,state);
@@ -390,8 +390,8 @@ async function dispatch(request,env) {
     await runForTenant(env,user.id,{origin:url.origin,background:{source,primaryAccountId}});
     return json({ok:true});
   }
-  if((path==='/api/analyst'||path==='/api/analyst/privacy') && request.method==='POST') {
-    assertThat(expectedMember===user.id,401,'Reopen your plan before requesting a briefing.');
+  if(['/api/analyst','/api/analyst/privacy','/api/analyst/chat'].includes(path) && request.method==='POST') {
+    assertThat(expectedMember===user.id,401,'Reopen your plan before requesting AI help.');
     const form=await payload(request);
     // Rebuild from saved data, including after the network round trip. A concurrent
     // disconnect, source change or expired balance invalidates this request.
@@ -412,6 +412,7 @@ async function dispatch(request,env) {
       await saveWorkspace(env,db,user.id,context.revision,context.state);
       return json({analyst:await analystStatus(env,user,{...context,revision:context.revision+1})});
     }
+    if(path==='/api/analyst/chat') return json(await requestChat(env,db,user,form,readPlan));
     return json(await requestBriefing(env,db,user,form,readPlan));
   }
   const now=new Date().toISOString();
@@ -558,7 +559,7 @@ async function dispatch(request,env) {
     }
     default:throw new RequestError(404,'Route not found.');
   }
-  if(state.analystPrivacy?.mode==='remember' && JSON.stringify(originalPlanning)!==JSON.stringify(state.planning))
+  if(state.analystPrivacy?.mode!=='off' && JSON.stringify(originalPlanning)!==JSON.stringify(state.planning))
     delete state.analystPrivacy;
   if(originalSource!==state.planning.source || originalAccount!==state.planning.primaryAccountId ||
     (state.coach?.income && state.coach.income.date!==state.profile.nextPayday)) clearExpectedPay(state);

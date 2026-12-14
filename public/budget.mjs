@@ -41,6 +41,41 @@ function essentials(p,state,{usd,action,when}) {
     action('coach',split?'Edit essentials':'Set gas & groceries',link,'data-tab="essentials"');
 }
 
+// Upcoming cash is an estimate. Keep the available balance, its reserves
+// and the spending cap entirely separate from the projected deposits.
+function payOutlook(p,{when,usd,nav,action,esc}) {
+  const f=p.forecast, pay=initialPay(p,f);
+  const date=when(f.nextPayday), through=when(p.protectThrough);
+  if(!pay.amountCents) {
+    const hold=p.paycheckHold || (pay.early?'Check whether your pay already arrived.':'');
+    const reason=hold || (f.manualPay?'Past pay isn’t being repeated. ':'I don’t have a steady pay pattern yet. ')+
+      'Add your take-home estimate to include it in the forecast.';
+    return `<div class="bp-outlook">
+      <strong>Payday · ${date}</strong>${note(esc(reason))}
+      ${hold?nav('payday','Check payday',link):action('coach','Plan paycheck',link,'data-tab="income"')}
+    </div>`;
+  }
+  const end=f.days.findIndex(d=>d.date===p.protectThrough);
+  if(end<0) return `<div class="bp-outlook">
+    ${label('Expected · '+date,usd(pay.amountCents))}
+    ${note('The full budget period extends beyond the 90-day forecast.')}
+    ${nav('payday','Review paycheck',link)}
+  </div>`;
+  const {result}=forecastScenario({...f,days:f.days.slice(0,end+1)},pay,{scenario:'expected'});
+  const deposits=result.series.filter(d=>d.payCents);
+  const total=deposits.reduce((sum,d)=>sum+d.payCents,0);
+  const margin=result.closingCents-f.cushionCents;
+  const timing=result.breach && margin>=0?
+    ' Checking could still dip below your cushion on '+when(result.breach.date)+'.':'';
+  return `<div class="bp-outlook">
+    ${label('Expected · '+date,usd(pay.amountCents))}
+    ${deposits.length>1?label(deposits.length+' checks through '+through,usd(total)):''}
+    ${label('Projected · '+through,usd(Math.abs(margin))+(margin<0?' short':' left'))}
+    ${note('After bills, essentials and your '+usd(f.cushionCents)+' cushion.'+timing)}
+    ${nav('payday','Review paycheck',link)}
+  </div>`;
+}
+
 function checking(p,state,breakdown,ui) {
   const {esc,when,usd,nav,action}=ui;
   const {parts,total,lateExtras}=breakdown;
@@ -68,10 +103,12 @@ function checking(p,state,breakdown,ui) {
       <div>${explanations[key]}</div>
     </details>`).join('');
   return `<section class="bp-card bp-checking">
-    <div class="bp-top"><h2>In checking</h2>${nav('details','Full plan',link)}</div>
+    <div class="bp-top"><h2>In checking today</h2>${nav('details','Full plan',link)}</div>
     <strong class="bp-amount">${usd(p.availableCents)}</strong>
     ${note('Balance as of '+esc(when(p.observedAt,shortTime)))}
-    ${gap ? `<p class="bp-gap"><b>${usd(gap)} short</b> without another deposit by ${protect}, including your cushion.</p>` : ''}
+    ${payOutlook(p,ui)}
+    ${gap ? `<p class="bp-note"><b>${usd(gap)} short</b> without another deposit by ${protect}, including your cushion.</p>` : ''}
+    ${note('Only money already in checking funds your extras.')}
     <div class="bp-caption"><span>${gap?'Needed':'Planned'} through ${protect}</span><b>${usd(total)}</b></div>
     <div class="bp-strip" aria-hidden="true">${segments}</div>
     ${rows}
@@ -96,7 +133,7 @@ function monthly(p,{when,usd,nav}) {
   </section>`;
 }
 
-function forecastCard(p,{nav,action,esc}) {
+function forecastCard(p,{nav}) {
   const f=p.forecast;
   const pay=initialPay(p,f);
   const index=f.days.findIndex(d=>d.date===f.nextPayday);
@@ -105,13 +142,10 @@ function forecastCard(p,{nav,action,esc}) {
     ${[['expected','On time'],['stress','Late & smaller'],['none','No pay']].map(([key,name])=>
       `<button type="button" data-bp-mode="${key}" aria-pressed="${key==='expected'}">${name}</button>`).join('')}
   </div>`:'';
-  const missing=!scenarios && !pay.amountCents;
   return `<section class="bp-card bp-forecast" data-bp-forecast>
     <div class="bp-top"><h2>Cash forecast</h2>${nav('forecast','90 days',link)}</div>
     ${controls}
     <div data-bp-plot aria-live="polite" aria-atomic="true"></div>
-    ${missing?note(esc(p.paycheckHold || 'Add a paycheck estimate to try a late or smaller deposit.'))+
-      (p.paycheckHold?nav('payday','Check payday',link):action('coach','Plan paycheck',link,'data-tab="income"')):''}
     ${pay.amountCents>0&&!scenarios?note('Next payday is outside this week. Open the 90-day forecast to test pay changes.') : ''}
   </section>`;
 }

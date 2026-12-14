@@ -25,7 +25,7 @@ The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an e
 3. In **Bills**, inspect a suggested recurring bill and confirm the payee, due date and amount. Use a fictional bank event to observe a pending debit, a posted payment or a return. Check the monthly bill and activity views after each change.
 4. Open **More → Credit** and consent to the fictional monitor. Review the report date, then load a sample update to see a reported delinquency and collection. Verify, dispute or leave a collection for review. Disconnect to remove the sample projection.
 5. For an integration test, configure the Plaid Sandbox secrets and connect test accounts under **More → Accounts & security**. Select a checking account and approve the planning inputs. Activity loads automatically. The sample and Plaid connections have separate sources.
-6. Open **Budget → 90-day forecast** and compare a typical paycheck with a smaller late check, a missed check or no deposits. Try a purchase and include the suggested set-asides. Tap the chart or move the slider to check each day's math. Changes here are temporary and never initiate payments.
+6. Open **Budget** to see expected pay and the projected amount above or below the cushion. If pay is missing, use **Plan paycheck**. In **90-day forecast**, try a purchase on a future date and compare a typical paycheck with a smaller late check, a missed check or no deposits. Tap the chart or move the slider to see each day's math. Forecast edits are temporary and never initiate payments.
 
 ## Integrations
 
@@ -39,7 +39,7 @@ The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an e
 | Planning | Integer-cent reserve checks, payroll pattern detection, a 90-day cash forecast and temporary purchase simulations. See [Planning rules](docs/decision-engine.md). |
 | Payments | **More → Payment practice** simulates recurring mortgage, rent, car and insurance payments with a fictional checking account. It cannot send money or change your household plan. See [Scheduled payments](docs/scheduled-payments.md). |
 | Credit | Fictional opt-in enrollment and reports with periodic refresh, account alerts and revocation. A typed data boundary supports development of the approved bureau integration. See [Credit provider selection and requirements](docs/credit-partner.md). |
-| AI briefing | The invited member can request an OpenAI explanation from **Today** or **Penney**. **More → AI privacy** offers Ask each time (default), Allow when I ask and Off. [Setup and privacy](docs/decision-engine.md#ai-briefing) |
+| Penney and AI briefings | The invited member can enable OpenAI for typed chat separately from plan briefings. Both are optional. See [chat privacy](docs/decision-engine.md#ask-penney) and [briefing settings](docs/decision-engine.md#ai-briefing). |
 | Account billing | Optional Stripe test-mode billing infrastructure. See [Test configuration](docs/billing.md). |
 | Deployment | Local SQLite server and a Cloudflare Worker entry point with D1. See [Pilot and deployment](docs/production.md). |
 

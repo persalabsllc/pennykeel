@@ -2,6 +2,7 @@ import {assertThat, digest, isSampleAccount, limitRequests, RequestError} from '
 import {bankLifetime} from '../public/bank-refresh.mjs';
 import {address,paycheckBrief} from '../public/coach-voice.mjs';
 import {structuredReply, ResponseFailure} from './responses.mjs';
+import {interpretQuestion,validateQuestion} from './penney-chat.mjs';
 
 const focuses = {
   today: 'The app shows checking and the allowance through payday. Explain the biggest constraint on that allowance.',
@@ -56,6 +57,9 @@ const eligible=(env,user)=>Boolean(user?.id && user.id===env.PENNYKEEL_LIVE_MEMB
 // Increment when the recipient, purpose or fields in factsFor expand. A saved
 // grant covers changing values for this plan only. It never covers chat text.
 const sharingPolicy='openai-briefing-v1';
+// This separate policy is for questions and the two previous user turns.
+// A pre-existing briefing choice never opts someone into sharing chat text.
+const chatPolicy='openai-chat-v1';
 async function audienceFor(user,state) {
   const {source,primaryAccountId,savingsAccountIds}=state.planning;
   // Sandbox Plaid account IDs already incorporate the item. Live workspaces
@@ -69,31 +73,57 @@ export async function analystStatus(env,user,context) {
   if(!eligible(env,user) || !plan.source || state.privateBank) return undefined;
   const audience=await audienceFor(user,state);
   const grant=state.analystPrivacy;
-  const mode=grant?.mode==='off'?'off':grant?.mode==='remember' && grant.audience===audience?'remember':'ask';
+  const sameAudience=grant?.audience===audience;
+  const mode=grant?.mode==='off'?'off':grant?.mode==='remember' && sameAudience?'remember':'ask';
+  const chatEnabled=mode!=='off' && sameAudience && grant.chatPolicy===chatPolicy;
   // Reject a stale settings dialog, including one opened before a revocation.
-  const scope=await digest(JSON.stringify([audience,revision,mode]));
-  if(!env.OPENAI_API_KEY?.trim()) return {mode,scope,status:'unconfigured'};
+  const scope=await digest(JSON.stringify([audience,revision,mode,chatPolicy,chatEnabled]));
+  const preferences={mode,scope,chatEnabled};
+  if(!env.OPENAI_API_KEY?.trim()) return {...preferences,status:'unconfigured'};
   if(!state.planning.confirmed || !plan.forecast || plan.status!=='ready' || plan.paydayReview ||
-    plan.creditHoldReasons.length || !bankLifetime(plan,feed)) return {mode,scope,status:'hold'};
+    plan.creditHoldReasons.length || !bankLifetime(plan,feed)) return {...preferences,status:'hold'};
   // Bind the consent to this view, including the account, synced data and plan
   // terms. The advancing wall clock alone does not change a current snapshot.
   const snapshot=await digest(JSON.stringify([scope,
     plan.observedAt,plan.transactionsSyncedAt,plan.providerUpdatedAt,factsFor(context,true)]));
-  return {mode,scope,status:'ready',snapshot};
+  return {...preferences,status:'ready',snapshot};
 }
 
 export async function setAnalystPrivacy(env,user,context,form) {
   assertThat(eligible(env,user),403,'AI briefings are private to the invited account.');
   const {mode,scope}=form;
-  assertThat(['ask','off','remember'].includes(mode) && typeof scope==='string',400,'Choose an AI privacy setting.');
+  assertThat(['ask','off','remember'].includes(mode) && typeof scope==='string' &&
+    (form.chatEnabled===undefined || typeof form.chatEnabled==='boolean'),400,'Choose an AI privacy setting.');
   const status=await analystStatus(env,user,context);
   assertThat(status?.scope===scope,409,'Your plan or AI privacy setting changed. Reopen AI privacy.');
   const {state}=context;
-  if(mode==='remember') {
-    assertThat(status.status==='ready',409,'Refresh your plan before allowing future briefings.');
-    state.analystPrivacy={mode,audience:await audienceFor(user,state)};
-  } else if(mode==='off') state.analystPrivacy={mode};
+  const chatEnabled=mode!=='off' && (form.chatEnabled??status.chatEnabled);
+  if((mode==='remember' && status.mode!=='remember') || (chatEnabled && !status.chatEnabled))
+    assertThat(status.status==='ready',409,'Refresh your plan before allowing new AI sharing.');
+  if(mode==='off') state.analystPrivacy={mode};
+  else if(mode==='remember' || chatEnabled)
+    state.analystPrivacy={mode,audience:await audienceFor(user,state),...(chatEnabled?{chatPolicy}:{})};
   else delete state.analystPrivacy;
+}
+
+export async function requestChat(env,db,user,form,readPlan) {
+  assertThat(eligible(env,user),403,'OpenAI chat is private to the invited account.');
+  assertThat(typeof form.snapshot==='string' && ['sample','plaid','live'].includes(form.source),400,'Reopen Penney to ask.');
+  const current=async()=>{
+    const context=await readPlan();
+    const status=await analystStatus(env,user,context);
+    assertThat(status?.status==='ready' && status.snapshot===form.snapshot && context.plan.source===form.source,
+      409,'Your plan or sharing choice changed. Refresh Penney before asking again.');
+    assertThat(status.chatEnabled,403,'Enable OpenAI chat in AI privacy to share a question.');
+    return context;
+  };
+  await current();
+  validateQuestion(form);
+  await limitRequests(db,'analyst-chat/'+user.id,3600,40);
+  const {state}=await current();
+  const reply=await interpretQuestion(env,form,state.coach?.personal?.tone);
+  await current();
+  return {snapshot:form.snapshot,...reply};
 }
 
 const dollars=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});

@@ -593,3 +593,85 @@ test('personalized check-in keeps names and notes private, ties the check to con
   assert.deepEqual(next.coach.essentials,split.essentials);
   assert.equal((await ask({...params,includePreview:true})).status,409);
 });
+
+test('chat needs independent permission and only sends the last two questions, current question and tone',async t=>{
+  const {env,send,before}=await analystFixture(t);
+  const id=env.PENNYKEEL_LIVE_MEMBER_ID, headers={'X-PennyKeel-Member':id};
+  const save=(scope,mode,chatEnabled)=>send('analyst/privacy',{scope,mode,chatEnabled},headers);
+  const question='I meant the fish tank on January 15th.';
+  const history=['When is my payday?','Can I spend $800 in January?'];
+  const chat=(snapshot,changes={},h=headers)=>send('analyst/chat',{snapshot,source:'sample',question,history,...changes},h);
+  const model={intent:'purchase',message:'Got it, let’s look at that fish tank.'};
+  env.FETCH=t.mock.fn(async()=>responseWith(model));
+  assert.equal(before.analyst.chatEnabled,false);
+  assert.equal((await chat(before.analyst.snapshot,{consent:true})).status,403);
+  assert.equal((await save(before.analyst.scope,'ask','yes')).status,400);
+  const {analyst:brief}=await good(save(before.analyst.scope,'remember'));
+  assert.equal(brief.chatEnabled,false);
+  assert.equal((await chat(brief.snapshot,{useRemembered:true,chatEnabled:true})).status,403);
+  const {analyst:enabled}=await good(save(brief.scope,'ask',true));
+  assert.equal(enabled.chatEnabled,true);
+  assert.equal(enabled.mode,'ask');
+  assert.equal((await chat(enabled.snapshot,{},{})).status,401);
+  assert.equal((await chat(enabled.snapshot,{}, {'X-PennyKeel-Member':'other'})).status,401);
+  assert.equal((await chat(enabled.snapshot,{source:'live'})).status,409);
+  assert.equal((await chat(brief.snapshot)).status,409);
+  for(const bad of [{history:[...history,'extra']},{history:[{}]},{history:['x'.repeat(321)]},{history:'old'},
+    {question:' '},{question:'x'.repeat(321)},{question:null},{question:'password: hidden'},{history:['SSN 123-45-6789']}])
+    assert.equal((await chat(enabled.snapshot,bad)).status,400);
+  assert.equal(env.FETCH.mock.callCount(),0);
+  const beforeChat=await getSnapshot(env.DB,id);
+  const result=await good(chat(enabled.snapshot,{name:'Household',extra:'never sent',balance:9999999}));
+  assert.deepEqual(result,{snapshot:enabled.snapshot,...model});
+  const [,options]=env.FETCH.mock.calls[0].arguments;
+  const body=JSON.parse(options.body);
+  assert.equal(body.store,false);
+  assert.deepEqual(JSON.parse(body.input),{question,history,tone:'casual'});
+  assert.doesNotMatch(body.input,/Housing|Household|never sent|9999999/);
+  assert.deepEqual(await getSnapshot(env.DB,id),beforeChat);
+  const {analyst:both}=await good(save(enabled.scope,'remember'));
+  assert.equal(both.chatEnabled,true);
+  const {analyst:off}=await good(save(both.scope,'off',true));
+  assert.equal(off.chatEnabled,false);
+  const {analyst:again}=await good(save(off.scope,'remember'));
+  assert.equal(again.chatEnabled,false);
+  assert.equal((await chat(again.snapshot)).status,403);
+  assert.equal(env.FETCH.mock.callCount(),1);
+});
+
+test('a chat grant cannot survive a changed audience or a switched account, including ask mode',async t=>{
+  const {env,send,before}=await analystFixture(t);
+  const id=env.PENNYKEEL_LIVE_MEMBER_ID;
+  const allow=scope=>good(send('analyst/privacy',{mode:'ask',scope,chatEnabled:true},{'X-PennyKeel-Member':id}));
+  await allow(before.analyst.scope);
+  const {state,revision}=await getSnapshot(env.DB,id);
+  state.analystPrivacy.chatPolicy='old-policy';
+  await saveSnapshot(env.DB,id,revision,state);
+  const stale=await good(send('state'));
+  assert.equal(stale.analyst.chatEnabled,false);
+  await allow(stale.analyst.scope);
+  await good(send('planning',{...before.planning,savingsAccountIds:[]}));
+  await good(send('planning',before.planning));
+  assert.equal((await good(send('state'))).analyst.chatEnabled,false);
+});
+
+test('model errors and unsupported chat replies are contained and rate-limited separately from briefings',async t=>{
+  const {env,ask,send,before}=await analystFixture(t);
+  const headers={'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID};
+  const {analyst}=await good(send('analyst/privacy',{scope:before.analyst.scope,mode:'ask',chatEnabled:true},headers));
+  const chat=()=>send('analyst/chat',{snapshot:analyst.snapshot,source:'sample',question:'Could that work?'},headers);
+  const bad=[{intent:'pay',message:'Got it.'},{intent:'purchase',message:'Your new balance is $800.'},
+    {intent:'purchase',message:'Go ahead and buy it.'},{intent:'bills',message:'Your mortgage cleared.'},
+    {intent:'conversation',message:'Click example.com'},{intent:'budget',message:'Go ahead.',amount:700},
+    {intent:'purchase',message:'That costs eight hundred dollars.'}];
+  env.FETCH=t.mock.fn(async()=>bad.length?responseWith(bad.shift()):new Response('private failure',{status:500}));
+  for(let i=0;i<40;i++) {
+    const result=await chat();
+    assert.equal(result.status,503);
+    assert.match((await result.json()).error,/OpenAI chat is unavailable/);
+  }
+  assert.equal((await chat()).status,429);
+  assert.equal(env.FETCH.mock.callCount(),40);
+  env.FETCH=t.mock.fn(async()=>responseWith({summary:'incomeTiming',watch:'Check whether your deposit posted.'}));
+  await good(ask({snapshot:analyst.snapshot}));
+});

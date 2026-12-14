@@ -258,3 +258,7 @@ body:has(dialog[open]){overflow:hidden}
   .pk-period{max-width:61%}
 }
 @media(prefers-reduced-transparency:reduce){.pk-tabs{background:#fff}dialog::backdrop{background:#111b3fba}}
+.pk-privacy .pk-chat-opt{background:white;border-radius:20px;padding:16px;align-items:flex-start;cursor:pointer}
+.pk-chat-opt small{display:block;line-height:1.45;margin-top:4px;color:var(--muted);font-weight:450}
+.pk-privacy .pk-sharing summary{cursor:pointer;min-height:40px;color:var(--green);font-weight:600}
+.pk-privacy .form h2{margin:3px 0 0;font-size:1.1rem}

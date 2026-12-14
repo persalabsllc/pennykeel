@@ -2,7 +2,7 @@ import {dock,logo,todayPage,morePage,orb} from "./mobile.mjs";
 import {analystForm,privacyPage} from "./ai-privacy.mjs";
 import {activityPage,wireActivity} from "./activity.mjs";
 import {autopayPage,wireAutopay} from "./autopay.mjs";
-import {penneyPage,wirePenney,askPenney,clearPenney} from "./penney.mjs";
+import {penneyPage,wirePenney,submitQuestion,clearPenney} from "./penney.mjs";
 import {budgetPage,wireBudget} from "./budget.mjs";
 import {billStatus,billRegister,billTimeline} from "./bill-status.mjs";
 import {alertBell,alertsPage,alertPrefs,alertPreview,deviceStatus,setupPush,sameDevice,subscribePush,unsubscribePush} from "./alerts.mjs";
@@ -13,7 +13,7 @@ import {address,paycheckBrief} from "./coach-voice.mjs";
 import {pilotPage} from "./pilot.mjs";
 import {livePanel,picker} from "./live-setup.mjs";
 import {canUpdate,bankLifetime,bankAligned,holdForUpdate,retryDelay,bankUpdateMessage} from "./bank-refresh.mjs";
-import {forecastPage,wireForecast,captureForecast,restoreForecast} from "./forecast.mjs";
+import {forecastPage,wireForecast,applyPurchase,captureForecast,restoreForecast} from "./forecast.mjs";
 import {spendingPage,wireSpending,alreadyTracked} from "./spending.mjs";
 
 const brandName = "PennyKeel";
@@ -436,9 +436,26 @@ const canBrief=()=>!!(!temporarySampleLogin() && state?.analyst?.status==="ready
 const penneyContext=()=>({
   key:accountKey(), state,plan,bank,bills:visibleBills(),bankError,source:source(),canBrief:canBrief(),
   waiting:waiting || Date.now()>=expiresAt,
+  askAI:canBrief() && state.analyst.chatEnabled ? async (question,history)=>{
+    const before=state, consent=state.analyst;
+    try {
+      return await api('analyst/chat',{question,history,source:source(),snapshot:consent.snapshot});
+    } catch(error) {
+      if(before!==state || state.analyst!==consent)throw error;
+      if(error.status===401) clearUser();
+      else if([403,409].includes(error.status)) {
+        // A different tab may have revoked permission. Stop sending immediately.
+        if(state?.analyst)state.analyst.chatEnabled=false;
+        clearPenney();
+        if(await load())render();
+        announce('Your plan or AI permissions changed. Please ask again.');
+      }
+      throw error;
+    }
+  }:null,
 });
-function talkToPenney(text) {
-  if(text?.trim()) askPenney(text.trim(),penneyContext());
+function talkToPenney(text,typed=false) {
+  if(text?.trim()) void submitQuestion(text.trim(),penneyContext,typed);
   navigate("penney");
   if(!text?.trim()) app.querySelector("#main input, #main textarea")?.focus();
 }
@@ -555,12 +572,13 @@ function briefingPanel(ready) {
     </div>
   </section>`;
 }
-async function savePrivacy(mode,scope) {
+async function savePrivacy(mode,scope,chatEnabled) {
   const before=state;
   if (!scope || scope!==before.analyst?.scope) throw Error("Your plan changed. Reopen AI privacy.");
-  const {analyst}=await api("analyst/privacy",{mode,scope});
+  const {analyst}=await api("analyst/privacy",{mode,scope,chatEnabled});
   if (before!==state || !analyst || analyst.mode!==mode)
     throw Error("Your plan changed. Refresh to check your AI privacy setting.");
+  if(!!before.analyst.chatEnabled!==!!analyst.chatEnabled) clearPenney();
   state.analyst=analyst;
 }
 async function briefingDialog(button) {
@@ -1237,7 +1255,7 @@ function render() {
   const previous = app.querySelector("[data-forecast]");
   const keep = previous && previous.dataset.account===accountKey();
   const simulation = keep ? captureForecast(previous) : null;
-  const focus = keep && ["[data-pay]","[data-purchase]","[data-frequency]","#fc-date"].find(s=>document.activeElement?.matches(s));
+  const focus = keep && ["[data-pay]","[data-purchase]","[data-purchase-date]","[data-frequency]","#fc-date"].find(s=>document.activeElement?.matches(s));
   const spendingSelection = view === "spending" ? {
     mode: app.querySelector('[data-mode][aria-pressed="true"]')?.dataset.mode,
     month: app.querySelector('[data-month][aria-pressed="true"]')?.dataset.month,
@@ -1454,7 +1472,14 @@ const commands = {
   coach: b => {
     if (!state?.planning?.confirmed) return;
     openDialog("Personalize your plan", coachEditor(state,plan,bank,b.dataset.tab,coachUI));
-    wireCoachEditor(editor.querySelector("#coach"));
+    const form=editor.querySelector("#coach");
+    if(b.dataset.estimate && !state.coach?.income && b.dataset.tab==="income" && currentBank()) {
+      const fields=form.querySelector("#ce-income").elements;
+      const trial=Number(b.dataset.estimate);
+      if(Number.isSafeInteger(trial) && trial>0 && trial<=1e10 && fields.date.value===plan.forecast?.nextPayday)
+        fields.baseCents.defaultValue=dollars(trial);
+    }
+    wireCoachEditor(form);
   },
   ask: b=>talkToPenney(b.textContent),
   privacy: ()=>navigate("privacy"),
@@ -1488,6 +1513,14 @@ const commands = {
   signout: async () => {
     await api("auth/signout", {});
     clearUser();
+  },
+  'purchase-forecast': b=>{
+    if(!currentBank() || !plan?.forecast)return;
+    const {amount,date,scenario,testPay}=b.dataset;
+    navigate('forecast');
+    const root=app.querySelector('[data-forecast]');
+    if(!root || !applyPurchase(root,{amount:Number(amount),date,scenario,testPay:testPay?Number(testPay):undefined}))
+      announce('Recheck the purchase date and amount in this forecast.');
   },
   nav: (b) => navigate(b.dataset.view),
   "alert-settings": () => openDialog("Alert preferences",alertPrefs(state.alerts,{esc,check,btns})),
@@ -1742,12 +1775,14 @@ async function saveForm(form) {
       break;
     }
     case "ask-penney":
-      talkToPenney(get("question"));
+      talkToPenney(get("question"),true);
       break;
     case "ai-privacy": {
       const choice=get("mode");
       try {
-        if(choice!==state.analyst.mode) await savePrivacy(choice,form.dataset.scope);
+        const enabled=choice!=='off' && yes('chatEnabled');
+        if(choice!==state.analyst.mode || enabled!==!!state.analyst.chatEnabled)
+          await savePrivacy(choice,form.dataset.scope,enabled);
         render();
         announce(choice==="off"?"AI sharing is off.":"AI privacy saved.");
       } catch(e) {
@@ -2030,6 +2065,12 @@ document.addEventListener("submit", (e) => {
 document.addEventListener("change", (e) => {
   const f = e.target.form;
   if (!f) return;
+  if(f.id==="ai-privacy" && e.target.name==="mode") {
+    const off=f.elements.mode.value==='off';
+    const chat=f.elements.chatEnabled;
+    if(off) chat.checked=false;
+    chat.disabled=off || (state.analyst.status!=='ready' && !state.analyst.chatEnabled);
+  }
   if(f.id==="analyst" && e.target.name==="remember")
     f.querySelector('[type="submit"]').textContent=e.target.checked?"Remember & get AI briefing":"Share once & get briefing";
   if (f.id === "bill" && e.target.name === "recurrence") {

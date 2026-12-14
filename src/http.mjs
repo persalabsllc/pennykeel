@@ -1,4 +1,6 @@
 export const pages = {
+  '/purchase-date.mjs': {file:'purchase-date.mjs', type:'text/javascript; charset=utf-8'},
+  '/purchase.mjs': {file:'purchase.mjs', type:'text/javascript; charset=utf-8'},
   '/mobile.css': {file:'mobile.css', type:'text/css; charset=utf-8'},
   '/bills.css': {file:'bills.css', type:'text/css; charset=utf-8'},
   '/penney.css': {file:'penney.css', type:'text/css; charset=utf-8'},

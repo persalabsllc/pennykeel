@@ -26,7 +26,7 @@ PennyKeel looks for at least three recent posted payroll deposits from one payer
 
 For a usable pattern, the first stress-test paycheck arrives three calendar days late at 75% of its usual amount, rounded down. Later checks stay on schedule. The lowest stressed balance above the cushion can lower the cash available to divide among goals. It can never increase the near-term cap. Without a pattern the plan uses the near-term reserve only. Missing or stale checking information puts the forecast on hold.
 
-The customer can also model skipping one check or all deposits. A purchase or set-aside simulation subtracts money on day one. Changes on the Forecast screen are temporary, stay in the browser and reset on navigation or refresh. They never change the ledger, send data to the optional model or create a payment instruction.
+The customer can also model skipping one check or all deposits. A test purchase comes out once on the selected date, before any same-day deposit. Suggested set-asides come out on day one when included. Changes on the Forecast screen are temporary, stay in the browser and reset on navigation or refresh. They never change the ledger, send data to the optional model or create a payment instruction.
 
 ## Personal plan and paycheck preview
 
@@ -42,7 +42,11 @@ Open **More → Payment practice** to try [scheduled payments](scheduled-payment
 
 On **Today**, type a question or open the **Penney** tab. The browser uses the same checking account, bill matches and plan as the other views. Try “Can I spend $40?” followed by “What if pay is late?” or ask about a bill by name. Open the linked bill to inspect its bank evidence. A posted debit does not prove the biller credited the payment.
 
-Penney uses local rules for supported questions. The current conversation stays in the tab and resets when the plan reloads. Use **Full cash plan** for the underlying calculations, **Budget → Payday manager** for income and **More → Transactions** for individual bank entries.
+Try “Can I buy a $200 bike next month?” and reply with the day. Penney checks the balance before and after the purchase, including projected bills and essentials. It flags earlier dips separately. If pay is missing, a take-home amount in reply tests a single check. **See this forecast** opens the same scenario. **Review pay estimate** lets you check the amount, add the following payday and explicitly save the estimate. Only saved or eligible detected pay appears in Budget. Forecast income never increases today’s spending limit.
+
+Questions stay in this tab by default. **More → AI privacy → Use OpenAI for chat → Save preference** enables interpretation for typed messages on the selected plan. Briefing permission alone leaves chat local. When enabled, OpenAI receives the question, up to two earlier shared questions from that conversation and the preferred tone. Anything in those messages can be shared, so leave out passwords, account numbers and private identifiers. The app adds no bank records, plan totals or assistant replies. Quick suggestions stay local.
+
+OpenAI can identify the topic, acknowledge a correction or ask for clarification. PennyKeel still computes the answer and looks up bank evidence. Each request uses the Responses API with `store: false` and may use API credits. After 40 attempts an hour or if the provider is unavailable, Penney can answer supported questions locally. Clearing the conversation, changing chat permission or reloading the plan resets this tab’s context. Clear the checkbox and save to stop chat sharing. **Off** disables both chat sharing and briefings.
 
 ## AI briefing
 
@@ -58,7 +62,7 @@ Choose a setting under **More → AI privacy**.
 
 Changing the setting, asking a local question, signing in, refreshing the bank or running a scheduled check never calls OpenAI. The server checks the signed-in member, selected accounts, approved fields, current plan and data freshness for each request. Changing the account selection or reconnecting a bank requires a fresh opt-in. Live review preferences are stored inside the encrypted review. Switch to **Off** to block further requests. A request already sent cannot be withdrawn. If the plan or permission changes while a response is pending, PennyKeel discards it.
 
-The server sends the selected focus, dates, goal, briefing style, checking balance, reserves, living costs, cushion, pending debit total, shortfall, remaining allowances, suggested savings and forecast risk. When available, the paycheck preview adds estimated take-home pay, bills, gas and grocery totals, dates and the smaller late-paycheck scenario. These are sensitive financial figures. The request excludes the conversation, nickname, employers, pay labels, commute, notes, identifiers, credentials, individual bills, bill counts, transaction history, credit reports and unsaved forecast experiments.
+For a briefing, the server sends the selected focus, dates, goal, briefing style, checking balance, reserves, living costs, cushion, pending debit total, shortfall, remaining allowances, suggested savings and forecast risk. When available, the paycheck preview adds estimated take-home pay, bills, gas and grocery totals, dates and the smaller late-paycheck scenario. These are sensitive financial figures. The briefing excludes the conversation, nickname, employers, pay labels, commute, notes, identifiers, credentials, individual bills, bill counts, transaction history, credit reports and unsaved forecast experiments.
 
 The request uses the Responses API with `store: false`. [OpenAI's data controls](https://developers.openai.com/api/docs/guides/your-data) describe provider retention. PennyKeel supplies the figures and dates directly from the plan. OpenAI chooses an explanation from applicable facts and suggests one check. A timeout, invalid response or hourly limit can trigger a local **Plan summary**. This does not retry the request or change the plan. PennyKeel logs the failure category without recording the request, response or financial data.
 

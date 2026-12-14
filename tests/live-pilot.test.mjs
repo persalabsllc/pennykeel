@@ -1125,3 +1125,44 @@ test('only the invited MFA member sees a duplicate setup warning. Link stays off
   env.PLAID_PRODUCTION_SECRET=secret;
   assert.equal((await ok('pilot')).live.enabled,true);
 });
+
+test('chat in a private review discloses only questions and tone, then discards a reply after revocation',async t=>{
+  const {env,bank,ok,request,enroll,snapshot}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  env.OPENAI_API_KEY='fixture-only';
+  const headers={'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID};
+  const save=(scope,chatEnabled)=>request('analyst/privacy',{mode:'remember',scope,chatEnabled},headers);
+  const {status,data:{analyst}}=await save((await ok('state')).analyst.scope,true);
+  assert.equal(status,200);
+  assert.equal(analyst.chatEnabled,true);
+  assert.equal((await snapshot()).analystPrivacy,undefined);
+  const question='Can I get an aquarium?';
+  const chat=()=>request('analyst/chat',{source:'live',snapshot:analyst.snapshot,question},headers);
+  bank.calls.length=0;
+  env.FETCH=t.mock.fn(async()=>{
+    await save(analyst.scope,false);
+    const response={intent:'purchase',message:'Let’s check that aquarium.'};
+    return Response.json({status:'completed',output:[{type:'message',role:'assistant',
+      content:[{type:'output_text',text:JSON.stringify(response)}]}]});
+  });
+  assert.equal((await chat()).status,409);
+  assert.equal((await chat()).status,409);
+  assert.equal(env.FETCH.mock.callCount(),1);
+  const options=env.FETCH.mock.calls[0].arguments[1];
+  assert.deepEqual(JSON.parse(JSON.parse(options.body).input),{question,history:[],tone:'casual'});
+  assert.doesNotMatch(options.body,secrets);
+  assert.deepEqual(bank.calls,[]);
+  const disabled=(await ok('state')).analyst;
+  assert.equal(disabled.chatEnabled,false);
+  const {data}=await save(disabled.scope,true);
+  t.mock.timers.tick(16*60000);
+  assert.equal((await request('analyst/chat',{source:'live',snapshot:data.analyst.snapshot,question},headers)).status,409);
+  const stale=(await ok('state')).analyst;
+  assert.equal(stale.status,'hold');
+  const revoked=await save(stale.scope,false);
+  assert.equal(revoked.status,200);
+  assert.equal(revoked.data.analyst.chatEnabled,false);
+  assert.equal((await save(revoked.data.analyst.scope,true)).status,409);
+  assert.equal(env.FETCH.mock.callCount(),1);
+});
