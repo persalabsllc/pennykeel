@@ -1,5 +1,19 @@
 # Connect a customer's credit
 
+## Available without a credit provider
+
+**Today → Credit** opens the manual tracker. The score chart compares up to twelve readings for the latest known scoring model and bureau. It skips other models and unknown sources. The card section calculates utilization from the sum of balances and the sum of limits. A temporary target estimates how much balances would have to fall in total and on individual cards.
+
+**Collections** uses a separate list. A member confirms ownership, age, dispute status and written terms to resolve the entire debt. Verify these terms again after 30 days. An open dispute, a changed bureau, a possible matching payment, or a related bill can move an entry to review. Payments sent and resolved accounts stay outside the ranking. A status change here cannot file a dispute, authorize a payment or change a credit report.
+
+The order uses the likelihood that a known scoring rule applies. It groups reported collections with a relevant paid-account rule first, uncertain cases next, and items with limited relevance last. The smaller full payoff breaks ties within each group. The original amount controls the small-collection exclusion. See [FICO's treatment of collections](https://www.myfico.com/credit-education/faq/negative-reasons/collections-affect-credit) and [VantageScore's guidance](https://www.vantagescore.com/consumers/consumer-faqs/). A score change is never guaranteed.
+
+The timeline carries unused cents forward and assumes unchanged terms. It ignores future deposits, interest and fees. Editing a monthly amount has no effect on the cash plan. To add the first payoff as a bill, the current plan must cover the full amount after protected expenses and goals. The server checks the saved version, checking account, amount and ranking again. Enter existing obligations directly in Bills even when a proposed new payoff would exceed the plan.
+
+Use fictional entries in sample and Plaid sandbox households. The optional **Load example** works only in an empty sample tracker. In a private bank review, manual entries belong to that encrypted review and are removed with it. Access ends with the review. Clearing the tracker leaves separately saved bills intact. The budget download excludes the underlying tracker. Penney handles supported credit questions locally.
+
+## Future provider integration
+
 For a U.S. pilot, evaluate **Equifax Consumer Engagement Suite** first. It offers the three pieces a paid budgeting app needs to evaluate together. The detailed API reference requires sign-in, and the suite has its own onboarding process. This project has no live Equifax connection. [Equifax suite overview](https://developer.equifax.com/products/consumer-engagement-suite)
 
 | Product | Customer experience | Technical use |

@@ -1,5 +1,9 @@
 import {paymentPracticeRequest} from './autopay.mjs';
 import {editGoals,publicGoals} from './goals.mjs';
+import {editLedger,publicLedger} from './credit-ledger.mjs';
+import {exampleCredit} from './credit-example.mjs';
+import {billKey,creditSummary,payoffRoom} from '../public/credit-plan.mjs';
+import {spendingStatus} from '../public/plan-status.mjs';
 import {loadWorkspace,saveWorkspace,saveBankUpdate,liveInputs,checkpoint,pilotRequest,pilotStatus} from './pilot.mjs';
 import {alertCenter,alertRequest,receiveBankNotice,reservePush,deliverReserved} from './alerts.mjs';
 import {finishChallenge, manageMfa} from './mfa.mjs';
@@ -15,7 +19,7 @@ import { materializeRecurring, householdDay, conflictsWithSchedule, RecurringLim
 import { connectSandbox, refreshSandbox } from './providers.mjs';
 import { handlePlaid, readLinkedBalances } from './plaid.mjs';
 import { getBankFeed, syncBankFeed, simulateBankActivity, setBankMatch } from './transactions.mjs';
-import { handleCredit, creditPlanContext } from './credit.mjs';
+import { handleCredit, creditPlanContext, creditStatus } from './credit.mjs';
 import { handleBilling, handleBillingWebhook, paidAccessRequired, canUseFinance } from './billing.mjs';
 import { RequestError, addEvent, assertThat, authenticate, currentUser, expireCookie, getSnapshot, isSampleAccount,
   limitRequests, memberDb, saveSnapshot, signOut } from './store.mjs';
@@ -275,9 +279,9 @@ async function planSnapshot(env,id,state,now,{refresh=false,...liveOptions}={}) 
   const {accounts,feed}=await planningInputs(env,id,state,{refresh,now,...liveOptions});
   const live=state.planning.source==='live';
   if(live && refresh) now=new Date(Math.max(Date.now(),Date.parse(now))).toISOString();
-  const credit=live?null:await creditPlanContext(env,id,now);
+  const credit=live?null:await creditStatus(env,id,now);
   const plan=await buildAdvice({state,accounts,feed,credit,now});
-  return {accounts,feed,plan};
+  return {accounts,feed,plan,credit};
 }
 function bankIsCurrent(source,now,checking,feed) {
   return bankLifetime({source,asOf:now,observedAt:checking?.observedAt,availableCents:checking?.availableCents,
@@ -483,7 +487,17 @@ async function dispatch(request,env) {
       ()=>planSnapshot(env,user.id,state,now)));
   }
   if(request.method==='POST' && (live||state.privateBank))
-    assertThat(live && ['/api/profile','/api/coach','/api/goals','/api/payday','/api/refresh','/api/bills','/api/templates','/api/bank/match'].includes(path),409,'Finish the private bank review in Accounts first.');
+    assertThat(live && ['/api/profile','/api/coach','/api/goals','/api/credit-plan','/api/payday','/api/refresh','/api/bills','/api/templates','/api/bank/match'].includes(path),409,'Finish the private bank review in Accounts first.');
+  // Manual credit tracking is independent of the bureau adapter. It never
+  // invokes a bank read, writes a bill or changes the household allocation.
+  if(path==='/api/credit-plan' && request.method==='POST') {
+    assertThat(expectedMember===user.id,401,'Reopen Credit after signing in.');
+    const f=await payload(request);
+    if(f.action==='example')exampleCredit(state,f,now);
+    else editLedger(state,f,now);
+    await saveWorkspace(env,db,user.id,revision,state);
+    return json({ok:true});
+  }
   if(state.reviewTrial && path==='/api/planning') throw new RequestError(409,'Erase your practice review before switching accounts.');
   if(request.method==='GET') {
     if(path==='/api/bank/feed') {
@@ -492,7 +506,7 @@ async function dispatch(request,env) {
       return json(await getBankFeed(env,user.id,state,{source:choice(url.searchParams.get('source')||state.planning.source,['sample','plaid'],'bank source'),nowISO:now}));
     }
     assertThat(['/api/state','/api/plan'].includes(path),404,'Route not found.');
-    const {accounts,plan,feed}=await planSnapshot(env,user.id,state,now);
+    const {accounts,plan,feed,credit}=await planSnapshot(env,user.id,state,now);
     state.decision=plan;
     if(path==='/api/plan') return json(plan);
     const analyst=await analystStatus(env,user,{state,revision,plan,feed});
@@ -503,7 +517,8 @@ async function dispatch(request,env) {
     if(url.searchParams.get('include')==='workspace') {
       assertThat(expectedMember===user.id,401,'Reopen your workspace after signing in.');
       const pilot=await pilotStatus(env,db,user,url.origin,state,now);
-      result.workspace={bank:feed,pilot};
+      result.workspace={bank:feed,pilot,credit};
+      result.ledger=publicLedger(state);
     }
     return json(result);
   }
@@ -664,6 +679,30 @@ async function dispatch(request,env) {
       const checking=accounts.find(a=>a.id===primaryAccountId);
       const complete=feed?.connected && feed.source===source &&
         (source==='sample' || bankIsCurrent(source,now,checking,feed));
+      const previous=f.id && state.bills.find(b=>b.id===f.id);
+      const ledgerLink=String(f.creditAccountId??'').trim().startsWith('ledger-');
+      if(f.id && (ledgerLink || previous?.creditAccountId?.startsWith('ledger-') || f.creditVersion!==undefined)) {
+        assertThat(previous && path==='/api/bills' && f.creditVersion===undefined && !f.recurrence &&
+          (f.creditAccountId??previous.creditAccountId)===previous.creditAccountId &&
+          (f.bankSource??previous.bankSource)===previous.bankSource &&
+          (f.bankAccountId??previous.bankAccountId)===previous.bankAccountId,
+          409,'A collection link belongs to the original bill and checking account.');
+      }
+      if(!f.id && (f.creditVersion!==undefined || ledgerLink)) {
+        // Opening a draft grants no authority to change a different plan.
+        // Recompute its position, evidence and status at the point of save.
+        const ledger=publicLedger(state),today=householdDay(now,state.profile.timeZone);
+        const bills=state.bills.filter(b=>b.bankSource===source || (source==='sample' && !b.bankSource));
+        const [first]=creditSummary(ledger,today,{bills,bank:feed,checking:primaryAccountId,now:Date.parse(now)}).ranked;
+        assertThat(expectedMember===user.id && path==='/api/bills' && ledger && ledger.version===f.creditVersion &&
+          first && f.creditAccountId===billKey(first.id) && f.bankAccountId===primaryAccountId && f.bankSource===source &&
+          f.status==='open' && f.verified===true && !f.reflected && !f.recurrence && f.amountCents===first.payoffCents,
+          409,'The collection or plan changed. Check the payoff and reopen Collections.');
+        const credit=live?null:await creditPlanContext(env,user.id,now);
+        const current=await buildAdvice({state,accounts,feed,credit,now});
+        assertThat(complete && spendingStatus({state,plan:current,bank:feed})==='ready' &&
+          first.payoffCents<=payoffRoom(current),409,'This payoff needs a fresh plan with enough cash after bills and goals. Record any existing obligation directly in Bills.');
+      }
       const matches=new Map((feed?.matches||[]).map(m=>[m.billId,m]));
       const canRemove=id=>{
         const row=matches.get(id);

@@ -26,11 +26,15 @@ test('standalone HTTP entry serves the app and an isolated household without pro
   assert.ok(start.headers.get('content-security-policy'));
   for (const asset of ['app.js','plan-status.mjs','mobile.mjs','bill-status.mjs','penney.mjs','purchase-date.mjs','purchase.mjs','autopay.mjs','activity.mjs','budget.mjs','ai-privacy.mjs','forecast.mjs','projection.mjs','spending.mjs','payday.mjs','bank-refresh.mjs',
       'spending-chat.mjs','goal-chat.mjs','savings-time.mjs','household-chat.mjs','pay-history.mjs','pay-history-chat.mjs','priority-chat.mjs','outlook.mjs','roadmap.mjs','saving.mjs',
-      'coach-editor.mjs','coach-voice.mjs','paycheck.mjs','alerts.mjs','push-client.mjs','alerts-sw.js']) {
+      'coach-editor.mjs','coach-voice.mjs','paycheck.mjs','alerts.mjs','push-client.mjs','alerts-sw.js',
+      'credit-plan.mjs','credit-view.mjs','credit-editor.mjs']) {
     const response=await fetch(location+'/'+asset);
     assert.equal(response.status,200);
     assert.match(response.headers.get('content-type'),/javascript/);
   }
+  const creditStyle=await fetch(location+'/credit.css');
+  assert.equal(creditStyle.status,200);
+  assert.match(creditStyle.headers.get('content-type'),/text\/css/);
   const denied=await fetch(location+'/api/state');
   assert.equal(denied.status,401);
   const req=async(path,body,cookie)=>{

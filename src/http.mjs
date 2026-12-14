@@ -1,4 +1,8 @@
 export const pages = {
+  '/credit-plan.mjs': {file:'credit-plan.mjs',type:'text/javascript; charset=utf-8'},
+  '/credit-editor.mjs': {file:'credit-editor.mjs',type:'text/javascript; charset=utf-8'},
+  '/credit-view.mjs': {file:'credit-view.mjs',type:'text/javascript; charset=utf-8'},
+  '/credit.css': {file:'credit.css',type:'text/css; charset=utf-8'},
   '/spending-chat.mjs': {file:'spending-chat.mjs',type:'text/javascript; charset=utf-8'},
   '/pay-history.mjs': {file:'pay-history.mjs',type:'text/javascript; charset=utf-8'},
   '/pay-history-chat.mjs': {file:'pay-history-chat.mjs',type:'text/javascript; charset=utf-8'},

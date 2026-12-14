@@ -75,7 +75,8 @@ function cleanSnapshot(binding,snapshot,now) {
 }
 function checkCurrent(row,check,now) {
   const age=Date.parse(now)-Date.parse(check?.at);
-  return check?.status==='verified' && validCents(check.amountCents) && check.amountCents>0 &&
+  return row.status==='collection' && row.balanceCents!==0 &&
+    check?.status==='verified' && !check.disputed && validCents(check.amountCents) && check.amountCents>0 &&
     check.reportedBalance===row.balanceCents && age>=0 && age<=30*DAY;
 }
 function makeFlags(report, now) {
@@ -89,7 +90,7 @@ function makeFlags(report, now) {
     const base = { accountId: row.id, label: row.label, amountCents: null, verifiedAt: null };
     const check = report.checks[row.id];
     if (row.status === 'past_due' && check?.status !== 'payment_sent') {
-      flags.push({ ...base, type: 'past_due', status: 'reported_past_due',
+      flags.push({ ...base, type: 'past_due', status: 'reported_past_due', reportedOn: row.reportedOn,
         message: 'Reported past due on ' + row.reportedOn + '. Check the current amount needed to bring the account current.' });
       continue;
     }
@@ -101,17 +102,18 @@ function makeFlags(report, now) {
       flag.message = 'Marked disputed. Exclude this account from payment suggestions.';
     } else if (check?.status === 'payment_sent') {
       flag.status = 'payment_sent';
+      // A renamed trade line must not change which payee can clear this debit.
+      flag.label = check.label || row.label;
       flag.sentAt = Number.isFinite(parsedStamp(check.at)) ? check.at : null;
       flag.sentAmountCents = validCents(check.sentAmountCents) && check.sentAmountCents > 0 ? check.sentAmountCents : null;
       flag.disputed = check.disputed === true;
-      flag.message = 'You marked a payment sent' + (flag.sentAt ? ' on ' + flag.sentAt.slice(0, 10) : '') +
-        '. Check your bank and collector for settlement before considering another payment.' +
+      flag.message = 'You marked a payment sent. Check your bank and collector for settlement before considering another payment.' +
         (flag.disputed ? ' You also marked the debt disputed.' : '');
     } else if (checkCurrent(row, check, now)) {
       flag.status = 'verified';
       flag.amountCents = check.amountCents;
       flag.verifiedAt = check.at;
-      flag.message = 'The customer verified the collector and current payoff. Consider it only after essentials and minimums are covered.';
+      flag.message = 'You verified the collector and payoff. Check the cash plan before considering a payment.';
     }
     flags.push(flag);
   }
@@ -137,8 +139,11 @@ export function reconcileCreditSnapshot(previous, incoming, binding, alertsEnabl
   }
   for(const row of next.accounts) {
     const old=history.get(row.id), check=previous.checks[row.id];
+    // Keep disputes, but never transfer verification to another collector
+    // with a reused account ID or a different balance.
     if(check && old?.status==='collection' && row.status==='collection' &&
-       check.status !== 'payment_sent' && (check.status === 'disputed' || check.reportedBalance === row.balanceCents))checks[row.id]=check;
+       (check.status==='disputed' || (check.status==='verified' && old.label===row.label &&
+         old.type===row.type && check.reportedBalance===row.balanceCents))) checks[row.id]=check;
     if(!previous.reportId || !alertsEnabled || old?.status===row.status)continue;
     const kind=row.status==='collection'?'new_collection':row.status==='past_due'?'past_due':null;
     if(kind)alerts.push({id:next.id+'|'+row.id+'|'+kind,accountId:row.id,kind,label:row.label,reportedOn:row.reportedOn,
@@ -177,8 +182,11 @@ export async function refreshCreditMonitors(env,nowISO=new Date().toISOString())
   }
   return {refreshed,failed};
 }
+export async function creditStatus(env,memberId,nowISO=new Date().toISOString()){
+  return render(await find(memberDb(env),memberId),nowISO);
+}
 export async function creditPlanContext(env,memberId,nowISO=new Date().toISOString()){
-  const result=render(await find(memberDb(env),memberId),nowISO);
+  const result=await creditStatus(env,memberId,nowISO);
   return {connected:result.connected,mode:result.mode,asOf:result.asOf,flags:result.flags};
 }
 async function readBody(request){
@@ -246,7 +254,7 @@ export async function handleCredit(request,env,memberId) {
     } else {
       requireValue(previous?.status !== 'payment_sent' || data.paymentDidNotSettle === true,
         409, 'Confirm the previous payment did not settle before considering a new payment.');
-      requireValue(data.verifiedCreditor===true&&data.disputed===false&&validCents(data.verifiedBalanceCents)&&data.verifiedBalanceCents>0,
+      requireValue(account.balanceCents!==0&&data.verifiedCreditor===true&&data.disputed===false&&validCents(data.verifiedBalanceCents)&&data.verifiedBalanceCents>0,
         400,'Confirm the collector and the current positive payoff, and resolve any dispute first.');
       p.checks[account.id]={status:'verified',amountCents:data.verifiedBalanceCents,reportedBalance:account.balanceCents,at:now};
     }

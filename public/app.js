@@ -4,6 +4,9 @@ import {activityPage,wireActivity} from "./activity.mjs";
 import {autopayPage,wireAutopay} from "./autopay.mjs";
 import {penneyPage,wirePenney,submitQuestion,clearPenney,recheckAfterPay} from "./penney.mjs";
 import {budgetPage,wireBudget} from "./budget.mjs";
+import {creditView,targetResult} from "./credit-view.mjs";
+import {billKey,creditDay,creditSummary,payoffRoom} from "./credit-plan.mjs";
+import {ledgerEditor,wireLedgerEditor,ledgerFields} from "./credit-editor.mjs";
 import {outlookPage,wireOutlook} from "./outlook.mjs";
 import {roadmapPage} from "./roadmap.mjs";
 import {goalEditor,reserveEditor,wireGoalEditor,goalFields} from "./saving.mjs";
@@ -42,6 +45,8 @@ const views = {
   spending: "Spending",
   activity: "Transactions",
   credit: "Credit",
+  collections: "Collections",
+  monitor: "Sample credit monitor",
   accounts: "Accounts",
 };
 const statuses = {
@@ -144,7 +149,6 @@ let user = null,
   busy = false,
   noticeTimer;
 let bankError = "",
-  creditError = "",
   planError = "",
   sampleEventKey = null;
 let signInChallenge = null;
@@ -406,25 +410,23 @@ async function load(background=false) {
   // A routine live update needs only the workspace. Billing and security
   // controls are independent of the cash calculation.
   const keep=background && live && source()==="live";
-  const [c,l,s,security]=await Promise.allSettled([
-    live ? null : api("credit/status"),
+  const [l,s,security]=await Promise.allSettled([
     live ? null : api("plaid/status"),
     keep ? billing : api("billing/status"),
     temporarySampleLogin() ? null : keep ? mfaStatus : api("security/mfa"),
   ]);
   if (version !== loadVersion || (background && busy)) return false;
-  const unauthorized=[c,l,s,security].find(result=>result.reason?.status===401);
+  const unauthorized=[l,s,security].find(result=>result.reason?.status===401);
   if (unauthorized) throw unauthorized.reason;
   state=snapshot;
   plan=state.decision;
   bank=workspace.bank;
   pilot=workspace.pilot;
   mfaStatus=security.value || null;
-  credit=c.value || null;
+  credit=workspace.credit || null;
   plaid=l.value || null;
   billing=s.value || null;
   bankError=planError="";
-  creditError=c.reason?.message || "";
   trackAge(started);
   // The review can record a pending deposit, even though it cannot yet
   // quote an allowance. Eligibility for observation is separate from advice.
@@ -782,7 +784,7 @@ function planPage() {
     .join("");
   const metric = (label, value, style = "") =>
     `<div class="alloc-item ${style}"><span>${esc(label)}</span><b>${!ready ? "On hold" : usd(value)}</b></div>`;
-  const debtTargets = (p.creditFlags || [])
+  const debtTargets = (ready?p.creditFlags || []:[])
     .filter((f) => f.suggestedCents > 0)
     .map((f) => line(f.label, usd(f.suggestedCents)))
     .join("");
@@ -955,7 +957,7 @@ function setBillFields(form) {
   if (form.id === "template") return;
   if (recurrence) form.querySelector("[data-frequency]").hidden = !monthly;
   form.querySelector("[data-monthly-status]").hidden = !monthly;
-  status.closest("label").hidden = status.disabled = monthly;
+  status.closest("label").hidden = status.disabled = monthly || !!form.dataset.creditVersion;
   const unpaid = status.value === "open";
   reflected.closest("label").hidden = reflected.disabled = monthly || (unpaid && !reflected.checked);
   form.querySelector("[data-account-note]").hidden = !account.value || account.value === state.planning.primaryAccountId;
@@ -983,14 +985,15 @@ function showBill(id, candidate = null, creditAccount = null) {
   }
   const b = existing || {
     label: candidate?.merchant?.slice(0,90).toWellFormed() || creditAccount?.label || "",
-    amountCents: candidate?.amountCents,
+    amountCents: candidate?.amountCents ?? creditAccount?.payoffCents,
     priority: "normal",
     status: "open",
     bankMerchant: candidate?.merchant || "",
     bankAccountId:
       candidate?.accountId || state.planning?.primaryAccountId || "",
   };
-  const frequency = existing
+  const payoff=creditAccount?.payoffCents;
+  const frequency = existing || payoff
     ? ""
     : `<label>Frequency<select name="recurrence">${entries({ once: "One time", monthly: "Monthly" }, candidate ? "monthly" : "once")}</select></label><label data-frequency ${candidate ? "" : "hidden"}>Monthly amount<select name="amountMode">${entries({ fixed: "Fixed amount", variable: "Changes each month" }, "fixed")}</select></label>`;
   const accounts = source()==="live" ? (state.accounts||[]).filter(a=>a.id===state.planning.primaryAccountId)
@@ -1006,7 +1009,7 @@ function showBill(id, candidate = null, creditAccount = null) {
       : candidate
         ? "Confirm recurring bill"
         : "Add a bill",
-    `<div data-bill-details>${existing ? evidenceHtml(b) : ""}${creditAccount ? note("Enter the amount currently due and the due date from your creditor’s statement. This links the credit flag to the bill.") : ""}${candidate ? note("Observed about monthly. Last seen " + when(candidate.lastDate) + ". Confirm the due date from your biller.") : ""}${b.templateId ? note("Changes here apply only to this bill. Edit Monthly schedules in Bills to change future bills.") : ""}
+    `<div data-bill-details>${existing ? evidenceHtml(b) : ""}${payoff ? note("Review the written payoff and enter its due date. Saving adds one bill to your cash plan. No payment is sent.") : creditAccount ? note("Enter the amount currently due and the due date from your creditor’s statement. This links the credit flag to the bill.") : ""}${candidate ? note("Observed about monthly. Last seen " + when(candidate.lastDate) + ". Confirm the due date from your biller.") : ""}${b.templateId ? note("Changes here apply only to this bill. Edit Monthly schedules in Bills to change future bills.") : ""}
     <form id="bill" class="form" ${idAttr(existing?.id || "")} data-credit="${esc(creditAccount?.id || b.creditAccountId || "")}"><label>Bill name<input name="label" maxlength="90" value="${esc(b.label)}" required></label><div class="twocol">${moneyField("amount", "Bill amount ($)", b.amountCents)}${dateField("dueDate", "Due date", b.dueDate)}</div>${frequency}<label>Priority<select name="priority">${entries(priorities, b.priority)}</select></label><details class="more"><summary>Bank matching details</summary><label>Merchant as it appears at your bank<input name="merchant" maxlength="160" value="${esc(b.bankMerchant)}"></label><label>Payment account for matching<select name="account">${entries({ "": "Choose an account", ...available }, b.bankAccountId || "")}</select></label></details>
     <p class="small muted" data-account-note hidden>Only bills paid from ${esc(accountName(state.planning.primaryAccountId))} count toward your cash plan and recovery targets. This bill will stay in the register.</p>
     ${variableBillNote}
@@ -1014,6 +1017,14 @@ function showBill(id, candidate = null, creditAccount = null) {
     ${existing ? billRemoval(b) : ""}</div>${existing ? deletionConfirmation(b) : ""}`,
   );
   const form = editor.querySelector("#bill");
+  if(b.creditAccountId?.startsWith('ledger-'))form.elements.account.disabled=true;
+  if(payoff) {
+    form.dataset.creditVersion=state.ledger.version;
+    form.elements.amount.readOnly=true;
+    form.elements.verified.required=true;
+    form.elements.account.disabled=true;
+    form.elements.label.readOnly=true;
+  }
   if (existing) {
     billSnapshots.set(form, existing);
     billSnapshots.set(editor.querySelector("#delete-bill"), existing);
@@ -1062,26 +1073,39 @@ function settingsDialog() {
     previousSettings:structuredClone(p),coachVersion:state.coach?.version??0
   });
 }
+function ledgerConfirm(operation,entry={}) {
+  const choices={
+    example:["Load a practice plan?","Try six fictional scores, two cards and five collections. This won’t change your bills or cash plan.","Load example"],
+    clear:["Clear credit tracker?","Remove your score history, cards, collection entries and timeline for this checking plan. Saved bills stay in Bills. This can’t be undone.","Clear tracker"],
+    remove:["Remove this entry?","This removes one item from the credit tracker. Any bill you added stays in Bills.","Remove entry"]
+  };
+  const [title,body,submit]=choices[operation];
+  const {version=state.ledger.version,source=state.planning.source,checking=state.planning.primaryAccountId,id="",group=""}=entry;
+  openDialog(title,`<form id="ledger-confirm" class="form" data-operation="${operation}" data-group="${esc(group)}" ${idAttr(id)}
+    data-version="${esc(version)}" data-source="${esc(source)}" data-checking="${esc(checking)}">${note(body)}${btns(submit)}</form>`);
+}
 function creditPage() {
-  if (source()==="live") return intro("Credit") + section("Separate from this review",
-    note("The private bank review uses checking, savings and the bills you enter. Add your required debt payments in Bills.") + nav("bills", "Open bills →"));
+  return creditView({state,bank,plan,credit,bills:visibleBills(),ready:planReady(),collections:view==="collections"},coachUI);
+}
+function monitorPage() {
+  if (source()==="live") return creditPage();
   if (!credit)
     return (
       intro("Credit") +
       section(
         "Credit status unavailable",
-        note(creditError || "Try refreshing your workspace.") +
+        note("Try refreshing your workspace.") +
           action("retry", "Try again", "smallbtn secondary"),
       )
     );
   if (!credit.connected)
     return (
-      intro("Credit") +
+      intro("Sample credit monitor",nav("credit","Back to Credit")) +
       `<div class="panels">${section("Connect your credit", note("A separate credit connection can surface past-due accounts and collections. Bank access alone cannot show a credit report.") + '<p class="availability">Live enrollment awaits provider approval.</p>')}${section("Try credit monitoring", note("Explore a fictional credit file, turn on alerts and see how a verified debt can enter a plan.") + action("credit-demo", "Explore sample credit", "smallbtn secondary"))}</div>`
     );
   const demo = credit.mode === "demo",
     accounts = credit.accounts || [],
-    flags = credit.flags || [];
+    flags = isSample() && plan?.creditFlags?.length ? plan.creditFlags : credit.flags || [];
   const accountsList = list(
     accounts.map((a) => {
       const flag = flags.find((f) => f.accountId === a.id);
@@ -1095,7 +1119,7 @@ function creditPage() {
           "quiet",
           idAttr(a.id),
         );
-        if (flag?.status === "verified")
+        if (flag?.status === "verified" || flag?.status==="possible_payment")
           controls += action(
             "credit-sent",
             "I sent a payment",
@@ -1105,10 +1129,11 @@ function creditPage() {
       } else if (
         a.status === "past_due" &&
         source() &&
-        isSample() === demo &&
-        !visibleBills().some((b) => b.creditAccountId === a.id)
+        isSample() === demo
       ) {
-        controls = action(
+        const linked=visibleBills().filter(b=>b.creditAccountId===a.id).at(-1);
+        if(linked) controls=action("bill","Review linked bill","quiet",idAttr(linked.id));
+        if(!linked || plan?.creditHoldReasons?.some(r=>r.includes(a.label))) controls += action(
           "credit-bill",
           "Link a statement bill",
           "quiet",
@@ -1126,14 +1151,14 @@ function creditPage() {
     ),
     "No new credit changes.",
   );
-  const extras = (plan?.creditFlags || [])
+  const extras = (planReady()?plan?.creditFlags || []:[])
     .filter((f) => f.suggestedCents > 0)
     .map((f) => line(f.label, usd(f.suggestedCents)))
     .join("");
   return (
     intro(
       demo ? "Sample credit file" : "Credit file",
-      action("credit-refresh", "Refresh credit", "smallbtn secondary"),
+      nav("credit","Back to Credit")+action("credit-refresh", "Refresh credit", "smallbtn secondary"),
     ) +
     `<div class="panels"><div class="stack">${section("Reported accounts", note((credit.provider || "Credit provider") + " · As of " + when(credit.asOf) + (demo ? " · All accounts and changes here are fictional." : "")) + accountsList)}${extras ? section("Suggested extra payments", extras) : ""}</div><div class="stack">${section("Credit alerts", alerts + action("credit-alerts", credit.alertsEnabled ? "Turn alerts off" : "Turn alerts on", "quiet foot-action"))}${demo ? section("Try a credit change", note("Simulate a new report and check which accounts need attention.") + action("credit-update", "Show sample update", "smallbtn secondary")) : ""}${section("Credit access", note("You control this connection separately from your bank.") + action("credit-disconnect", "Disconnect credit", "quiet danger"))}</div></div>`
   );
@@ -1516,6 +1541,8 @@ function render() {
       spending: () => spendingPage(bank,bankError,spendingContext()),
       activity: txPage,
       credit: creditPage,
+      collections: creditPage,
+      monitor: monitorPage,
       accounts: accountsPage,
     }[view](),
   );
@@ -1959,6 +1986,22 @@ const commands = {
       plan?.paycheckHold || (plan?.paydayReview ? "Review the latest deposit in Payday manager." :
       plan?.issues?.[0] || plan?.creditHoldReasons?.[0] || "Check the full cash plan before spending."));
   },
+  "ledger-edit": b=>{
+    const {title,body}=ledgerEditor(b.dataset.kind,b.dataset.id||"",state,creditDay(state),coachUI);
+    openDialog(title,body);
+    wireLedgerEditor(editor);
+  },
+  "ledger-remove": b=>ledgerConfirm("remove",b.dataset),
+  "ledger-clear": ()=>ledgerConfirm("clear"),
+  "ledger-example": ()=>ledgerConfirm("example"),
+  "ledger-bill": b=>{
+    const {ranked}=creditSummary(state.ledger,creditDay(state),{
+      bills:visibleBills(),bank,checking:state.planning.primaryAccountId,now:Date.now()});
+    const first=ranked[0];
+    if(!planReady() || !first || first.id!==b.dataset.id || first.payoffCents>payoffRoom(plan))
+      return announce("Review your updated plan before adding a payoff.");
+    showBill(null,null,{...first,id:billKey(first.id)});
+  },
   "credit-bill": (b) => {
     const a = credit.accounts.find((a) => a.id === b.dataset.id);
     if (a) showBill(null, null, a);
@@ -2090,6 +2133,20 @@ async function saveForm(form) {
     yes = (k) => data.has(k),
     id = form.dataset.id;
   switch (form.id) {
+    case "credit-entry": {
+      const payload=ledgerFields(form);
+      await mutate("credit-plan",payload,payload.status==="sent"?
+        "Tracker updated. Check the payment in Bills to protect cash in transit.":
+        "Tracker saved. Your cash plan is unchanged.");
+      break;
+    }
+    case "ledger-confirm": {
+      const {source,checking,version,group,operation}=form.dataset;
+      const payload={source,checking,version:Number(version),action:operation,confirmed:true};
+      if(operation==="remove")Object.assign(payload,{group,id});
+      await mutate("credit-plan",payload,operation==="example"?"Fictional example loaded.":"Credit tracker updated.");
+      break;
+    }
     case "saving-goal":
     case "reserve-targets": {
       const payload=goalFields(form,cents,form.dataset.remove==="yes");
@@ -2271,18 +2328,19 @@ async function saveForm(form) {
         dueDate: get("dueDate"),
         priority: get("priority"),
         provider: old?.provider || "portal",
-        status: monthly ? "open" : get("status"),
+        status: monthly || form.dataset.creditVersion ? "open" : get("status"),
         reflected: monthly ? false : yes("reflected"),
         verified: yes("verified"),
         bankSource: source(),
         bankMerchant: get("merchant"),
         bankAccountId:
-          get("account") || state.planning.primaryAccountId || null,
+          get("account") || (old?.creditAccountId?.startsWith("ledger-") && old.bankAccountId) || state.planning.primaryAccountId || null,
         ...(form.dataset.credit
           ? { creditAccountId: form.dataset.credit }
           : {}),
       };
       if (old) Object.assign(bill, {id, expected:old});
+      if(form.dataset.creditVersion)bill.creditVersion=Number(form.dataset.creditVersion);
       if (monthly) {
         bill.recurrence = "monthly";
         bill.amountMode = get("amountMode");
@@ -2445,6 +2503,10 @@ document.addEventListener("submit", (e) => {
     errNode = f.querySelector("[data-form-error]");
   if (errNode) errNode.textContent = "";
   guard(f.querySelector('button[type="submit"]'), () => saveForm(f), f);
+});
+document.addEventListener("input", (e) => {
+  if(e.target.id==="cr-percent" && state?.ledger)
+    document.getElementById("cr-reductions").innerHTML=targetResult(state.ledger.cards,e.target.value,coachUI);
 });
 document.addEventListener("change", (e) => {
   const f = e.target.form;

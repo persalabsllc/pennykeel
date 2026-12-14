@@ -17,7 +17,7 @@ const paths = {
   settings:'M4 7h7m5 0h4M4 17h3m5 0h8M11 5h5v4h-5Zm-4 10h5v4H7Z',
   arrow:'M12 20V4m-7 7 7-7 7 7',next:'m9 6 6 6-6 6',check:'M4 12l5 5 11-11',
   sparkle:'M10 4q0 8-8 9 8 1 8 9 1-8 9-9-8-1-9-9Zm9-2v6m-3-3h6',
-  refresh:'M4 7v5h5M4 12a8 8 0 1 1 2 6',
+  refresh:'M3 5v6h6M3 11a9 9 0 1 1 2.5 7',
   signout:'M9 4H4v16h5m6-13 5 5-5 5m-6-5h11',
 };
 export const icon=(key,size=22)=>`<svg class="pk-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[key]}"/></svg>`;
@@ -25,7 +25,7 @@ export const orb=`<span class="pk-orb" aria-hidden="true"><svg width="62%" heigh
 export const logo=`<span class="pk-logo" aria-hidden="true"><svg width="29" height="29" viewBox="0 0 32 32" fill="white"><path d="M15 3Q13 13 4 20H15Z"/><path d="M17 8Q20 16 27 20H17Z" opacity=".81"/><path d="M3 22H29L24 26H8Z"/></svg></span>`;
 export function dock(view,views) {
   const active=({activity:'budget',details:'budget',spending:'budget',forecast:'budget',payday:'budget',roadmap:'budget',outlook:'budget',
-    autopay:'bills',pilot:'more',accounts:'more',credit:'more',privacy:'more'})[view]||view;
+    autopay:'bills',pilot:'more',accounts:'more',credit:'more',collections:'more',monitor:'more',privacy:'more'})[view]||view;
   return `<nav class="pk-tabs" aria-label="Planner views">${['plan','bills','penney','budget','more'].map(k=>
     `<button type="button" data-action="nav" data-view="${k}" ${active===k?'aria-current="page"':''}>
       ${k==='penney'?orb:icon(k,23)}<span>${views[k]}</span></button>`).join('')}</nav>`;
@@ -50,8 +50,17 @@ export const sunset=`<svg class="pk-sunset" viewBox="0 0 400 200" preserveAspect
 <g transform="translate(259 57)"><path d="M25 4V67H-3Q18 46 25 4Z" fill="#fff"/><path d="M29 19Q32 47 54 67H29Z" fill="#bcf2ff"/><path d="M-9 70H61L50 78H2Z" fill="#e8fdff"/><path fill="#ffc590" d="M25 2v9L8 7Z"/></g>
 <path d="M242 43q7 0 10 5 3-6 10-7m-40 15q4-1 8 3 2-5 7-6" stroke="#e8fcff" opacity=".9" fill="none" stroke-width="1.7" stroke-linecap="round"/></svg>`;
 
-const link=(to,contents,cls='')=>`<button type="button" data-action="nav" data-view="${to}" class="${cls}">${contents}</button>`;
 const chip=(type,color)=>`<span class="pk-tile pk-${color}">${icon(type,20)}</span>`;
+const shortcuts=[
+  ['credit','card','blue','Credit','Score &amp; collections'],
+  ['roadmap','target','purple','Goals &amp; savings','Track your progress'],
+  ['outlook','trend','teal','Breathing room','30, 60 &amp; 90 days'],
+  ['details','list','amber','Full cash plan','Bills &amp; reserves']
+].map(([to,shape,tone,label,note])=>`
+  <button type="button" data-action="nav" data-view="${to}" aria-labelledby="pk-go-${to}" aria-describedby="pk-note-${to}">
+    ${chip(shape,tone)}<span id="pk-go-${to}">${label}</span><small id="pk-note-${to}">${note}</small>
+  </button>`).join('');
+
 function row({to,action='nav',attrs='',shape,tone='blue',label,note='',value=''}) {
   return `<button type="button" class="pk-row" data-action="${action}" ${to?'data-view="'+to+'"':''} ${attrs}>
     ${chip(shape,tone)}<span class="pk-rowtext"><b>${label}</b>${note?'<small>'+note+'</small>':''}</span>${value?'<b class="pk-rowvalue">'+value+'</b>':''}${icon('next',16)}</button>`;
@@ -61,9 +70,10 @@ export function morePage(state,ui) {
   const mode=state.analyst?.mode;
   const sample=ui.demo;
   const group=(heading,items)=>`<section><h2>${heading}</h2><div class="pk-group">${items.filter(Boolean).map(row).join('')}</div></section>`;
-  const fold=(heading,items)=>`<details class="pk-fold"><summary>${heading}</summary><div class="pk-group">${items.map(row).join('')}</div></details>`;
+  const fold=(heading,items)=>`<details class="pk-fold"><summary>${heading}${icon('next',16)}</summary><div class="pk-group">${items.map(row).join('')}</div></details>`;
   return `<div class="pk-more"><h1>More</h1><div class="pk-more-grid"><div>${group('Money',[
     {to:'payday',shape:'calendar',tone:'teal',label:'Payday manager',note:'Expected pay, deposits and history'},
+    {to:'credit',shape:'card',tone:'blue',label:'Credit',note:'Score, collections and payoff plan'},
     {to:'roadmap',shape:'target',tone:'purple',label:'Goals &amp; savings',note:'Plan a purchase or build your reserves'},
     {to:'activity',shape:'list',label:'Transactions',note:'Search bank activity'},
     {to:'spending',shape:'budget',tone:'amber',label:'Spending',note:'Categories and subscriptions'}
@@ -75,8 +85,7 @@ export function morePage(state,ui) {
     mode&&{to:'privacy',shape:'lock',tone:'purple',label:'AI privacy',note:esc({remember:'Allow when I ask',ask:'Ask each time',off:'Off'}[mode])},
     state.planning?.confirmed&&{action:'coach',attrs:'data-tab="about"',shape:'user',label:sample?'Practice budget':'About me',note:sample?'Practice with pay and essentials':'Name, tone, income and essentials'},
     {action:'settings',shape:'settings',label:'Plan settings',note:'Goals, payday and cushion'},
-    {to:'accounts',shape:'bank',tone:'teal',label:'Accounts & security',note:'Bank connections, contact info and sign-in'},
-    {to:'credit',shape:'card',tone:'purple',label:'Credit'}
+    {to:'accounts',shape:'bank',tone:'teal',label:'Accounts & security',note:'Bank connections, contact info and sign-in'}
   ])}${fold('Review & payment practice',[
     {to:'pilot',shape:'review',label:'60-day review'},
     {to:'autopay',shape:'payment',tone:'purple',label:'Payment practice',note:'Fictional payments only'}
@@ -130,7 +139,7 @@ function checkIn(p,bank,report,task,due,today,{usd,when}) {
       due.length+' bills are '+(overdue?'due or past due':'due today');
     const amountText=covered?'Your plan has '+usd(amount)+' set aside.':
       'They total '+usd(amount)+'. Let’s check what’s covered first.';
-    return {text:intro+title+'. '+(covered?amountText+' Check for payments already in progress.':due.length===1?'Let’s check if the '+usd(amount)+' is covered.':amountText),
+    return {text:intro+title+'. '+(covered?amountText+' Check for pending payments.':due.length===1?'Let’s check if the '+usd(amount)+' is covered.':amountText),
       label:due.length===1?'Review bill':due.length===2?'Review both bills':'Review '+due.length+' bills',due:true};
   }
   if(posted)return {text:intro+(p.shortfallCents?'We still have a '+usd(p.shortfallCents)+' gap after protecting bills, essentials and your cushion.':
@@ -204,34 +213,39 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
   const detail=waiting?'accounts':review||setPayday?'payday':credit?'credit':'details';
   const mainAction=focus && (focus.to?nav(focus.to,focus.label,'pk-query pk-priority'):
     action(focus.due?'due-now':'bill',focus.label,'pk-query pk-priority',focus.billId?'data-id="'+esc(focus.billId)+'"':''));
-  const card=`${link(ready?'budget':detail,`${sunset}<span class="pk-label">Safe to spend</span>
+  const showChecking=ready && Number.isSafeInteger(p.availableCents);
+  const stamp=p.observedAt?(waiting?'Last ':'Updated ')+esc(when(p.observedAt,
+    {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):'No balance yet';
+  const card=`<button type="button" data-action="nav" data-view="${ready?'budget':detail}" class="pk-cash">
+      ${sunset}<span class="pk-label">Safe to spend ${icon('next',16)}</span>
       <strong class="pk-money pk-${amountSize}">${esc(amount)}</strong>
       <span class="pk-period">${esc(date)}</span>
-      <span class="pk-cardbase"><b>${ready?'See breakdown':'Take a look'} ${icon('next',14)}</b>
-      <span>${p.observedAt?(waiting?'Last ':'Updated ')+esc(when(p.observedAt,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):'No balance yet'}</span></span>`,'pk-cash')}`;
+      <span class="pk-cardbase">${showChecking?
+        `<span>Checking <b>${usd(p.availableCents)}</b></span><span class="sr-only">See breakdown</span>`:
+        `<b>${ready?'See breakdown':'Take a look'}</b>`}
+      <span>${stamp}</span></span></button>`;
+  const briefing=ready && canBrief?`<button type="button" data-action="analyst" class="pk-brief" aria-haspopup="dialog">My briefing ${icon('next',14)}</button>`:'';
+  const queries=focus?'':
+    waiting?nav('payday','Payday manager','pk-query')+nav('bills','Show my bills','pk-query'):
+    setPayday?nav('payday','Set next payday','pk-query pk-priority')+nav('activity','See deposits','pk-query'):
+    setCosts?action('settings','Set living costs','pk-query pk-priority'):
+    credit?nav('credit','Review credit','pk-query pk-priority'):
+    review?nav('payday','Review payday','pk-query pk-priority')+nav('bills','Show my bills','pk-query'):
+    (ready?['Can I spend $40?', 'Any bills due?']:['What needs attention?', 'Show my bills']).map(q=>action('ask',q,'pk-query')).join('');
   const prompt=`<section class="pk-prompt">
-      <div class="pk-prompthd">${orb}<h2>Penney</h2>${canBrief?`<button type="button" data-action="analyst" class="pk-brief" aria-haspopup="dialog">${icon('sparkle',16)}My briefing</button>`:''}</div>
+      <div class="pk-prompthd"><div class="pk-penney">${orb}<h2>Penney</h2>${briefing}</div>${mainAction||''}</div>
       ${tip?`<p>${esc(tip)}</p>`:''}
       <form id="ask-penney" class="pk-ask"><input type="text" aria-label="Ask Penney" placeholder="Ask Penney…" maxlength="320" name="question" enterkeyhint="send" autocomplete="off"><button type="submit" aria-label="Ask Penney">${icon('arrow',23)}</button></form>
-      <div class="pk-queries">${waiting?nav('payday','Payday manager','pk-query')+nav('bills','Show my bills','pk-query'):
-        focus?mainAction+action('ask','What can I spend?','pk-query'):
-        setPayday?nav('payday','Set next payday','pk-query pk-priority')+nav('activity','See deposits','pk-query'):
-        setCosts?action('settings','Set living costs','pk-query pk-priority'):
-        credit?nav('credit','Review credit','pk-query pk-priority'):
-        review?nav('payday','Review payday','pk-query pk-priority')+nav('bills','Show my bills','pk-query'):
-        (ready?['Can I spend $40?', 'Any bills due?']:['What needs attention?', 'Show my bills']).map(q=>action('ask',q,'pk-query')).join('')}</div></section>`;
+      ${queries?`<div class="pk-queries">${queries}</div>`:''}</section>`;
   const upcoming=focus?.due ? (task?billRow:'')+payRow:review?payRow+billRow:billRow+payRow;
-  return `<div class="pk-today"><div class="pk-greeting"><span>${esc(day)}</span><h1>${esc(title)}</h1></div>
+  return `<div class="pk-today"><div class="pk-greeting"${me?.nickname?' data-named':''}><div><span>${esc(day)}</span><h1>${esc(title)}</h1></div>
+    <span class="pk-sync">${icon('refresh',16)}${action('sync','Check now')}</span></div>
     <div class="pk-dashboard"><div class="pk-focus">
     ${focus||checking&&!waiting?prompt+card:card+prompt}</div><div class="pk-upcoming">
       <div class="pk-section"><h2>Up next</h2>${nav('bills','All bills')}</div>
       <div class="pk-group">${updating?row({to:'payday',shape:'calendar',tone:'teal',label:'Payday manager',
         note:expected?'Saved payday · '+esc(whenPaid):'Review your pay schedule'}):
         waiting?row({to:'accounts',shape:'bank',tone:'amber',label:'Check your connection',note:'View bank status in Accounts'}):upcoming}</div>
-      <div class="pk-planning">
-        ${link('outlook',chip('trend','blue')+'<span>Breathing room</span>')}
-        ${link('roadmap',chip('target','purple')+'<span>Goals &amp; savings</span>')}
-      </div>
-      <div class="pk-footer">${nav('details','Full cash plan')}${action('sync','Check now')}</div>
+      <section class="pk-tools" aria-label="Plan ahead"><h2>Plan ahead</h2><div class="pk-planning">${shortcuts}</div></section>
     </div></div></div>`;
 }

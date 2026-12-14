@@ -11,13 +11,17 @@
   overflow-wrap:anywhere;
 }
 .bp-card {
+  --bp-inset:1.12rem;
   min-width:0;
   background:#fff;
-  padding:1.12rem;
+  padding:var(--bp-inset);
   border-radius:1.65rem;
   border:1px solid #ffffffc9;
   box-shadow:0 7px 24px #254f9710,0 1px 4px #254f970a;
 }
+.bp-stack {min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:inherit;}
+.bp-layout .pd-month {padding:var(--bp-inset,1.12rem);padding-bottom:.56rem;}
+.bp-layout .pd-month summary {display:flex;align-items:center;gap:.5rem;font-size:.9rem;font-weight:600;color:var(--bp-blue);cursor:pointer;}
 .bp-layout h2 {
   font:700 1.19rem/1.24 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;
   letter-spacing:-.032em;
@@ -41,7 +45,7 @@
   flex-wrap:wrap;
 }
 .bp-top {margin:-.46rem 0 .35rem;}
-.bp-layout .bp-top .bp-link::after,.bp-row::after,.bp-part summary::after {
+.bp-layout .bp-top .bp-link::after,.bp-row::after,.bp-part summary::after,.bp-outlook summary::after,.bp-layout .pd-month summary::after,.bp-quick button::after {
   content:"";
   display:inline-block;
   flex:none;
@@ -57,28 +61,57 @@
   font-size:.84rem;
   line-height:1.45;
 }
-.bp-checking {
-  background:radial-gradient(ellipse 95% 220px at 100% 0%,#deebff 0%,#f2f7ff66 68%,transparent),white;
-  padding-bottom:.65rem;
+.bp-checking {padding-bottom:.7rem;}
+.bp-today {
+  margin:calc(-1 * var(--bp-inset) - 1px);
+  margin-bottom:.95rem;
+  padding:1.22rem var(--bp-inset);
+  color:white;
+  background:radial-gradient(ellipse at 115% 0%,#4568ec,transparent 70%),linear-gradient(120deg,#122765,#1949c4);
+  border-radius:1.65rem 1.65rem 0 0;
+  container-type:inline-size;
 }
-.bp-checking .bp-amount {
+.bp-totals {
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:.85rem;
+}
+.bp-totals>div {max-width:100%;}
+.bp-totals h2 {color:#eff6ff;font-size:.88rem;letter-spacing:-.01em;font-weight:580;}
+.bp-totals span {color:#d8eaff;font-size:.8rem;}
+.bp-totals strong {
   display:block;
-  font-size:clamp(1.8rem,7.5vw,2.42rem);
+  font-size:clamp(1.52rem,8.7cqw,2.3rem);
   font-weight:730;
-  letter-spacing:-.055em;
+  letter-spacing:-.045em;
   line-height:1.13;
-  margin-bottom:.23rem;
+  margin:.18rem 0 .08rem;
 }
+.bp-long strong {font-size:clamp(1.25rem,5.8cqw,1.76rem);}
+.bp-totals .bp-amount {font-weight:600;color:#edf5ff;}
+.bp-totals:not(.bp-long) .bp-amount {font-size:clamp(1.32rem,7cqw,1.95rem);line-height:1.35;}
+.bp-quick {display:flex;justify-content:space-between;flex-wrap:wrap;gap:.15rem .6rem;border-top:1px solid var(--bp-rule);padding-top:.3rem;}
+.bp-quick button:first-child {color:#5631c5;}
 .bp-outlook {
   margin:.85rem 0 .72rem;
-  background:linear-gradient(125deg,#edf4ff,#f2f0ff);
-  border-radius:1.1rem;
+  background:#f0f5ff;
+  border-radius:1rem;
   padding:.7rem .86rem .08rem;
   font-size:.94rem;
 }
+.bp-outlook summary {display:flex;gap:.55rem;align-items:center;min-height:46px;padding:.45rem .8rem;color:#163e89;cursor:pointer;list-style:none;}
+.bp-outlook summary b {margin-left:auto;text-align:right;}
+details.bp-outlook {padding:0 .8rem;}
+details.bp-outlook summary {margin-inline:-.8rem;border-radius:inherit;}
+.bp-outlook summary::after,.bp-layout .pd-month summary::after {transform:rotate(135deg);margin-left:.1rem;}
+.bp-outlook[open] summary::after,.bp-layout .pd-month details[open] summary::after {transform:rotate(-45deg);}
+.bp-outlook summary::-webkit-details-marker,.bp-layout .pd-month summary::-webkit-details-marker {display:none;}
+.bp-outlook svg {color:var(--bp-blue);}
 .bp-outlook>.bp-line:first-child {padding-top:0;}
 .bp-outlook>.bp-note {margin-top:.25rem;}
-.bp-checking>.bp-note+.bp-note {margin-top:.35rem;}
+.bp-checking>.bp-note {font-size:.8rem;}
 .fc-inputs input[type="date"] {display:block;max-width:100%;appearance:none;}
 .bp-gap,.bp-status {
   font-size:.88rem;
@@ -96,7 +129,9 @@
 .bp-essentials {--bp-tint:#19b6b1}
 .bp-cushion {--bp-tint:#6951fa}
 .bp-later {--bp-tint:#ffad35}
+.bp-debt {--bp-tint:#e56084}
 .bp-extras {--bp-tint:#20bc66}
+.bp-extras summary b {color:#006148;}
 .bp-strip {
   display:flex;
   overflow:hidden;
@@ -214,29 +249,33 @@
   text-align:left;
   background:none;
   width:100%;
-  padding:.8rem 0;
+  padding:.8rem 0 .8rem 1.83rem;
   min-height:46px;
   border:0;
 }
 .bp-layout .bp-row::after {color:#7990b1;}
-.bp-layout .bp-row + .bp-row {border-top:1px solid var(--bp-rule);}
+.bp-links,.bp-hold:has(+ .bp-links) {grid-column:1/-1;}
 .bp-links {padding-bottom:.45rem;}
+.bp-links>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:0 1.5rem;}
+.bp-links>div>div {display:flex;align-items:center;min-width:0;border-top:1px solid var(--bp-rule);}
+.bp-links .pk-icon {color:var(--bp-blue);margin-right:-19px;pointer-events:none;}
 .bp-links h2,.bp-hold h2 {margin-bottom:.55rem;}
 .fc .fc-summary b {font-family:inherit;font-weight:700;}
 .fc .fc-key span:first-child::before {border-color:#0067ef;}
 .fc .fc-area polyline {stroke:#0067ef;}
 .fc .fc-day input {accent-color:#0067ef;}
 @media (max-width:380px) {
-  .bp-card {padding-inline:.96rem;}
+  .bp-card {--bp-inset:.96rem;}
   .bp-part summary {font-size:.89rem;gap:.44rem;}
+  .bp-outlook summary {font-size:.86rem;gap:.4rem;}
   .bp-switch button {font-size:.78rem;}
   .bp-pair div {flex-basis:6.8rem;}
   .bp-layout .bp-link {font-size:.83rem;}
   .bp-month {gap:.7rem;}
 }
-@media (min-width:820px) {
+@container pk-main (width >= 46rem) {
   .bp-layout {grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:1.2rem;}
-  .bp-card {padding:1.4rem;}
+  .bp-card,.bp-layout .pd-month {--bp-inset:1.4rem;}
   .bp-checking,.bp-links {padding-bottom:1rem;}
 }
 @media(prefers-reduced-motion:no-preference) {
@@ -280,7 +319,10 @@
   .spending .sp-row b,.spending .sp-charges strong {margin-left:auto;white-space:normal;text-align:right;}
 }
 @container pk-main (width < 17rem) {
-  .bp-card {padding-inline:14px;border-radius:24px}
+  .bp-card {--bp-inset:14px;border-radius:24px}
+  .bp-today {border-radius:24px 24px 0 0}
+  .bp-outlook summary {flex-wrap:wrap;}
+  .bp-outlook summary svg {display:none;}
   .bp-month {flex-wrap:wrap;gap:12px}
   .bp-month>div:last-child {flex:1 1 7rem}
   .bp-part summary {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px}

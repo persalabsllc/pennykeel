@@ -13,6 +13,7 @@ import {spendingAnswer,billWindow} from './spending-chat.mjs';
 import {outlookData} from './outlook.mjs';
 import {purchaseCalendar} from './forecast.mjs';
 import {address} from './coach-voice.mjs';
+import {creditDay,creditSummary,payoffRoom} from './credit-plan.mjs';
 
 const money = new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
 const usd = n => Number.isSafeInteger(n) ? money.format(n/100) : 'unavailable';
@@ -25,6 +26,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const reply = (text,view,cta,extra) => ({text,view,cta,...extra});
 const budget = (text,extra) => reply(text,'budget','View budget',extra);
 const prompts = {timeline:'How long to save $10,000?',half:'What if I save $500 a month?',year:'What about 12 months?',otherTime:'What about 24 months?',
+  score:'How can I improve my credit score?',cards:'What’s my card utilization?',collections:'Which collection should I pay off first?',
   monthlyPay:'Estimate my income next month',assumptions:'What are you assuming?',weekend:'What can I spend this weekend?',savings:'How much should I save?',outlook:'Will I be better off next month?',priorities:'What should I protect first?',goal:'Help me set a savings goal',
   noPay:'What if there are no deposits?',math:'Show the math',onTime:'What if it’s on time?',spend:'What can I spend?',bills:'Any bills due?',pay:'When is payday?',late:'What if pay is late?',
   food:'Gas and groceries?',buy:'Can I spend $40?',explain:'Show the math',month:'What about last month?',dining:'Dining this month?',today:'How am I doing?'};
@@ -50,6 +52,71 @@ function planHold({plan:p,bank,state,ready}) {
   if(ready===false || p.status!=='ready' || p.issues?.length || !p.forecast?.days?.length || !state.planning.confirmed || !Number.isSafeInteger(p.safeToSpendCents) || p.safeToSpendCents<0)
     return reply(p.issues?.[0] || 'Let’s finish your plan before we talk about extra spending.','details','Review plan');
   return null;
+}
+
+// Keep the privacy filter broader than the intents. A question about a
+// card bill should still use bill evidence, without sharing its nickname.
+const mentions=(q,row)=>row.label && (' '+q+' ').includes(' '+norm(row.label)+' ');
+function privateCredit(q,ledger) {
+  if(/\b(?:credit|scores?|fico\d*|vantage(?:score)?\d*|equifax|transunion|experian|collections?|collectors?|creditors?|utili[zs]ation|charge offs?)\b/.test(q))return true;
+  return [ledger?.collections,ledger?.cards].some(rows=>rows?.some(row=>mentions(q,row)));
+}
+
+function creditQuestion(q,prior,ledger) {
+  if(/\b(?:clear|cleared|posted|reversed|returned|pending|go through|come out|when is .+ due|did (?:i|we) pay|bills? due)\b/.test(q))return;
+  if(/\b(?:collections?|collectors?)\b/.test(q) || ledger?.collections?.some(row=>mentions(q,row)) &&
+    /\b(?:priority|first|why|what about|how about|pay off|payoff|settle|should i pay|rank)\b/.test(q))return 'collections';
+  if(/\b(?:utili[zs]ation|card balances?|credit limits?|how much (?:of )?(?:my |our )?credit (?:am i|are we) using)\b/.test(q))return 'cards';
+  if(/\b(?:credit (?:scores?|reports?|rating|health|history)|fico\d*|vantagescore\d*|(?:my|our) scores?|(?:build|fix|improve|raise|boost|repair|rebuild|check|track|help) (?:my |our )?credit)\b/.test(q) ||
+     /\b(?:my|our) credit(?: doing)?$/.test(q))return 'score';
+  if(prior?.credit && /^(?:why|why that one|what about that one|how long|how many points|how do i improve it|will that help|show the math|explain|(?:what about |how about )?\d+(?: points)?)$/.test(q))return prior.credit;
+}
+
+function creditAnswer(c,q,topic,held) {
+  const {planning,ledger}=c.state;
+  const collections=topic==='collections';
+  const show=(text,note)=>reply((c.source==='live'?'':'Practice only. ')+text,collections?'collections':'credit',collections?'View collections':'Open Credit',{
+    context:{credit:topic},note,next:['score','cards','collections'].filter(key=>key!==topic).concat('bills')});
+  if(!planning?.confirmed || !planning.primaryAccountId || c.source!==planning.source ||
+    c.plan?.source!==c.source || c.bank?.source!==c.source || c.bank?.payday?.accountId!==planning.primaryAccountId)
+    return held || reply('Check the selected account before opening credit records.','accounts','View accounts');
+  if(!ledger)return show('Open Credit to start tracking your own scores, card balances and collections.');
+  // The user’s saved observations can still be read during a refresh.
+  // Never quote a collector or payoff until we can also check for debits.
+  if(collections && (held || c.plan.shortfallCents>0 || c.plan.goalFunding?.gapCents>0))
+    return show(held?'Review the cash plan before choosing a collection. You can still check your records in Credit.':
+      'There’s a shortfall in the cash plan. Protect essentials, required payments and goals before considering a collection.');
+  const today=c.plan.forecast?.days?.[0]?.date || creditDay(c.state);
+  const s=creditSummary(ledger,today,{bills:c.bills,bank:c.bank,checking:planning.primaryAccountId,now:Date.now()});
+  const use=s.utilization==null?'Add a card balance and limit to track utilization.':
+    'Your saved balances use '+s.utilization+'% of the combined limits on the cards you entered.';
+  if(topic==='cards')return show(use+(s.limit?' That’s '+usd(s.balance)+' out of '+usd(s.limit)+'.':''),
+    'Lower balances relative to your limits can help. You don’t need to carry a balance to build credit.');
+  if(topic==='score'){
+    const change=s.delta==null?'':s.delta===0?' That matches your previous entry for this model and bureau.':
+      ' That’s '+(s.delta>0?'up ':'down ')+Math.abs(s.delta)+' point'+(Math.abs(s.delta)===1?'':'s')+' from the previous entry for this model and bureau.';
+    const latest=s.score?'You recorded '+s.score.value+' for '+s.scoreLabel+' on '+billDate.format(new Date(s.score.date))+'.'+change:
+      'Add a dated score in Credit to track changes from the same model and bureau.';
+    return show(latest+' '+use,'Keep minimum payments on time, lower card balances and check reports for errors. I can’t predict a point change.');
+  }
+  const excluded=[...s.review,...s.sent,...s.resolved].find(row=>mentions(q,row));
+  if(excluded)return show(excluded.label+' is outside the payoff order. '+excluded.reason);
+  if(!s.ranked.length)return show(s.review.length?'No collection is ready to rank. Review the creditor, debt age, dispute status and written payoff terms in Credit.':
+    s.sent.length?'Check the payments marked sent with the bank and collector before considering another payment.':
+    s.resolved.length?'Your tracked collections are marked resolved. Check your reports for updates.':
+    'Add a collection and verify its written payoff terms to build a priority list.');
+  const note='This scenario reserves no cash and can’t predict a score change. Protect essentials and minimums first.';
+  if(/\b(?:total|all of them|all my collections|how long)\b/.test(q)) {
+    const time=s.months?' At '+usd(s.monthlyCents)+' a month, that would take '+s.months+' month'+(s.months===1?'':'s')+'.':'';
+    return show('Your ranked payoffs total '+usd(s.total)+'.'+time+' Review and recheck written amounts before paying.',note);
+  }
+  const index=Math.max(0,s.ranked.findIndex(row=>mentions(q,row)));
+  const target=s.ranked[index], place=index?'#'+(index+1):'first';
+  const pace=target.months?' At '+usd(s.monthlyCents)+' a month, the plan reaches this payoff in month '+target.months+'.':'';
+  const gap=target.payoffCents-payoffRoom(c.plan);
+  const warning=index===0 && gap>0 && Number.isSafeInteger(c.plan.monthlyFunRemainingCents)?
+    ' The full payoff is '+usd(gap)+' above what today’s plan can spare.':'';
+  return show(target.label+' ranks '+place+' in your collection plan at '+usd(target.payoffCents)+'. '+target.reason+pace+warning,note);
 }
 
 // A saved form is a record, never evidence of a posted deposit. On a hold
@@ -281,6 +348,8 @@ function resolveQuestion(question,c,prior,intent,analysis) {
       ' I calculate the numbers here.':'Your questions stay in this tab. Chat sharing and OpenAI briefings have separate controls.','privacy','AI privacy');
   const offline=bankHold(c);
   const held=offline || planHold(c);
+  const credit=creditQuestion(q,prior,c.state.ledger);
+  if(credit)return creditAnswer(c,q,credit,held);
   const timeline=savingsTime(raw,c,prior.timeline,held);
   if(timeline)return timeline;
   if(offline)return recordedPay(c,q,offline) || offline;
@@ -448,7 +517,7 @@ function conversation(c) {
   const held=bankHold(c)||planHold(c);
   const scope=JSON.stringify([c.key,c.source,c.state.planning?.primaryAccountId,c.state.planning?.savingsAccountIds,
     c.state.analyst?.chatEnabled,c.state.analyst?.planChatEnabled]);
-  const marker=JSON.stringify([scope,c.state.coach?.version,c.state.profile?.nextPayday,
+  const marker=JSON.stringify([scope,c.state.coach?.version,c.state.ledger?.version,c.state.profile?.nextPayday,
     !!c.askAI,c.plan?.asOf,c.plan?.observedAt,c.plan?.transactionsSyncedAt,held?.text,c.canBrief]);
   if(!session || session.marker!==marker || session.plan!==c.plan || session.bank!==c.bank){
     const local=c.key && session?.scope===scope?refreshTurns(session,c,held):{turns:[]};
@@ -477,7 +546,9 @@ export async function submitQuestion(question,getContext,typed=true) {
   if(!typed || !c.askAI || active.held)return askPenney(q,c);
   const {turns}=active;
   const prior=turns.at(-1)?.answer.context;
-  if(isTimeline(q,prior?.timeline))return askPenney(q,c);
+  const normalized=norm(q);
+  if(isTimeline(q,prior?.timeline) || privateCredit(normalized,c.state.ledger) || prior?.credit || creditQuestion(normalized,prior,c.state.ledger))
+    return askPenney(q,c);
   const history=turns.filter(t=>t.shared).slice(-2).map(t=>t.q);
   const turn={q,answer:{text:'Let me check…',next:[],pending:true}};
   active.pending=true;
@@ -569,7 +640,7 @@ function choices(c,turns,held) {
   if(turns.at(-1)?.answer.pending)return '';
   const last=turns.at(-1)?.answer;
   const next=last?.context?.timeline?last.next:held?(held.updating?['timeline']:[]):
-    last?last.next || ['spend','bills','pay']:['savings','goal','bills'];
+    last?last.next || ['spend','bills','pay']:c.state.ledger?.collections?.length?['collections','savings','bills']:['savings','goal','bills'];
   const briefing=!held&&c.canBrief?`<button type="button" data-action="analyst" aria-haspopup="dialog">${icon('spark',17)} My briefing</button>`:'';
   return next.map(key=>`<button type="button" data-ask="${key}">${esc(prompts[key])}</button>`).join('')+briefing;
 }

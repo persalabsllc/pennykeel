@@ -425,6 +425,40 @@ async function coachFixture(t) {
   return {...f,save,initial:await f.ok('state')};
 }
 
+test('manual credit entries stay inside the encrypted live workspace and leave with the review',async t=>{
+  const {env,bank,request,initial,ok,snapshot}=await coachFixture(t);
+  const header={'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID};
+  const workspace=async()=>{
+    const {status,data}=await request('state?include=workspace',null,header);
+    assert.equal(status,200);
+    return data;
+  };
+  bank.calls.length=0;
+  const form={source:'live',checking:initial.planning.primaryAccountId,version:0,
+    action:'collection',id:'',date:'2027-03-07',label:'Fictional Maple Recovery',status:'verified',reported:'yes',
+    kind:'third',balanceCents:16300,originalCents:18000,payoffCents:13900,written:true,confirmed:true};
+  const example=await request('credit-plan',{action:'example',source:'live',checking:form.checking,version:0,confirmed:true},header);
+  assert.equal(example.status,409);
+  const saved=await request('credit-plan',form,header);
+  assert.equal(saved.status,200,saved.data.error);
+  const record=await workspace();
+  assert.equal(record.ledger.collections[0].label,form.label);
+  assert.equal(record.ledger.collections[0].payoffCents,form.payoffCents);
+  assert.equal(record.decision.safeToSpendCents,initial.decision.safeToSpendCents);
+  assert.equal(record.decision.debtCents,initial.decision.debtCents);
+  const raw=await snapshot();
+  assert.ok(raw.privateBank.box);
+  for(const data of [raw,saved.data,await ok('state'),await ok('plan')])
+    assert.doesNotMatch(JSON.stringify(data),/"(?:ledger|creditLedgers)"|Fictional Maple Recovery/);
+  assert.deepEqual(bank.calls,[]);
+  t.mock.timers.tick(16*60000);
+  await ok('run',{});
+  assert.deepEqual((await workspace()).ledger,record.ledger);
+  await ok('pilot/erase',{confirm:true});
+  assert.equal((await workspace()).ledger,undefined);
+  assert.equal((await snapshot()).privateBank,undefined);
+});
+
 test('one reviewed check survives the next bank refresh and a new purchase chat without funding extras',async t=>{
   const {ok,save,initial}=await coachFixture(t);
   const date=initial.profile.nextPayday,followingDate='2027-03-31';
@@ -1580,7 +1614,9 @@ test('the workspace returns one authenticated private snapshot for checking, act
     assert.equal((await request(url,null,headers)).status,401);
   const {status,data}=await read();
   assert.equal(status,200);
-  const {workspace,...plain}=data;
+  const {workspace,ledger,...plain}=data;
+  assert.deepEqual(ledger,{version:0,scores:[],cards:[],collections:[],monthlyCents:0});
+  assert.equal(workspace.credit,null);
   assert.deepEqual(plain,await ok('state'));
   assert.deepEqual(workspace.bank,await ok('bank/feed?source=live'));
   assert.deepEqual(workspace.pilot,await ok('pilot'));

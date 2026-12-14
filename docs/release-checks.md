@@ -8,6 +8,9 @@ Use Node 24 and `npm ci`. Run `npm run verify` with `CHROMIUM_PATH` set to the i
 | --- | --- |
 | [Shared plan](../tests/workspace.test.mjs) | An expired, mismatched or unreconciled snapshot cannot quote cash. Household midnight refreshes the date without advancing the bank observation. |
 | [Mobile session](../tests/browser/journeys.mjs) | Today, Penney and Budget agree through a pending bill, posting, return, reload and sign-out. |
+| [Credit tracking](../tests/browser/credit-entries.mjs) | Compare the same score model and bureau, preserve a zero balance, confirm disputed accounts before changing status and verify clearing after reload. |
+| [Collection planning](../tests/browser/credit.mjs) | PennyKeel and Penney use one order. Adjusting the timeline leaves cash untouched. A linked bill reserves the payoff once. A second-tab dispute cancels eligibility. |
+| [Optional payoff](../tests/credit-bills.test.mjs) | Stale terms, insufficient funds, account changes and duplicate submissions cannot add a new linked bill. |
 | [Interrupted sessions](../tests/browser/refresh.mjs) | A draft survives balance expiry. A dropped reply recovers from a saved read. A second tab stops using an obsolete decision after an edit or sign-out. |
 | [Bills and reserves](../tests/plan-integrity.test.mjs) | Partial and returned payments keep the correct reserve. A one-cent mismatch prevents a payment recommendation. |
 | [Bank failures](../tests/bank-integrity.test.mjs) | New transaction evidence survives a balance failure. Incomplete history cannot fund advice. An old snapshot cannot overwrite newer evidence. |

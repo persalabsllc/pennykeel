@@ -1,6 +1,7 @@
 import {budgetParts,spendingStatus} from './plan-status.mjs';
 export {budgetParts};
 import {initialPay,forecastScenario,missingCheckReason} from './forecast.mjs';
+import {icon} from './mobile.mjs';
 
 const pct=n=>Number((100*n).toFixed(3));
 const link='bp-link';
@@ -45,19 +46,33 @@ function payOutlook(p,{when,usd,nav,action,esc,payForecast}) {
   const margin=result.closingCents-f.cushionCents;
   const timing=result.breach && margin>=0?
     ' Checking could still dip below your cushion on '+when(result.breach.date)+'.':'';
-  return `<div class="bp-outlook">
-    ${label('Expected · '+date,usd(pay.amountCents))}
+  // Keep any warning in view. Routine paycheck math is available on demand.
+  return `<details class="bp-outlook"${result.breach?' open':''}>
+    <summary>${icon('calendar',18)}<span>Expected · ${date}</span><b>${usd(pay.amountCents)}</b></summary>
     ${deposits.length>1?label(deposits.length+' checks through '+through,usd(total)):''}
     ${label('Projected · '+through,usd(Math.abs(margin))+(margin<0?' short':' left'))}
     ${note('After bills, essentials and your '+usd(f.cushionCents)+' cushion.'+timing)}
     ${nav('payday','Review paycheck',link)}
-  </div>`;
+  </details>`;
+}
+
+// Show the debt share once, apart from the remaining goals and later costs.
+// This is a display split only. The plan has already reconciled the total.
+function displayParts(parts,debt) {
+  if(!debt)return parts;
+  return parts.flatMap(row=>{
+    if(row.key!=='later')return row;
+    return [{...row,amount:row.amount-debt},{key:'debt',name:'Extra for debt',amount:debt}]
+      .filter(part=>part.amount>0);
+  });
 }
 
 function checking(p,state,breakdown,ui) {
   const {esc,when,usd,nav,action}=ui;
-  const {parts,total,lateExtras}=breakdown;
+  const {total,lateExtras}=breakdown;
+  const parts=displayParts(breakdown.parts,p.debtCents);
   const protect=when(p.protectThrough),gap=p.shortfallCents;
+  const cap=usd(p.safeToSpendCents),balance=usd(p.availableCents);
   const explanations={
     payments:label('Bill reserve',usd(p.billsReservedCents))+
       (p.pendingOutflowCents?label('Other pending debits',usd(p.pendingOutflowCents)):'')+
@@ -70,7 +85,9 @@ function checking(p,state,breakdown,ui) {
       (lateExtras?label('Extras after payday',usd(lateExtras)):'')+
       (p.goalFunding?.protectedCents?label('Protected for goals',usd(p.goalFunding.protectedCents))+
         label('Other suggested savings',usd(p.savingsCents-p.goalFunding.protectedCents)):label('Suggested savings',usd(p.savingsCents)))+label('Suggested investments',usd(p.investingCents))+
-      label('Suggested debt payments',usd(p.debtCents))+nav('details','See full plan',link),
+      nav('roadmap','Goals & savings',link),
+    debt:note('Suggested extra payment after bills, essentials and your cushion. Check the payoff details before sending anything.')+
+      nav(p.creditFlags?.some(f=>f.suggestedCents>0)?'monitor':'collections','Review payoff plan',link),
     extras:note('Your share of the monthly allowance through '+when(p.periodEnd)+'. Expected pay stays out until it posts.')+
       nav('forecast','Test a purchase',link)
   };
@@ -82,15 +99,22 @@ function checking(p,state,breakdown,ui) {
       <div>${explanations[key]}</div>
     </details>`).join('');
   return `<section class="bp-card bp-checking">
-    <div class="bp-top"><h2>In checking today</h2>${nav('details','Full plan',link)}</div>
-    <strong class="bp-amount">${usd(p.availableCents)}</strong>
-    ${note('Balance as of '+esc(when(p.observedAt,shortTime)))}
+    <div class="bp-today">
+      <div class="bp-totals${Math.max(cap.length,balance.length)>10?' bp-long':''}">
+        <div><h2>Safe to spend</h2><strong>${cap}</strong><span>Through ${when(p.periodEnd)}</span></div>
+        <div><h2>In checking today</h2><strong class="bp-amount">${balance}</strong><span>${esc(when(p.observedAt,{...shortTime,timeZone:state.profile.timeZone||'UTC'}))}</span></div>
+      </div>
+    </div>
+    ${gap ? `<p class="bp-gap"><b>${usd(gap)} short</b> without another deposit by ${protect}, including your cushion.</p>` : ''}
     ${payOutlook(p,ui)}
-    ${gap ? `<p class="bp-note"><b>${usd(gap)} short</b> without another deposit by ${protect}, including your cushion.</p>` : ''}
-    ${note('Only money already in checking funds your extras.')}
+    ${note('Expected pay stays out of your limit until it posts.')}
     <div class="bp-caption"><span>${gap?'Needed':'Planned'} through ${protect}</span><b>${usd(total)}</b></div>
     <div class="bp-strip" aria-hidden="true">${segments}</div>
     ${rows}
+    <div class="bp-quick">
+      ${nav('credit','Credit & collections',link)}
+      ${nav('details','Full plan',link)}
+    </div>
   </section>`;
 }
 
@@ -108,7 +132,9 @@ function monthly(p,{when,usd,nav}) {
         ${note(funded?usd(spent)+' spent of '+usd(funded):'No extras funded yet.')}
       </div>
     </div>
-    ${note('Based on known spending. The amount safe through payday can be lower.')}
+    ${note(p.monthlyFunRemainingCents>p.safeToSpendCents?
+      'Of that, '+usd(p.safeToSpendCents)+' is safe through '+when(p.periodEnd)+'.':
+      'Based on known spending. This is included in your current limit.')}
   </section>`;
 }
 
@@ -184,12 +210,14 @@ export function wireBudget(root,p,ui) {
   draw(buttons.length?'expected':'none');
 }
 
-function shortcuts({nav}) {
-  return `<section class="bp-card bp-links"><h2>Explore</h2>${[
-    ['outlook','Breathing room'],['roadmap','Goals & savings'],['payday','Payday report card'],
-    ['forecast','90-day forecast'],['spending','Spending & subscriptions'],
-    ['activity','Transactions'],['details','Full cash plan']
-  ].map(([dest,title])=>nav(dest,title,'bp-row')).join('')}</section>`;
+function shortcuts({nav},ready=false) {
+  const items=[['outlook','Breathing room','trend'],['roadmap','Goals & savings','target'],
+    ['payday','Payday manager','calendar'],['activity','Transactions','list']];
+  // The ready plan already links directly to each of these destinations.
+  if(!ready)items.push(['credit','Credit & collections','card'],['forecast','90-day forecast','trend'],
+    ['spending','Spending & subscriptions','budget'],['details','Full cash plan','bills']);
+  return `<section class="bp-card bp-links"><h2>Explore</h2><div>${items.map(([dest,title,glyph])=>
+    `<div>${icon(glyph,19)}${nav(dest,title,'bp-row')}</div>`).join('')}</div></section>`;
 }
 
 export function budgetPage(p,state,ui) {
@@ -225,10 +253,8 @@ export function budgetPage(p,state,ui) {
     <section class="bp-card bp-hold"><h2>Spending on hold</h2>${payOutlook(p,ui)}</section>
     ${forecastCard(p,ui)}${shortcuts(ui)}</div>`;
   return heading+`<div class="bp-layout">
-    ${checking(p,state,breakdown,ui)}
-    ${forecastCard(p,ui)}
-    ${ui.payForecast || ''}
-    ${monthly(p,ui)}
-    ${shortcuts(ui)}
+    <div class="bp-stack">${checking(p,state,breakdown,ui)}${monthly(p,ui)}</div>
+    <div class="bp-stack">${forecastCard(p,ui)}${ui.payForecast || ''}</div>
+    ${shortcuts(ui,true)}
   </div>`;
 }
