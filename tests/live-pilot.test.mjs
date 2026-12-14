@@ -7,6 +7,8 @@ import {digest,getSnapshot} from '../src/store.mjs';
 import {loadWorkspace,saveWorkspace} from '../src/pilot.mjs';
 import {runScheduled} from '../src/schedule.mjs';
 import {livePanel} from '../public/live-setup.mjs';
+import {parsePaycheckFile} from '../public/coach-editor.mjs';
+import {askPenney,clearPenney} from '../public/penney.mjs';
 
 const origin='https://pilot.example', day=86_400_000;
 const credentials={email:'owner@example.test',password:'An example passphrase 123'};
@@ -419,6 +421,30 @@ async function coachFixture(t) {
   };
   return {...f,save,initial:await f.ok('state')};
 }
+
+test('one reviewed check survives the next bank refresh and a new purchase chat without funding extras',async t=>{
+  const {ok,save,initial}=await coachFixture(t);
+  const date=initial.profile.nextPayday,followingDate='2027-03-31';
+  const draft=parsePaycheckFile(JSON.stringify({format:'pennykeel-paycheck-v1',date,followingDate,netCents:243251}),
+    {today:'2027-03-07',expectedDate:date});
+  const saved=await save(initial,{tab:'income',income:{date:draft.date,followingDate:draft.followingDate,
+    baseCents:draft.netCents,otherCents:0,commissionCents:0}});
+  assert.equal(saved.paydayReport.expectedCents,draft.netCents);
+  assert.equal(saved.decision.safeToSpendCents,initial.decision.safeToSpendCents);
+  t.mock.timers.tick(16*60000);
+  await ok('run',{});
+  const state=await ok('state'), bank=await ok('bank/feed?source=live');
+  const plan=await ok('plan');
+  assert.equal(plan.paycheck.incomeCents,draft.netCents);
+  assert.equal(plan.availableCents,initial.decision.availableCents);
+  const c={state,plan,bank,source:'live',bills:[],ready:true};
+  clearPenney();
+  askPenney('Can I spend $500 on a fish tank next month?',c);
+  const reply=askPenney('18th',c);
+  assert.match(reply.text,/fish tank.*Apr 18.*2,432\.51.*Mar 17/);
+  assert.equal(askPenney('Show the math',c).parts[1][1],draft.netCents);
+  clearPenney();
+});
 
 test('live personal settings, essential costs and estimated pay stay inside the sealed household',async t=>{
   const {bank,ok,denied,snapshot,save,initial}=await coachFixture(t);

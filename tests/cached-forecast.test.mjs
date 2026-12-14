@@ -71,7 +71,7 @@ function simulation(plan) {
   const fields=new Map();
   const querySelector=s=>{
     if(s==='[data-include]'&&plan.previewOnly) return null;
-    if(!fields.has(s)) fields.set(s,{value:'',validity:{valid:true},classList:{toggle(){},add(){}},style:{},setAttribute(){}});
+    if(!fields.has(s)) fields.set(s,{value:'',dataset:{},validity:{valid:true},classList:{toggle(){},add(){}},style:{},setAttribute(){}});
     return fields.get(s);
   };
   const stress={dataset:{scenario:'stress'},setAttribute(){}};

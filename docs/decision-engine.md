@@ -36,6 +36,12 @@ Under **More → About me**, save each section separately. Profile notes appear 
 
 The preview starts with current checking after outstanding debits and runs through the following payday’s expenses. It credits the expected check once, after that day’s expenses. The following check is excluded. The alternative scenario delays pay three days and uses the smaller of 75% of expected pay or a user-entered low estimate. No pay is counted if the delay extends beyond the window. A possible deposit match pauses the preview. Changing checking accounts, changing the payday outside Income or confirming new pay clears the estimate. Estimates never add to the current allowance. A date or budget change recalculates what needs protection.
 
+**Confirm next payday** saves just the date. To carry a check into other forecasts, open **Income** and choose **Save estimate**. You can start with a single check from Forecast, from Penney, or from **Import paycheck** in Payday manager. The file picker reads the amount and dates on your device. Review both dates and the net amount before saving. The original file stays on your device.
+
+The paycheck JSON format uses four fields. Use `format` set to `pennykeel-paycheck-v1`, `date` and `followingDate` as calendar dates in `YYYY-MM-DD` format, and `netCents` as a positive integer. An earlier Payday Desk v1 bill review can also supply one expected amount. If its payroll date is blank, the review uses your saved next payday. The import skips bills and notes. A different saved payday, an existing estimate, or posted pay awaiting review prevents a new import.
+
+If you open Income from the latest purchase question and save an estimate for the expected day, Penney runs that calculation again on your device. A total across several deposits stays in the simulation. The following payday identifies where the known estimate ends, so Penney can flag any missing later income.
+
 Open **More → Payment practice** to try [scheduled payments](scheduled-payments.md) with fictional payees and a separate practice balance. PennyKeel cannot submit real payments.
 
 ## Checking in between paydays

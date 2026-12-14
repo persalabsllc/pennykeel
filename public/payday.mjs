@@ -150,7 +150,9 @@ function paydayForm(p,pay,saved,{esc,when,action,err},hasEstimate) {
       ${err}
       <button class="btn" type="submit">Confirm next payday</button>
     </form>
-    <p class="small">${hasEstimate?"Changing the date or confirming posted pay clears this estimate. ":""}Future income only counts as available cash once it posts.</p>
+    <p class="small">${hasEstimate?"Changing the date or confirming posted pay clears this estimate. ":"Confirming saves the date only. "}Future income only counts as available cash once it posts.</p>
+    ${!hasEstimate && date && p.status==="ready" && !p.paydayReview && !pay.newIds.length && !p.paycheckHold && !p.creditHoldReasons?.length?
+      action("coach","Import paycheck","quiet",'data-tab="income" data-import-pay="1"'):""}
   </section>`;
 }
 

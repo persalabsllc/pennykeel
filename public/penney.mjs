@@ -3,7 +3,7 @@
 // come from the local plan. Briefings are a separate permission.
 import {householdAnswer,payReportAnswer} from './household-chat.mjs';
 import {orb} from './mobile.mjs';
-import {purchaseAmount,datedPurchase} from './purchase.mjs';
+import {purchaseAmount,datedPurchase,paycheckMention,project as projectPurchase} from './purchase.mjs';
 import {simulate} from './projection.mjs';
 import {bankAligned} from './bank-refresh.mjs';
 import {billStatus} from './bill-status.mjs';
@@ -209,6 +209,8 @@ export function answerPenney(question,c,prior={},intent='',analysis={}) {
   }
   const held=planHold(c);
   if(!held) {
+    const income=paycheckMention(raw,c,prior);
+    if(income)return income;
     const planned=householdAnswer(raw,q,c,prior,intent,analysis);
     if(planned)return planned;
     const projected=datedPurchase(raw,p,prior,intent);
@@ -289,6 +291,27 @@ export function answerPenney(question,c,prior={},intent='',analysis={}) {
 
 let session;
 export function clearPenney() {session=null;}
+// An explicit Income save reloads the plan. Carry only the pending purchase
+// through that save, never the old balance, chat history or trial pay.
+export function recheckAfterPay(c) {
+  const active=conversation(c);
+  const answer=active.turns.at(-1)?.answer;
+  const {amount,date,item,testPayDate}=answer?.context||{};
+  if(active.held || !c.key || !answer?.editPay || !date || !amount || testPayDate)return;
+  const payday=c.plan.forecast.nextPayday, key=c.key;
+  return fresh=>{
+    if(fresh.key!==key || fresh.plan?.paycheck?.source!=='manual' ||
+      fresh.plan.paycheck.date!==payday || fresh.plan.paycheckHold || fresh.plan.previewOnly ||
+      fresh.plan.forecast?.nextPayday!==payday || fresh.state.profile?.nextPayday!==payday)return;
+    const next=conversation(fresh);
+    if(next.held || next.turns.length || next.pending)return;
+    const result=projectPurchase(fresh.plan,{amount,date,item,scenario:'expected'});
+    if(!result.projection || result.context.awaitingPay)return;
+    next.turns.push({answer:result});
+    next.notify?.();
+    return result;
+  };
+}
 function conversation(c) {
   // Reset after a fresh workspace load or a hold, even without navigation.
   const held=bankHold(c)||planHold(c);
@@ -370,11 +393,12 @@ const jump=answer=>answer.goalDraft?
   !answer.view?'':`<button class="pn-link" type="button" data-action="nav" data-view="${esc(answer.view)}">${esc(answer.cta)}${icon('forward',15)}</button>`;
 function message(answer) {
   const summary=answer.parts?.map(([key,amount])=>`<div>${card(key,usd(amount))}</div>`).join('');
+  const estimate=answer.context?.testPayday && !answer.context.testPayDate?answer.context.testPay:'';
   const items=answer.items?.map(b=>`<button type="button" data-action="bill" data-id="${esc(b.id)}">${card(b.label,usd(b.amount),b.status.label+' · Due '+(Number.isFinite(Date.parse(b.due))?billDate.format(new Date(b.due)):'unknown'))}${icon('forward',16)}</button>`).join('');
   return `<div class="pn-answer"><div class="pn-text">${esc(answer.text)}</div>
     ${summary||items?`<div class="pn-data">${summary||items}</div>`:''}
     ${answer.note?`<small>${esc(answer.note)}</small>`:''}
-    ${answer.editPay?`<button class="pn-link" type="button" data-action="coach" data-tab="income" data-estimate="${answer.projection?.testPay||''}">${answer.projection?.testPay?'Review pay estimate':'Plan paycheck'}</button>`:''}
+    ${answer.editPay?`<button class="pn-link" type="button" data-action="coach" data-tab="income" data-estimate="${esc(estimate)}">${estimate?'Review pay estimate':'Plan paycheck'}</button>`:''}
     ${jump(answer)}</div>`;
 }
 const starters=[
@@ -395,7 +419,7 @@ function welcome(c,hold) {
 
 function messages(c,turns,held) {
   if(!turns.length)return welcome(c,held);
-  return turns.map(({q,answer})=>`<div class="pn-turn"><div class="pn-you">${esc(q)}</div>
+  return turns.map(({q,answer})=>`<div class="pn-turn">${q?`<div class="pn-you">${esc(q)}</div>`:''}
     <div class="pn-who">${orb} Penney</div>${message(answer)}</div>`).join('');
 }
 function choices(c,turns,held) {

@@ -6,6 +6,37 @@ const money = new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"});
 const usd = n => money.format(n/100);
 const plus = (day,n) => new Date(Date.parse(day)+n*86400000).toISOString().slice(0,10);
 
+const payFileLimit=65536;
+const isoDay=s=>typeof s==="string" && /^\d{4}-\d\d-\d\d$/.test(s) &&
+  Number.isFinite(Date.parse(s)) && plus(s,0)===s;
+
+// Whitelist a single net check and two dates. Never forward the original
+// file, free-form notes, or unrelated bills from a Payday Desk export.
+export function parsePaycheckFile(text,{today,expectedDate}) {
+  const invalid=()=>Error("Choose a PennyKeel paycheck or Payday Desk JSON file with one expected check.");
+  let row;
+  if(typeof text!=="string" || text.length>payFileLimit)throw invalid();
+  try {row=JSON.parse(text);} catch {throw invalid();}
+  let date,followingDate,netCents;
+  if(row?.format==="pennykeel-paycheck-v1") {
+    if(Object.keys(row).length!==4)throw invalid();
+    ({date,followingDate,netCents}=row);
+  } else if(row?.version===1 && row.decision?.payrollStatus==="expected" &&
+    typeof row.decision.expectedPayroll==="string" && /^\d{1,9}(\.\d{1,2})?$/.test(row.decision.expectedPayroll)) {
+    date=row.decision.payrollDate===""?expectedDate:row.decision.payrollDate;
+    followingDate=row.payday;
+    if(!isoDay(row.asOf) || row.asOf>today || row.asOf>date || plus(row.asOf,89)<followingDate)throw invalid();
+    netCents=Math.round(Number(row.decision.expectedPayroll)*100);
+  } else throw invalid();
+  if(!Number.isSafeInteger(netCents) || netCents<=0 || netCents>1e10 ||
+    !isoDay(today) || !isoDay(date) || !isoDay(followingDate))throw invalid();
+  if(date<today || date>=followingDate || followingDate>plus(today,89))
+    throw Error("Check both dates. The paycheck must still be expected and both dates must fit in your 90-day forecast.");
+  if(expectedDate && date!==expectedDate)
+    throw Error("This check doesn’t match your saved payday. Review your next payday first.");
+  return {date,followingDate,netCents};
+}
+
 function personalFields(p,{esc,entries,check}) {
   const text = (key,title,max,example="") =>
     `<label>${title}<input name="${key}" maxlength="${max}" value="${esc(p[key])}" placeholder="${esc(example)}"></label>`;
@@ -48,13 +79,19 @@ function incomeFields(state,plan,bank,{esc,check,when}) {
       <p class="fieldnote">Removing the estimate keeps your payday date.</p></div>`:""}
     <fieldset class="ce-fields" data-pay-fields data-held="${!!hold}" ${hold?"hidden disabled":""}>
       <p class="small muted">Enter take-home pay for one payday. Only posted money counts toward what you can spend.</p>
+      ${!saved && !hold?`<div>
+        <button type="button" data-choose-pay class="quiet">Import paycheck</button>
+        <input type="file" data-pay-file hidden accept=".json,application/json" aria-label="Choose paycheck file">
+        <p class="fieldnote" data-pay-status role="status">Choose a PennyKeel or Payday Desk JSON file. Review the amount and dates before saving.</p>
+      </div>`:""}
       <div class="ce-pair ce-dates">
         <label>Next payday<input name="date" type="date" value="${esc(date>=today && date<last?date:"")}" min="${today}" max="${plus(last,-1)}" required></label>
         <label>Following payday<input name="followingDate" type="date" value="${esc(p.followingDate)}" min="${plus(today,1)}" max="${last}" required></label>
       </div>
       <p class="fieldnote">Saving sets the next payday for your plan. The following date is how far this check needs to stretch.</p>
       <label>Pay source (optional)<input name="label" maxlength="70" value="${esc(p.label)}" placeholder="Employer or paycheck label"></label>
-      <div class="ce-pair">${amount("baseCents","Pay or draw")}${amount("commissionCents","Commission")}</div>
+      <div class="ce-pair">${amount("baseCents","Take-home pay or draw")}${amount("commissionCents","Commission")}</div>
+      <p class="fieldnote">If you entered the full take-home amount, leave commission and other pay blank.</p>
       ${amount("otherCents","Other pay on this date")}
       <div class="ce-totals"><div><span>Expected deposit</span><strong data-total aria-live="polite"></strong></div></div>
       <details class="more" ${p.lowCents!=null||p.highCents!=null?"open":""}><summary>Pay range (optional)</summary>
@@ -109,6 +146,8 @@ export function wireCoachEditor(form) {
   const save=find('[type="submit"]'), editor=form.closest("dialog");
   const controls=form.querySelectorAll("[data-section]");
   const snapshot=()=>JSON.stringify([...new FormData(form)]);
+  const picker=find("[data-pay-file]"), status=find("[data-pay-status]");
+  const hint=status?.textContent;
   let original;
   function refresh() {
     const tab=form.dataset.tab, f=controlsFor(form);
@@ -144,6 +183,7 @@ export function wireCoachEditor(form) {
   function show(tab) {
     form.dataset.tab=tab;
     form.reset();
+    if(status)status.textContent=hint;
     for(const button of controls) {
       const active=button.dataset.section===tab;
       button.setAttribute("aria-current",String(active));
@@ -156,6 +196,32 @@ export function wireCoachEditor(form) {
     if(editor) editor.scrollTop=0;
   }
   const discard=()=>snapshot()===original || window.confirm("Discard your unsaved changes to "+tabs[form.dataset.tab]+"?");
+  find("[data-choose-pay]")?.addEventListener("click",()=>picker.click());
+  picker?.addEventListener("change",async()=>{
+    const file=picker.files?.[0];
+    picker.value="";
+    if(!file || save.disabled || picker.matches(":disabled"))return;
+    if(snapshot()!==original && !window.confirm("Replace your unsaved income entries with the imported check?"))return;
+    const before=snapshot(), f=controlsFor(form);
+    save.disabled=picker.disabled=true;
+    try {
+      if(file.size>payFileLimit)throw Error("Choose a paycheck JSON file smaller than 64 KB.");
+      const text=await file.text().catch(()=>{throw Error("Couldn’t read this file. Choose a local JSON file.");});
+      if(!form.isConnected || form.dataset.tab!=="income")return;
+      if(before!==snapshot())throw Error("You edited the estimate. Choose the file again to replace it.");
+      const check=parsePaycheckFile(text,{today:f.date.min,expectedDate:form.dataset.payday});
+      f.date.value=check.date;
+      f.followingDate.value=check.followingDate;
+      f.baseCents.value=(check.netCents/100).toFixed(2);
+      for(const key of ["label","commissionCents","otherCents","lowCents","highCents"])f[key].value="";
+      refresh();
+      status.textContent=usd(check.netCents)+" imported for review. Check both dates and tap Save estimate to use this check once in forecasts.";
+    } catch(error) {
+      status.textContent=error.message;
+    } finally {
+      save.disabled=picker.disabled=false;
+    }
+  });
   for(const button of controls) button.addEventListener("click",()=>{
     if(button.dataset.section===form.dataset.tab || save.disabled) return;
     if(discard()) show(button.dataset.section);

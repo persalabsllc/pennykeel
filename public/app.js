@@ -2,7 +2,7 @@ import {dock,logo,todayPage,morePage,orb} from "./mobile.mjs";
 import {analystForm,privacyPage} from "./ai-privacy.mjs";
 import {activityPage,wireActivity} from "./activity.mjs";
 import {autopayPage,wireAutopay} from "./autopay.mjs";
-import {penneyPage,wirePenney,submitQuestion,clearPenney} from "./penney.mjs";
+import {penneyPage,wirePenney,submitQuestion,clearPenney,recheckAfterPay} from "./penney.mjs";
 import {budgetPage,wireBudget} from "./budget.mjs";
 import {outlookPage,wireOutlook} from "./outlook.mjs";
 import {roadmapPage} from "./roadmap.mjs";
@@ -477,7 +477,8 @@ function today() {
   const billRows=visibleBills().filter(b=>!b.bankAccountId || b.bankAccountId===state.planning.primaryAccountId)
     .map(bill=>({bill,status:billStatus(bill,byId.get(bill.id),actions.get(bill.id))}))
     .sort((a,b)=>a.status.rank-b.status.rank || a.bill.dueDate.localeCompare(b.bill.dueDate));
-  return todayPage({state,plan,bank,billRows,ready,waiting:!current,canBrief:canBrief()},coachUI);
+  return todayPage({state,plan,bank,billRows,ready,waiting:!current,
+    refreshing:waiting && mayRetry() && failures<2,canBrief:canBrief()},coachUI);
 }
 const actionRow = (item) => {
   const bill = state.bills?.find(b => b.id === item.billId);
@@ -1497,6 +1498,7 @@ const commands = {
     if (!state?.planning?.confirmed) return;
     openDialog("Personalize your plan", coachEditor(state,plan,bank,b.dataset.tab,coachUI));
     const form=editor.querySelector("#coach");
+    if(b.closest(".pn-turn:last-child")) form.dataset.recheck="yes";
     if(b.dataset.estimate && !state.coach?.income && b.dataset.tab==="income" && currentBank()) {
       const fields=form.querySelector("#ce-income").elements;
       const trial=Number(b.dataset.estimate);
@@ -1504,6 +1506,7 @@ const commands = {
         fields.baseCents.defaultValue=dollars(trial);
     }
     wireCoachEditor(form);
+    if(b.dataset.importPay) form.querySelector('[data-pay-file]:not(:disabled)')?.click();
   },
   ask: b=>talkToPenney(b.textContent),
   privacy: ()=>navigate("privacy"),
@@ -1800,10 +1803,12 @@ async function saveForm(form) {
     }
     case "coach": {
       const payload=coachValues(form);
+      const recheck=payload.income && form.dataset.recheck && view==="penney" ? recheckAfterPay(penneyContext()) : null;
       await mutate("coach",payload,payload.tab==="about"?"Personal details saved.":
         payload.tab==="essentials"?"Essentials budget updated.":payload.income?"Paycheck estimate saved.":"Paycheck estimate removed.");
       if (payload.income && plan?.paydayReview) announce("Estimate saved. Review recent deposits in Payday manager.");
       else if (payload.income && plan?.paycheckHold) announce(plan.paycheckHold);
+      else if (recheck && state && view==="penney") recheck(penneyContext());
       break;
     }
     case "ask-penney":

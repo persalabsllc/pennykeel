@@ -16,7 +16,7 @@ const ui={when:String,usd:n=>'USD'+n,line:(key,val)=>key+' '+val,esc:String,entr
 function render(p) {
   const fields=new Map();
   const q=key=>{
-    if(!fields.has(key)) fields.set(key,{value:'',style:{},validity:{valid:true},setAttribute(){},replaceChildren(){},classList:{toggle(){},add(){}}});
+    if(!fields.has(key)) fields.set(key,{value:'',dataset:{},style:{},validity:{valid:true},setAttribute(){},replaceChildren(){},classList:{toggle(){},add(){}}});
     return fields.get(key);
   };
   const root={querySelector:q,querySelectorAll:()=>[]};

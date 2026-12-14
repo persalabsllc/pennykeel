@@ -126,7 +126,10 @@ export function forecastPage(plan,{intro,action,nav,section,note,entries,when,us
         </div>
         <div class="value-line" data-planned-payday><span>Next payday</span><strong>${when(f.nextPayday)}</strong></div>
         <button class="quiet" type="button" data-reset>Reset simulation</button>
-        <p class="fc-foot">Edits here only change this simulation.</p>
+        <p class="fc-foot">Edits here only change this simulation. Save a single check in Income to use it across your plan.</p>
+        ${!preview && plan.status==='ready' && !pay.early && !pay.manual && !plan.paycheckHold &&
+          !plan.paydayReview && !plan.creditHoldReasons?.length && f.nextPayday>=f.days[0].date && f.nextPayday<f.days.at(-1).date ?
+          action('coach','Review & save paycheck','quiet','data-tab="income" data-use-forecast hidden'):''}
         ${nav('payday','Review pay history and next payday →')}
       </section>
     </div>
@@ -213,6 +216,12 @@ export function wireForecast(root,plan,{usd,when,line,esc}) {
     const testPayDate=payDate.disabled?undefined:payDate.value;
     const invalidIncomeDate=testPayDate!==undefined && !f.days.some(d=>d.date===testPayDate);
     const invalid=!pay.validity.valid||!purchase.validity.valid||invalidDate||invalidIncomeDate;
+    const save=q('[data-use-forecast]');
+    if(save) {
+      save.hidden=invalid || !edited.pay || amountCents<=0 || amountCents>1e10 || !!testPayDate ||
+        frequency.disabled || frequency.value!=='once' || scenario!=='expected';
+      save.dataset.estimate=save.hidden?'':String(amountCents);
+    }
     if(!amountCents && scenario!=='none') {
       previousScenario=scenario;
       scenario='none';

@@ -90,7 +90,7 @@ export function greeting(now,profile,me) {
   return {day,title:text+(me?.nickname?', '+me.nickname:'')};
 }
 
-export function todayPage({state,plan:p,bank,billRows,ready,waiting,canBrief,now=new Date()},ui) {
+export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,canBrief,now=new Date()},ui) {
   const {esc,usd,when,nav,action}=ui;
   const me=state.coach?.personal;
   const {day,title}=greeting(now,state.profile,me);
@@ -98,8 +98,12 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,canBrief,now
   const credit=!!p.creditHoldReasons?.length;
   const paycheck=ready?p.paycheck:null;
   const expected=paycheck?.date||state.profile?.nextPayday;
-  const amount=ready?usd(p.safeToSpendCents):'On hold';
-  const date=ready?'Extras through '+when(p.periodEnd):review?'Review the latest deposit':credit?'Check your credit alerts':waiting?'Waiting for a current balance':'Review the plan before spending';
+  // The saved payday is a plan setting. A routine balance update can show
+  // that date without inferring a posted deposit or a spending allowance.
+  const updating=waiting && refreshing && bank?.connected && !bank.retryPending && !credit && !review &&
+    state.planning?.confirmed && bank.source===state.planning.source && bank.payday?.accountId===state.planning.primaryAccountId;
+  const amount=ready?usd(p.safeToSpendCents):updating?'Updating…':'On hold';
+  const date=ready?'Extras through '+when(p.periodEnd):review?'Review the latest deposit':credit?'Check your credit alerts':updating?'Checking your balance':waiting?'Waiting for a current balance':'Review the plan before spending';
   const task=billRows.find(b=>b.status.group==='review');
   const next=waiting?null:task||billRows.find(b=>b.status.group==='upcoming')||billRows.find(b=>b.status.group==='pending');
   const whenPaid=expected?when(expected):'Set a date';
@@ -117,7 +121,7 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,canBrief,now
   const amountSize=amount.length>12?'small':amount.length>8?'medium':'large';
   const reason=p.issues?.[0];
   const tip=!ready ?
-    (waiting?'I’ll hold off on a spending estimate until we have a current bank update.':
+    (waiting?'':
       review?'Let’s check the latest deposit before we count another paycheck.':
       credit?'Let’s review the credit alert before we set a spending limit.':
       (typeof reason==='string'?reason:reason?.message)||'Let’s check the full plan to see what needs attention.') :
@@ -140,12 +144,15 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,canBrief,now
       <span>${p.observedAt?(waiting?'Last ':'Updated ')+esc(when(p.observedAt,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):'No balance yet'}</span></span>`,'pk-cash')}
     <section class="pk-prompt">
       <div class="pk-prompthd">${orb}<h2>Penney</h2>${canBrief?`<button type="button" data-action="analyst" class="pk-brief" aria-haspopup="dialog">${icon('sparkle',16)}My briefing</button>`:''}</div>
-      <p>${esc(tip)}</p>
+      ${tip?`<p>${esc(tip)}</p>`:''}
       <form id="ask-penney" class="pk-ask"><input type="text" aria-label="Ask Penney" placeholder="Ask Penney…" maxlength="320" name="question" enterkeyhint="send" autocomplete="off"><button type="submit" aria-label="Ask Penney">${icon('arrow',23)}</button></form>
-      <div class="pk-queries">${(ready?['Can I spend $40?', 'Any bills due?']:['What needs attention?', 'Show my bills']).map(q=>action('ask',q,'pk-query')).join('')}</div>
+      <div class="pk-queries">${waiting?nav('payday','Payday manager','pk-query')+nav('bills','Show my bills','pk-query'):
+        (ready?['Can I spend $40?', 'Any bills due?']:['What needs attention?', 'Show my bills']).map(q=>action('ask',q,'pk-query')).join('')}</div>
     </section></div><div class="pk-upcoming">
       <div class="pk-section"><h2>Up next</h2>${nav('bills','All bills')}</div>
-      <div class="pk-group">${waiting?row({to:'accounts',shape:'bank',tone:'amber',label:'Check your connection',note:'Pay and bill updates are on hold'}):review?payRow+billRow:billRow+payRow}</div>
+      <div class="pk-group">${updating?row({to:'payday',shape:'calendar',tone:'teal',label:'Payday manager',
+        note:expected?'Saved payday · '+esc(whenPaid):'Review your pay schedule'}):
+        waiting?row({to:'accounts',shape:'bank',tone:'amber',label:'Check your connection',note:'View bank status in Accounts'}):review?payRow+billRow:billRow+payRow}</div>
       <div class="pk-planning">
         ${link('outlook',chip('trend','blue')+'<span>Breathing room</span>')}
         ${link('roadmap',chip('target','purple')+'<span>Recovery plan</span>')}

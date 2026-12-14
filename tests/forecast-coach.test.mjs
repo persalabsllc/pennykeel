@@ -4,7 +4,7 @@ import {buildAdvice} from '../src/advisory.mjs';
 import {paycheckPlan} from '../src/paycheck.mjs';
 import {analyzePaydays} from '../src/pay-pattern.mjs';
 import {assumptions} from '../public/projection.mjs';
-import {captureForecast,forecastPage,restoreForecast,wireForecast} from '../public/forecast.mjs';
+import {applyPurchase,captureForecast,forecastPage,restoreForecast,wireForecast} from '../public/forecast.mjs';
 
 const income={date:'2027-01-31',followingDate:'2027-02-14',baseCents:70000,commissionCents:20000,
   otherCents:0,lowCents:25000,highCents:null};
@@ -23,12 +23,13 @@ async function setup(coach,early=false) {
   return plan;
 }
 
-const ui={intro:()=>'',action:()=>'',nav:()=>'',entries:(_,value)=>value,esc:String,usd:String,when:String,line:()=>''};
+const ui={intro:()=>'',action:(_a,_b,_c,attrs)=>attrs||'',nav:()=>'',entries:(_,value)=>value,esc:String,usd:String,when:String,line:()=>''};
 function render(plan) {
   const html=forecastPage(plan,ui);
   const nodes=new Map();
   const q=key=>{
-    if(!nodes.has(key)) nodes.set(key,{style:{},value:'',validity:{valid:true},setAttribute(){},classList:{toggle(){}}});
+    if(key==='[data-use-forecast]' && !html.includes('data-use-forecast'))return null;
+    if(!nodes.has(key)) nodes.set(key,{style:{},dataset:{},value:'',validity:{valid:true},setAttribute(){},classList:{toggle(){}}});
     return nodes.get(key);
   };
   const stress={dataset:{scenario:'stress'},setAttribute(){}};
@@ -36,9 +37,30 @@ function render(plan) {
   const pay=q('[data-pay]'),frequency=q('[data-frequency]');
   pay.value=html.match(/data-pay [^>]*value="([^"]*)"/)[1];
   frequency.value=html.match(/data-frequency>(\w+)/)[1];
+  q('[data-pay-date]').disabled=true;
   wireForecast(root,plan,ui);
   return {root,html,pay,frequency,stress,q};
 }
+
+test('only a single edited expected check can be brought into Income for review',async()=>{
+  const a=render(await setup({personal:{payType:'variable'}}));
+  const save=a.q('[data-use-forecast]');
+  assert.equal(save.hidden,true);
+  a.pay.value='1234.56';
+  a.pay.oninput();
+  assert.equal(save.hidden,false);
+  assert.equal(save.dataset.estimate,'123456');
+  a.frequency.value='weekly';
+  a.frequency.onchange();
+  assert.equal(save.hidden,true);
+  assert.equal(applyPurchase(a.root,{amount:10000,date:'2027-02-02',scenario:'expected',testPay:250000,testPayDate:'2027-02-02'}),true);
+  assert.equal(save.hidden,true);
+  assert.equal(save.dataset.estimate,'');
+  a.q('[data-reset]').onclick();
+  assert.equal(save.hidden,true);
+  assert.equal(render(await setup({income})).q('[data-use-forecast]'),null);
+  assert.equal(render(await setup({},true)).q('[data-use-forecast]'),null);
+});
 
 test('changing jobs, variable pay and manual estimates disable historical check projections without releasing reserves',async()=>{
   const regular=await setup();

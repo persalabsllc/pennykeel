@@ -3,7 +3,7 @@ import {roadmapData} from './roadmap.mjs';
 import {priorityAnswer} from './priority-chat.mjs';
 import {goalAnswer} from './goal-chat.mjs';
 import {addMonths} from './saving.mjs';
-import {purchaseAmount} from './purchase.mjs';
+import {oneCheck,purchaseAmount} from './purchase.mjs';
 import {parsePurchaseDate} from './purchase-date.mjs';
 
 const currency=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -14,7 +14,7 @@ const sum=(rows,field)=>rows.reduce((n,d)=>n+d[field],0);
 const lowest=rows=>rows.reduce((a,b)=>a.lowCents<=b.lowCents?a:b);
 const outlookLink={view:'outlook',cta:'See breathing room'};
 const follow=/\b(what if|what about|how about|and if|instead|how come|why|explain|show the math|on time|late|without pay|no pay)\b/;
-const income=/\b(deposits?|paychecks?|income|take home|paid|commission|payroll|expect|net pay|checks?|coming in)\b/;
+const income=/\b(deposits?|paychecks?|next payday|income|take home|paid|commission|payroll|expect|net pay|checks?|coming in)\b/;
 const spent=/\b(did i|last month|spent|have i|have we|transactions?|paid for)\b/;
 const price=/\b(buy|price|afford|purchase|spend|cost)\b/;
 const worried=/\b(broke|struggling|stressed|stressful|tired|worried|scared|anxious|barely|rough|panicking|overwhelmed|sick of)\b/;
@@ -61,26 +61,38 @@ function throughPhrase(raw,base,prior,analysis) {
 function trialIncome(raw,q,c,prior,d) {
   if(!prior || !/\d/.test(q) || price.test(q) || /\b(days?|weeks?|months?)\b/.test(q))return;
   if(!income.test(q) && !/^(?:about |around |roughly |maybe )?[\d ]+$/.test(q))return;
-  if(/\b(already|posted|got paid|in checking|balance|pending|gross|received)\b/.test(q) || c.plan.paycheckHold)
+  if(/\b(already|posted|got paid|was paid|in checking|in my account|balance|pending|gross|received|deposited|cleared)\b/.test(q))
     return {error:'Let’s check deposits first. I only want to count new take-home pay that isn’t already in checking.'};
-  const parsed=parsePurchaseDate(raw,d.today,prior.through.slice(0,7));
+  const next=/\bnext (paycheck|check|payday)\b/.test(q);
+  const parsed=parsePurchaseDate(raw.replace(/\bnext payday\b/i,'next check'),d.today,prior.through.slice(0,7));
   const cents=purchaseAmount(parsed?.text??raw);
-  const date=parsed?.date||(/\bnext (paycheck|check|payday)\b/.test(q)?c.plan.forecast.nextPayday:prior.through);
+  const date=parsed?.date||(next?c.plan.forecast.nextPayday:prior.through);
   if(!cents || parsed?.error || parsed?.month || !d.series.some(r=>r.date===date))
-    return {error:'How much new take-home pay do you expect in total, and by what date? I’ll test it once.'};
-  return {cents,date};
+    return {error:d.pay.manual?'I kept your saved paycheck. To test a change, give me one take-home amount and date.':
+      'How much new take-home pay do you expect in total, and by what date? I’ll test it once.'};
+  // Only a check explicitly tied to the next payday can travel to a
+  // purchase or the income editor. A period total stays in this comparison.
+  const single=date===c.plan.forecast.nextPayday && (next || !!parsed?.date && /\bon\b/.test(q)) &&
+    !/\b(by|through|before|between|deposits|checks|paychecks|total|combined|altogether|in all)\b/.test(q);
+  return {cents,date,single};
 }
 
-function comparison(raw,q,c,previous,a) {
+function comparison(raw,q,c,previous,a,prior) {
   let mode=/\b(no pay|no income|no deposits|without (?:any )?(?:pay|deposits|income))\b/.test(q)?'none':
     /\b(late|smaller|delayed)\b/.test(q)?'stress':/\bon time\b/.test(q)?'expected':
     a.scenario==='stress'||a.scenario==='none'?a.scenario:previous?.mode||'expected';
   let d=outlookData(c,mode);
   if(!d)return {text:'Let’s check the next payday and refresh the plan before projecting a balance.',view:'payday',cta:'Check payday'};
+  if(c.plan.paycheckHold)return {view:'payday',cta:'Review payday',
+    text:'Your paycheck estimate is on hold. '+c.plan.paycheckHold+' I’ve left future pay out of the forecast.'};
   const trial=trialIncome(raw,q,c,previous,d);
   if(trial?.error)return {...outlookLink,text:trial.error,context:{outlook:previous}};
   if(trial && !/\b(late|smaller|delayed)\b/.test(q))mode='expected';
-  const estimate=trial || previous?.estimate;
+  const check=oneCheck(prior,c.plan.forecast);
+  const earlier=previous?.estimate;
+  const reusable=!earlier?.single || earlier.date===c.plan.forecast.nextPayday;
+  const estimate=trial || (reusable && earlier) || (check.testPay?
+    {cents:check.testPay,date:check.testPayday,single:true}:undefined);
   const through=trial?previous.through:throughPhrase(raw,d,previous,a);
   if(!d.series.some(r=>r.date===through))
     return {...outlookLink,text:'I can compare checking through '+day(d.series.at(-1).date)+'. For a longer goal, tell me how much you need and when.'};
@@ -92,6 +104,8 @@ function comparison(raw,q,c,previous,a) {
   }
   const focus=concernFor(q,a), concern=focus==='none'?previous?.concern||'none':focus;
   const context={outlook:{through,mode,concern,estimate}};
+  const singleTrial=mode==='expected' && estimate?.single && estimate.date===c.plan.forecast.nextPayday;
+  if(singleTrial)Object.assign(context,{testPay:estimate.cents,testPayday:estimate.date});
   const rows=d.series.filter(r=>r.date<=through), low=lowest(rows), end=rows.at(-1);
   const deposits=rows.filter(r=>r.payCents>0), total=sum(deposits,'payCents');
   const bills=sum(rows,'billsCents'), living=sum(rows,'essentialsCents');
@@ -102,7 +116,8 @@ function comparison(raw,q,c,previous,a) {
   const intro=(worried.test(q)||a.mood==='worried')?opening(c,concern):'';
   const timing=/\b(when|how long)\b/.test(q) && !trial;
   const single=total && d.pay.cadence==='once';
-  const missingLater=single && c.plan.paycheck?.followingDate<=through && !estimate;
+  const following=d.pay.manual?.followingDate;
+  const missingLater=single && following && following<=through && !estimate;
   const math=/\b(math|explain|how come|why)\b/.test(q);
   const lowGap=d.cushionCents-low.lowCents;
   const trend=change===0?'about where it started':usd(Math.abs(change))+(change>0?' higher':' lower');
@@ -122,20 +137,23 @@ function comparison(raw,q,c,previous,a) {
     (short?' That’s still '+usd(short)+' below your cushion.':' You’d be '+(end.marginCents?usd(end.marginCents)+' above':'right at')+' your cushion.');
   const incomeLine=needsPay?'':mode==='none'?'I left out every future deposit.':
     estimate && mode==='expected'?'I tested '+usd(estimate.cents)+' once on '+day(estimate.date)+', replacing projected pay.':
-    mode==='stress'?'I tested the next check three days late and smaller.'+(!total?' No pay lands by '+limit+' in that case.':''):
-    single?'That includes only one estimated check of '+usd(total)+' on '+day(deposits[0].date)+'.':
+    mode==='stress'?(single?'I tested only one smaller, delayed check of '+usd(total)+' on '+day(deposits[0].date)+'.':
+      'I tested the next check three days late and smaller.'+(!total?' No pay lands by '+limit+' in that case.':'')):
+    single?'I counted only '+(d.pay.manual?'your saved':'one estimated')+' check of '+usd(total)+' on '+day(deposits[0].date)+'.':
     total?'That counts '+usd(total)+' in projected pay.':'No pay is projected by '+limit+'.';
   const risk=lowGap>0 && !needsPay && (low.date<through || low.payCents)?
     'Checking could dip '+usd(lowGap)+' below your cushion on '+day(low.date)+(low.payCents?' before that day’s deposit':'')+'.'+
-    (estimate && total && low.date<=estimate.date?' If it arrives sooner, give me the total and earlier date to test.':''):'';
-  const prompt=needsPay||missingLater?'How much new take-home pay do you expect in total between now and '+limit+'?':'';
-  const text=intro+[headline,support,incomeLine,risk,prompt].filter(Boolean).join(' ');
+    (estimate && !estimate.single && total && low.date<=estimate.date?' If it arrives sooner, give me the total and earlier date to test.':''):'';
+  const later=missingLater?'I don’t have an amount for '+day(following)+' or later paydays.':'';
+  const prompt=needsPay?'How much new take-home pay do you expect in total between now and '+limit+'?':'';
+  const text=intro+[headline,support,incomeLine,later,risk,prompt].filter(Boolean).join(' ');
   const parts=math?[['Starting cash',d.openingCents],['Expected deposits',total],['Bills',-bills],['Essentials',-living],['Checking · '+limit,end.closingCents]]:
     needsPay?[['Bills through '+limit,bills],['Essentials',living]]:
     [['Starting cash',d.openingCents],['Checking · '+limit,end.closingCents],['Low · '+day(low.date),low.lowCents]];
   const link=estimate?{view:'forecast',cta:'See this estimate',projection:{amount:0,date:through,scenario:mode,testPay:estimate.cents,testPayDate:estimate.date}}:
     {...outlookLink,outlookMode:mode};
-  return {...link,context,text,parts,editPay:!!needsPay,note:'Before optional spending or transfers.'+
+  const review=singleTrial && !c.state.coach?.income && c.plan.paycheck?.source!=='manual' && estimate.cents<=1e10;
+  return {...link,context,text,parts,editPay:!!(needsPay||review),note:'Before optional spending or transfers.'+
     (c.plan.actions?.some(x=>x.decision==='verify')?' Some bills still need review.':''),
     next:needsPay?['priorities','noPay','food']:['math',mode==='expected'?'late':'onTime','priorities']};
 }
@@ -227,7 +245,7 @@ export function householdAnswer(raw,q,c,prior,intent,a={}) {
   const week=/\bweekend\b/.test(q) && !spent.test(q) && !/\bwhat bills|bills due|which bills\b/.test(q);
   if(week || prior.weekend && /\d/.test(q) && /^(?:how about |what about |and |instead )?[\d ]+$/.test(q) ||
      intent==='weekend' && !dated && !spent.test(q) && !prior.amount)return weekend(raw,q,ctx,a);
-  if(wantsOutlook || continued)return comparison(raw,q,ctx,continued?previous:null,a);
+  if(wantsOutlook || continued)return comparison(raw,q,ctx,continued?previous:null,a,prior);
   const goal=goalAnswer(raw,ctx,prior,intent,a);
   if(goal)return goal;
   const pastBill=/\b(did|have i|has|cleared|posted|paid|pending|go through)\b/.test(q) &&
@@ -237,8 +255,8 @@ export function householdAnswer(raw,q,c,prior,intent,a={}) {
     return priorityAnswer(raw,ctx,a);
   if((intent==='savings' && !prior.amount || saveRequest.test(q))
       && !spent.test(q))return savings(ctx);
-  if(intent==='outlook' && !prior.amount && !spent.test(q) && !(price.test(q)&&/\d/.test(q)))return comparison(raw,q,ctx,null,a);
+  if(intent==='outlook' && !prior.amount && !spent.test(q) && !(price.test(q)&&/\d/.test(q)))return comparison(raw,q,ctx,null,a,prior);
   if((worried.test(q)||a.mood==='worried') && !price.test(q) && !spent.test(q) && /\b(gas|groceries|money|broke)\b/.test(q))
-    return comparison(raw,q,ctx,null,a);
+    return comparison(raw,q,ctx,null,a,prior);
   return null;
 }

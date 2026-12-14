@@ -30,6 +30,16 @@ test('a bank hold hides spending, estimated income, bill details and the AI acti
   assert.match(html,/Check your connection/);
   assert.doesNotMatch(html,/\$|Rent|data-action="analyst"/);
 });
+test('an automatic refresh keeps the saved date visible without quoting pay or implying disconnection',()=>{
+  const patch={waiting:true,refreshing:true,ready:false,canBrief:false,
+    state:{...state,profile:{...state.profile,nextPayday:'2027-01-06'}}};
+  const html=today(patch);
+  assert.match(html,/Updating…/);
+  assert.match(html,/Saved payday · 2027-01-06/);
+  assert.doesNotMatch(html,/Check your connection|On hold|2027-01-05|\$|Rent|data-action="analyst"/);
+  for(const changes of [{connected:false},{retryPending:true},{payday:{accountId:'other'}}])
+    assert.match(today({...patch,bank:{...bank,...changes}}),/Check your connection/);
+});
 test('cross-account, expired or inconsistent feeds do not support a current decision',()=>{
   const current=(p=plan,b=bank)=>bankAligned(p,b,state.planning);
   assert.equal(current(),true);

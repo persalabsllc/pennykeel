@@ -93,8 +93,12 @@ function compare(data,scenario,p,ui) {
     stableDate?'Checking could dip below '+usd(cushionCents)+' on '+when(breach.date)+'. After that recovery, it stays at or above your cushion through '+last+'.':
     reliefDate?'At least one more dip below your cushion is possible through '+last+'.':
     'Checking could fall below '+usd(cushionCents)+' on '+when(breach.date)+' and stay below it through '+last+'.';
-  const basis=first?(scenario==='stress'?'Late check':'Expected')+' · '+usd(first.payCents)+' on '+when(first.date)+
-    (single?'. This is the only check included.':'. '+deposits.length+' estimated deposits through '+last+'.'):
+  const following=pay.manual?.followingDate;
+  const basis=p.paycheckHold?'Your estimate is on hold. This forecast leaves out future pay.':
+    first?(scenario==='stress'?'Late check':pay.manual?'Saved estimate':'Expected')+' · '+usd(first.payCents)+' on '+when(first.date)+
+    (single?'. This is the only check included.'+
+      (following && following<=series.at(-1).date?' There’s no estimate for '+when(following)+' or later paydays.':''):
+      '. '+deposits.length+' estimated deposits through '+last+'.'):
     noCheck?'No income estimate yet. This shows what checking alone would cover.':
     scenario==='none'?'This test leaves out all future deposits.':'No projected deposit falls in these 90 days.';
   const income=action('coach',noCheck?'Add income estimate':'Review income',link,'data-tab="income"');
