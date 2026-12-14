@@ -71,8 +71,10 @@ test('changing jobs, variable pay and manual estimates disable historical check 
     const plan=await setup(coach);
     assert.equal(plan.forecast.pattern,null);
     assert.equal(plan.stressLow,null);
-    assert.equal(plan.futureReserveCents,regular.futureReserveCents);
-    assert.equal(plan.safeToSpendCents,regular.safeToSpendCents);
+    // An explicit $250 low check covers less of the $400 bill than the
+    // $300 historical stress check. Preserve the more conservative reserve.
+    assert.equal(plan.futureReserveCents,coach.income?15000:regular.futureReserveCents);
+    assert.equal(plan.safeToSpendCents,coach.income?18750:regular.safeToSpendCents);
     if(!coach.income) assert.equal(render(plan).pay.value,'');
     const early=await setup(coach,true);
     assert.equal(early.paydayReview,true);

@@ -27,6 +27,14 @@ test('manual statuses never imply a posted payment or a biller receipt',()=>{
   assert.match(billStatus(bill,undefined).detail,/don’t have bank evidence/);
 });
 
+test('conflicting historical entries and stale match choices prompt review before payment',()=>{
+  const invalid=billStatus({...bill,reflected:true},evidence());
+  assert.equal(invalid.group,'review');
+  assert.match(invalid.detail,/before paying/);
+  const stale=billStatus(bill,{status:'review',staleAssignment:true,assignedIds:['d']});
+  assert.equal(stale.group,'review');
+  assert.match(stale.detail,/no longer matches/);
+});
 test('a bank exception takes priority over the user’s record until a replacement clears',()=>{
   const m=evidence(debit,returned);
   assert.equal(billStatus(manual,m).key,'returned');
@@ -68,4 +76,7 @@ test('register prioritizes returns, keeps bill and bank text escaped and preserv
   const tx={...m,matches:[{...debit,merchant:'<img>'}]};
   assert.doesNotMatch(billTimeline(first,tx,null,ui),/<img>|<bank>|<br>/);
   assert.match(billRegister([],new Map(),[],null,ui),/first bill/);
+  const savings={...bill,bankAccountId:'savings'};
+  assert.match(billRegister([savings],new Map(),[],null,{...ui,primary:'checking'}),/Outside checking plan/);
+  assert.doesNotMatch(billRegister([bill],new Map(),[],null,{...ui,primary:'checking'}),/Outside checking plan/);
 });

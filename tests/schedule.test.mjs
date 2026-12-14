@@ -34,7 +34,7 @@ test('only households with confirmed access and a current connection run', async
   f.change('new', false);
   const called = [];
   let now = hour;
-  const opts = { refreshCredit:async()=>{},clock: () => now, runTenant: async (env, id, run) => {
+  const opts = { expireDemos:async()=>{}, refreshCredit:async()=>{},clock: () => now, runTenant: async (env, id, run) => {
     assert.equal(env, f.env);
     assert.equal(run.automatic, true);
     assert.equal(run.nowISO, undefined); // Execution always rechecks the current clock.
@@ -55,7 +55,7 @@ test('overlapping ticks claim a household once and do not lose a new consent', a
   let exit;
   const finish = new Promise(resolve => { exit = resolve; });
   let calls = 0;
-  const opts = { refreshCredit:async()=>{},clock: () => hour, runTenant: async () => {
+  const opts = { expireDemos:async()=>{}, refreshCredit:async()=>{},clock: () => hour, runTenant: async () => {
     calls++; enter(); await finish; return {};
   } };
   const first = runScheduled(f.env, opts);
@@ -74,7 +74,7 @@ test('a failed account backs off without blocking other households; stale leases
   f.sql.prepare('UPDATE agent_schedule SET lease_id=?,next_due_ms=? WHERE member_id=?')
     .run('abandoned', hour - 1, 'c');
   let now = hour;
-  const opts = { refreshCredit:async()=>{},clock: () => now, runTenant: async (_, id) => {
+  const opts = { expireDemos:async()=>{}, refreshCredit:async()=>{},clock: () => now, runTenant: async (_, id) => {
     if (id === 'a') throw Error('provider unavailable');
     return {};
   } };
@@ -93,7 +93,7 @@ test('backlog progresses through bounded indexed batches', async () => {
   const f = fixture(); f.migrate();
   for (let i = 0; i < 23; i++) f.add('tenant-' + i);
   const seen = new Set();
-  const opts = { refreshCredit:async()=>{},clock: () => hour, runTenant: async (_, id) => {
+  const opts = { expireDemos:async()=>{}, refreshCredit:async()=>{},clock: () => hour, runTenant: async (_, id) => {
     assert.ok(!seen.has(id)); seen.add(id); return {};
   } };
   assert.equal((await runScheduled(f.env, opts)).completed, 8);

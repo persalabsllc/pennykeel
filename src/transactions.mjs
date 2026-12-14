@@ -102,6 +102,11 @@ async function commit(db, owner, source, meta, changes, extras = {}) {
     ' ON CONFLICT(owner_id,source,transaction_id) DO UPDATE SET payload=excluded.payload',owner,source,JSON.stringify(rows),...gate)));
   const choices=extras.choices || [];
   for (const [tx,bill] of choices) {
+    if (bill===null) {
+      statements.push(sql(db,'DELETE FROM bank_match_choices WHERE '+feedWhere+' AND transaction_id=? AND '+writeGuard,
+        owner,source,tx,...gate));
+      continue;
+    }
     statements.push(sql(db,'INSERT INTO bank_match_choices(owner_id,source,transaction_id,bill_id) SELECT ?,?,?,? WHERE '+writeGuard+
       ' ON CONFLICT(owner_id,source,transaction_id) DO UPDATE SET bill_id=excluded.bill_id',owner,source,tx,bill,...gate));
   }
@@ -284,16 +289,22 @@ export async function simulateBankActivity(env,owner,state,{eventId,billId,kind,
   throw new RequestError(409,conflict);
 }
 
-export async function setBankMatch(env,owner,state,{source='sample',transactionId,billId,nowISO=today()}={}) {
+export async function setBankMatch(env,owner,state,{source='sample',transactionId,billId,undo=false,nowISO=today()}={}) {
   const context=await connection(env,owner,state,source);
   assertThat(context,409,'Connect the selected account first.');
   const stored=await read(env.DB,owner,source);
   assertThat(stored.meta?.link_key===context.key,409,conflict);
   const feed=describe(stored,state,source,context,nowISO);
   const row=feed.matches.find(item=>item.billId===billId);
-  if (row && stored.choices[transactionId]===billId && row.matches.some(t=>t.id===transactionId)) return feed;
-  assertThat(typeof transactionId==='string' && row?.reviewIds.includes(transactionId),400,'Choose an observed transaction flagged for review on this bill.');
-  const ok=await commit(env.DB,owner,source,stored.meta,{},{choices:[[transactionId,billId]]});
+  assertThat(source==='sample' || feed.historyStatus==='HISTORICAL_UPDATE_COMPLETE',409,'Refresh bank activity before changing a match.');
+  if(undo===true) {
+    assertThat(row?.assignedIds?.includes(transactionId) && stored.choices[transactionId]===billId,
+      409,'This match changed. Check the latest activity.');
+  } else {
+    if (row && stored.choices[transactionId]===billId && row.matches.some(t=>t.id===transactionId)) return feed;
+    assertThat(typeof transactionId==='string' && row?.reviewIds.includes(transactionId),400,'Choose an observed transaction flagged for review on this bill.');
+  }
+  const ok=await commit(env.DB,owner,source,stored.meta,{},{choices:[[transactionId,undo===true?null:billId]]});
   assertThat(ok,409,conflict);
   return getBankFeed(env,owner,state,{source,nowISO});
 }

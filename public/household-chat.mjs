@@ -3,7 +3,8 @@ import {roadmapData} from './roadmap.mjs';
 import {priorityAnswer} from './priority-chat.mjs';
 import {goalAnswer} from './goal-chat.mjs';
 import {addMonths} from './saving.mjs';
-import {oneCheck,purchaseAmount} from './purchase.mjs';
+import {oneCheck,purchaseAmount,absentPay,trialAmount} from './purchase.mjs';
+import {initialPay,forecastScenario,purchaseCalendar} from './forecast.mjs';
 import {parsePurchaseDate} from './purchase-date.mjs';
 
 const currency=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -19,7 +20,7 @@ const spent=/\b(did i|last month|spent|have i|have we|transactions?|paid for)\b/
 const price=/\b(buy|price|afford|purchase|spend|cost)\b/;
 const worried=/\b(broke|struggling|stressed|stressful|tired|worried|scared|anxious|barely|rough|panicking|overwhelmed|sick of)\b/;
 const specific=/\b(rent|mortgage|power|electricity|electric|lights|phone|cell|insurance|utilities|water|internet)\b/;
-const saveRequest=/\b(how much (?:can|should|could|do) (?:i|we) (?:put away|save|set aside)|start saving|emergency fund|saving enough|recovery plan|build (?:my |our )?(?:reserve|savings)|savings plan)\b/;
+const saveRequest=/\b(how much (?:can|should|could|do) (?:i|we) (?:put away|put aside|save|set aside)|start saving|emergency fund|saving enough|recovery plan|build (?:my |our )?(?:reserve|savings)|savings plan)\b/;
 
 function concernFor(q,analysis) {
   if(/\b(gas|fuel|tank)\b/.test(q))return 'fuel';
@@ -65,7 +66,9 @@ function trialIncome(raw,q,c,prior,d) {
     return {error:'Let’s check deposits first. I only want to count new take-home pay that isn’t already in checking.'};
   const next=/\bnext (paycheck|check|payday)\b/.test(q);
   const parsed=parsePurchaseDate(raw.replace(/\bnext payday\b/i,'next check'),d.today,prior.through.slice(0,7));
-  const cents=purchaseAmount(parsed?.text??raw);
+  const active=prior.estimate;
+  const cents=trialAmount(parsed?.text??raw,c.plan,active?.single?
+    {testPay:active.cents,testPayday:active.date}:active?{testPayDate:active.date}:{});
   const date=parsed?.date||(next?c.plan.forecast.nextPayday:prior.through);
   if(!cents || parsed?.error || parsed?.month || !d.series.some(r=>r.date===date))
     return {error:d.pay.manual?'I kept your saved paycheck. To test a change, give me one take-home amount and date.':
@@ -78,14 +81,14 @@ function trialIncome(raw,q,c,prior,d) {
 }
 
 function comparison(raw,q,c,previous,a,prior) {
-  let mode=/\b(no pay|no income|no deposits|without (?:any )?(?:pay|deposits|income))\b/.test(q)?'none':
+  let mode=absentPay(raw)?'none':
     /\b(late|smaller|delayed)\b/.test(q)?'stress':/\bon time\b/.test(q)?'expected':
     a.scenario==='stress'||a.scenario==='none'?a.scenario:previous?.mode||'expected';
   let d=outlookData(c,mode);
   if(!d)return {text:'Let’s check the next payday and refresh the plan before projecting a balance.',view:'payday',cta:'Check payday'};
   if(c.plan.paycheckHold)return {view:'payday',cta:'Review payday',
     text:'Your paycheck estimate is on hold. '+c.plan.paycheckHold+' I’ve left future pay out of the forecast.'};
-  const trial=trialIncome(raw,q,c,previous,d);
+  const trial=absentPay(raw)?null:trialIncome(raw,q,c,previous,d);
   if(trial?.error)return {...outlookLink,text:trial.error,context:{outlook:previous}};
   if(trial && !/\b(late|smaller|delayed)\b/.test(q))mode='expected';
   const check=oneCheck(prior,c.plan.forecast);
@@ -159,6 +162,47 @@ function comparison(raw,q,c,previous,a,prior) {
 }
 
 
+// A cushion breach can occur well before an overdraft. Check actual daily
+// lows (including debits before payday), not just the closing balance.
+function overdraft(raw,q,{plan:p},prior) {
+  const f=p.forecast;
+  const basis=initialPay(p,f);
+  if(basis.early || p.paycheckHold)return {text:p.paycheckHold || 'Review deposits before checking for overdrafts.',view:'payday',cta:'Review payday'};
+  const trial=oneCheck(prior,f);
+  const estimate=prior.outlook?.estimate;
+  const testPay=trial.testPay || prior.testPayDate && prior.testPay || estimate?.cents;
+  const testPayDate=prior.testPayDate || (!estimate?.single?estimate?.date:undefined);
+  const pay=testPay?{amountCents:testPay,cadence:'once'}:basis;
+  const date=parsePurchaseDate(raw,f.days[0].date);
+  const until=/\b(?:until|through|before|by) (?:my |the )?(?:next )?(?:payday|paycheck|i get paid)\b/.test(q);
+  const end=until?f.nextPayday:date?.date || prior.outlook?.through || p.paycheck?.followingDate || p.protectThrough;
+  const days=f.days.filter(d=>d.date<=end);
+  if(!days.length || days.at(-1).date!==end || !until && (date?.error || date?.month))
+    return {text:'Which day in the forecast should I check for an overdraft?',view:'forecast',cta:'See forecast'};
+  const amount=price.test(q)?purchaseAmount(date?.text??raw):prior.amount||0;
+  const purchaseDate=price.test(q)?date?.date:prior.date;
+  if(amount===null || amount && purchaseDate && !days.some(d=>d.date===purchaseDate))
+    return {text:'What purchase amount and date should I include in this check?',view:'forecast',cta:'See forecast'};
+  const mode=absentPay(raw) || until?'none':/\b(late|smaller|delayed)\b/.test(q)?'stress':
+    /\bon time\b/.test(q)?'expected':prior.noPay?'none':prior.late?'stress':prior.scenario || prior.outlook?.mode || 'expected';
+  const calendar=amount?purchaseCalendar(p,f):f;
+  const {result}=forecastScenario(calendar,pay,{scenario:mode,purchaseCents:amount,purchaseDate,testPayDate});
+  const rows=result.series.slice(0,days.length);
+  const min=lowest(rows);
+  const negative=rows.find(d=>d.lowCents<0);
+  const outcome=negative?'Checking could go negative on '+day(negative.date)+'.':'I don’t see an overdraft through '+day(end)+' in this estimate.';
+  const low=' The low is '+usd(min.lowCents)+' on '+day(min.date)+'.';
+  const cushion=min.lowCents<f.cushionCents?' That’s '+usd(f.cushionCents-min.lowCents)+' below your cushion.':'';
+  const deposits=sum(rows,'payCents');
+  const basisLine=(deposits?' I counted '+usd(deposits)+' in estimated deposits':' I counted no future deposits')+
+    (amount?' and a purchase of '+usd(amount):'')+'.';
+  const limit=amount>p.safeToSpendCents && (!purchaseDate || purchaseDate<=p.periodEnd)?' That’s over your funded allowance.':'';
+  return {text:outcome+low+cushion+basisLine+limit,view:'forecast',cta:'See forecast',next:['late','noPay','bills'],
+    context:{...trial,amount,date:purchaseDate,scenario:mode,...(testPayDate?{testPay,testPayDate}:{})},
+    ...(calendar.goalReserveCents?{note:'Balances exclude '+usd(calendar.goalReserveCents)+' protected for savings goals.'}:{}),
+    projection:{amount,date:purchaseDate || days[0].date,scenario:mode,testPay,testPayDate}};
+}
+
 function weekend(raw,q,c,a) {
   const p=c.plan, f=p.forecast, today=f.days[0].date, weekday=new Date(today+'T00:00Z').getUTCDay();
   // Sunday is the remainder of this weekend. "Next weekend" means the
@@ -171,7 +215,7 @@ function weekend(raw,q,c,a) {
   const next=['priorities','savings','outlook'];
   if(explicit&&!requested)return {text:'What’s the total cost of the weekend plan? I’ll check it against what’s available.',view:'budget',cta:'View budget',next};
   const unverified=p.actions?.some(x=>x.decision==='verify');
-  const total=Math.max(0,f.openingCents-sum(rows,'billsCents')-sum(rows,'essentialsCents')-f.cushionCents);
+  const total=Math.max(0,purchaseCalendar(p,f).openingCents-sum(rows,'billsCents')-sum(rows,'essentialsCents')-f.cushionCents);
   const cap=Math.min(total,now);
   const limit='through '+day(endsEarly?p.periodEnd:sunday);
   let text=endsEarly?
@@ -208,7 +252,7 @@ function savings(c) {
   const text=(save?'I’d set aside up to '+usd(save)+' from current checking. The plan already allows for bills, essentials and your cushion.':
     'I’d keep the money in checking for now. Your plan has no surplus for savings today.')+step+goal;
   return {text,parts:[['Suggested savings now',save],['Remaining for extras',c.plan.safeToSpendCents]],
-    view:'roadmap',cta:'Open recovery plan',next:['weekend','goal','priorities']};
+    view:'roadmap',cta:'Goals & savings',next:['weekend','goal','priorities']};
 }
 
 export function payReportAnswer(c) {
@@ -235,12 +279,22 @@ export function payReportAnswer(c) {
 export function householdAnswer(raw,q,c,prior,intent,a={}) {
   if(c.ready===false || c.plan?.issues?.length || !c.plan?.forecast?.days?.length)return null;
   const ctx={...c,ready:true};
+  if(/\b(?:overdraft|overdrawn|overdraw|go negative|below zero|run out of money)\b/.test(q) && !spent.test(q))
+    return overdraft(raw,q,ctx,prior);
+  if(/\bthis week\b/.test(q) && /\b(?:spend|extras|fun|allowance|budget)\b/.test(q) && !spent.test(q) && !/\d/.test(q)){
+    const p=c.plan;
+    const today=p.forecast.days[0].date;
+    const sunday=plus(today,(7-new Date(today+'T00:00Z').getUTCDay())%7);
+    const limit=p.safeToSpendCents?'The most you can use for extras this week is '+usd(p.safeToSpendCents)+'.':'There’s no room for extras this week.';
+    return {text:limit+' That allowance covers all extras through '+day(p.periodEnd)+'.'+
+      (sunday>p.periodEnd?' Recheck after payday for the rest of this week.':''),view:'budget',cta:'View budget',next:['math','weekend','bills']};
+  }
   const previous=prior.outlook;
   const comparisonWords=/\b(better off|worse off|doing better|look like|where (?:will|would|am|do)|ahead|improv\w*|breathing room|room to breathe|outlook|recover|turn around|financially|comfortable|stop (?:being|living)|make (?:it|ends meet)|back on track|how (?:will|are|am) (?:i|we) (?:be|do|doing|look))\b/.test(q);
   const dated=/\b(next month|a month from|in a month|in (?:30|60|90) days|end of (?:the |this )?month|next (?:30|60|90) days)\b/.test(q);
   const wantsOutlook=!spent.test(q) && (comparisonWords && (dated || !price.test(q)) ||
     dated && /\b(checking|balance|money|cash|standing|situation|struggling|broke|have|feel)\b/.test(q) && !price.test(q));
-  const continued=previous && !price.test(q) && !spent.test(q) && !/\b(save|saving|savings|trip|vacation|rent|mortgage|phone|electricity|utilities)\b/.test(q) &&
+  const continued=previous && !price.test(q) && !spent.test(q) && !/\b(save|saving|savings|trip|vacation|rent|mortgage|phone|electricity|utilities|bills?)\b/.test(q) &&
     (follow.test(q)||dated||income.test(q)||/^(?:about |around |roughly |maybe )?[\d ]+$/.test(q));
   const week=/\bweekend\b/.test(q) && !spent.test(q) && !/\bwhat bills|bills due|which bills\b/.test(q);
   if(week || prior.weekend && /\d/.test(q) && /^(?:how about |what about |and |instead )?[\d ]+$/.test(q) ||
@@ -250,7 +304,8 @@ export function householdAnswer(raw,q,c,prior,intent,a={}) {
   if(goal)return goal;
   const pastBill=/\b(did|have i|has|cleared|posted|paid|pending|go through)\b/.test(q) &&
     !/\b(keep|cut off|shut off|disconnect\w*|protect|evict\w*)\b/.test(q);
-  if(!pastBill && (intent==='priorities' || /\b(priorities|prioritize|protect first|pay first|most urgent|most important|handle first|cut off|shut off|shutoff|disconnected|what needs attention)\b/.test(q) ||
+  const pricedItem=(price.test(q) || /\benough for\b/.test(q)) && /\d/.test(q) && !/\b(?:pay|bills?|payments?|cover|rent|mortgage|insurance)\b/.test(q);
+  if(!pastBill && !pricedItem && (intent==='priorities' || /\b(priorities|prioritize|protect first|pay first|most urgent|most important|handle first|cut off|shut off|shutoff|disconnected|what needs attention)\b/.test(q) ||
      specific.test(q) && /\b(keep|make sure|covered|cover|afford|enough|protect|can i pay|due first)\b/.test(q)))
     return priorityAnswer(raw,ctx,a);
   if((intent==='savings' && !prior.amount || saveRequest.test(q))

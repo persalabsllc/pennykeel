@@ -10,12 +10,18 @@ export function assumptions(calendar) {
   // An early deposit might already be in available cash. Ask for a new
   // assumption instead of immediately counting it a second time.
   const early=!!calendar.confirmPayday || (!!pattern && stamp(nextPayday)-stamp(pattern.lastDate)<periods[pattern.cadence]*DAY*.6);
+  if((pattern?.nextDate && pattern.nextDate!==nextPayday) || calendar.incomeHold)
+    return {amountCents:0,cadence:'once',early};
   return {amountCents:early?0:pattern?.amountCents??0,cadence:pattern?.cadence??'once',early};
 }
 
-function payday(first,cadence,index) {
+function payday({nextPayday:first,pattern},cadence,index) {
   if(index===0) return first;
   if(cadence==='once') return null;
+  // Use both observed anchors (including clipped month ends) everywhere a
+  // detected schedule applies. The fallback is for hypothetical frequencies.
+  if(pattern?.nextDate===first && pattern.cadence===cadence && pattern.payDates?.[0]===first)
+    return pattern.payDates[index]??null;
   if(cadence==='weekly'||cadence==='biweekly')
     return iso(stamp(first)+periods[cadence]*index*DAY);
   const [year,month,anchor]=first.split('-').map(Number);
@@ -34,7 +40,7 @@ export function simulate(calendar,{amountCents,cadence,scenario='expected',purch
   if(![amountCents,purchaseCents].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=1e11) ||
     !(cadence==='once'||Object.hasOwn(periods,cadence)) ||
     !['expected','stress','missed','none'].includes(scenario)) throw new RangeError('Check the forecast inputs.');
-  const {days,openingCents,cushionCents,nextPayday,delayDays}=calendar;
+  const {days,openingCents,cushionCents,delayDays}=calendar;
   // The calendar starts on the household's date, which can differ from the
   // browser's date. Reject out-of-range dates instead of charging today.
   const purchaseIndex=purchaseDate===undefined?0:days.findIndex(d=>d.date===purchaseDate);
@@ -42,7 +48,7 @@ export function simulate(calendar,{amountCents,cadence,scenario='expected',purch
   const credits=new Map();
   if(scenario!=='none' && amountCents) {
     for(let i=0;i<days.length;i++) {
-      const date=payday(nextPayday,cadence,i);
+      const date=payday(calendar,cadence,i);
       if(!date||date>days.at(-1).date) break;
       if(!i && scenario==='missed') continue;
       const stress=!i && scenario==='stress';

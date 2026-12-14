@@ -100,3 +100,14 @@
   .tx-info { padding-left:38px; }
   .tx-label b,.tx-value b { font-size:.9rem; }
 }
+@container pk-main (width < 17rem) {
+  .tx-list {padding-inline:12px}
+  .tx-list summary {grid-template-columns:auto minmax(0,1fr) auto;gap:6px 10px}
+  .tx-value {grid-area:2/2/3/4;text-align:left}
+  .tx-filter {flex-wrap:wrap;border-radius:22px}
+  .tx-find {gap:8px;padding-inline:12px}
+  .tx-find input {font-size:min(1rem,7.6cqw)}
+  .tx-meta {flex-wrap:wrap}
+  .tx-month {padding-inline:12px;overflow-x:auto}
+  .tx-month table {min-width:16rem}
+}

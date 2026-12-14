@@ -18,6 +18,8 @@ export function billStatus(bill, match, action) {
     return status("reversed", "Reversed", "review", "The payment was reversed. Check with your biller before paying again.", 0);
   if (evidence === "returned" || (returned && evidence !== "matched"))
     return status("returned", "Returned", "review", "A payment came back. Check with your biller before paying again.", 0);
+  if (match?.staleAssignment)
+    return status("review", "Recheck saved match", "review", "A transaction you confirmed no longer matches the bill details. Check the transaction before counting it as paid.", 1);
   if (evidence === "review" || match?.reviewIds?.length)
     return status("review", "Check bank match", "review", "The bank activity needs your review. Check which transactions belong to this bill before paying again.", 1);
   if (evidence === "matched") {
@@ -33,6 +35,8 @@ export function billStatus(bill, match, action) {
     return status("pending", "Pending at bank", verify ? "review" : "pending", verify
       ? "A debit is pending. Check your statement amount and due date before taking any action."
       : "The bank shows a pending debit. Wait for it to post before considering another payment.", 4);
+  if (bill?.status === "open" && bill.reflected)
+    return status("review", "Check payment status", "review", "You marked this bill unpaid and already reflected in checking. Review your bank activity and correct the entry before paying.", 1);
   const entry = action?.status === "user_confirmed" ? "paid" : bill?.status;
   if (Object.hasOwn(entries, entry)) {
     const [label, detail] = entries[entry];
@@ -54,14 +58,15 @@ const groups = {
   pending: ["Waiting", "In progress", "No payments in progress.", "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0"],
   posted: ["Posted", "Posted at bank", "No full bank matches yet.", "M5 12l4 4L19 6"],
 };
-function billEntry({bill, match, state}, {esc, usd, when}) {
+function billEntry({bill, match, state}, {esc, usd, when, primary}) {
   const date = when(bill.dueDate, {month:"short", day:"numeric", year:"numeric"});
+  const outside = primary && bill.bankAccountId && primary!==bill.bankAccountId;
   const remainder = state.key === "partial" && Number.isSafeInteger(match?.remainingCents)
     ? '<small>' + usd(match.remainingCents) + ' unmatched</small>' : "";
   const path = groups[state.group][3];
   return `<li><button data-action="bill" data-id="${esc(bill.id)}" type="button" class="bill-entry">
     <span class="bill-symbol" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path d="${path}"/></svg></span>
-    <span class="bill-name"><b>${esc(bill.label)}</b><small>Due ${esc(date)}${bill.templateId ? " · Monthly" : ""}</small></span>
+    <span class="bill-name"><b>${esc(bill.label)}</b><small>Due ${esc(date)}${bill.templateId ? " · Monthly" : ""}</small>${outside ? "<small>Outside checking plan</small>" : ""}</span>
     <span class="bill-value"><b>${usd(bill.amountCents)}</b>${remainder}</span>
     <span class="bill-state">${state.label}</span>
     <svg class="bill-arrow" aria-hidden="true" viewBox="0 0 20 20" width="16" height="16"><path d="M7 4l6 6-6 6"/></svg>

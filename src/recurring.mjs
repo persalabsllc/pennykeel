@@ -2,6 +2,12 @@
 const MAX_BILLS = 500;
 const DAY_MS = 86400000;
 
+export class RecurringLimitError extends RangeError {
+  constructor() {
+    super('Monthly bills exceed the 500-bill limit. Pause a schedule or remove unused bills before adding more.');
+  }
+}
+
 function dateValue(iso) {
   if (typeof iso !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(iso) || iso.startsWith('0000')) return NaN;
   const stamp = Date.parse(iso + 'T00:00:00.000Z');
@@ -45,6 +51,19 @@ function validTemplate(t) {
 
 const occurrenceId = (templateId, month) => 'rec:'+templateId+':'+month;
 const duplicateKey = (label,date) => JSON.stringify([label.trim().toLowerCase(),date]);
+
+// Check the complete schedule, including dates beyond the current register.
+// A skipped or manually moved installment no longer occupies its original date.
+export function conflictsWithSchedule(state,t,bill) {
+  const month=bill.dueDate.slice(0,7);
+  if (!t.enabled || (t.id===bill.templateId && bill.occurrenceMonth===month) ||
+      bill.dueDate<t.firstDueDate || t.label.trim().toLowerCase()!==bill.label.trim().toLowerCase() ||
+      dueForMonth(t.firstDueDate,monthNumber(bill.dueDate))!==bill.dueDate) return false;
+  const id=occurrenceId(t.id,month);
+  if (state.skippedRecurringIds?.includes(id) || state.receipts?.some(r=>r.billId===id)) return false;
+  const existing=state.bills.find(b=>b.templateId===t.id && b.occurrenceMonth===month);
+  return !existing || duplicateKey(existing.label,existing.dueDate)===duplicateKey(bill.label,bill.dueDate);
+}
 
 export function standingEligible(state, bill, nowISO=new Date().toISOString()) {
   const m = state?.mandate;
@@ -110,7 +129,7 @@ export function materializeRecurring(state, nowISO=new Date().toISOString()) {
       const id=occurrenceId(t.id,month);
       const key=duplicateKey(t.label,dueDate);
       if (ids.has(id) || byLabel.has(key)) continue;
-      if (output.length>=MAX_BILLS) throw new RangeError('The 500-bill limit would hide monthly obligations. Review the monthly dates and planning horizon.');
+      if (output.length>=MAX_BILLS) throw new RecurringLimitError();
       const requiresReview=dueDate<today || t.amountMode==='variable' || !t.verified;
       output.push({id,templateId:t.id,templateRevision:t.revision,occurrenceMonth:month,
         manualOverride:false,requiresReview,label:t.label,amountCents:t.amountCents,dueDate,

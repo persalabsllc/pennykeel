@@ -27,15 +27,24 @@ export function alertCandidates({state,plan,feed,now}) {
   if(payday?.accountId!==primaryAccountId || payday.through!==today) return [];
   const providerAge=Date.parse(now)-Date.parse(feed.providerUpdatedAt);
   const syncAge=Date.parse(now)-Date.parse(feed.asOf);
-  const delayed=providerAge>=2*DAY || syncAge>=2*DAY;
+  const incomplete=Date.parse(now)-Date.parse(state.historyIncompleteSince)>=2*DAY;
+  const delayed=providerAge>=2*DAY || syncAge>=2*DAY || incomplete;
   const failed=state.readFailed || !feed.connected;
   if(source!=='sample' && (failed || delayed)) {
     if(source==='live' && state.readFailed && feed.retryPending && !delayed) return [];
-    add('connection',feed.providerUpdatedAt||null,failed?'Bank update failed':'Bank activity is delayed',
-      'The plan is on hold. Check your bank connection in Accounts.','accounts','high');
+    const event=feed.historyTooLarge?'capacity':incomplete?['incomplete',state.historyIncompleteSince]:feed.providerUpdatedAt||null;
+    add('connection',event,failed?'Bank update failed':'Bank activity is delayed',
+      feed.historyTooLarge?'The bank history exceeds this review’s storage limit. Check your connection in Accounts.':
+        'The plan is on hold. Check your bank connection in Accounts.','accounts','high');
     return alerts;
   }
-  // Morning reminders can use the last complete activity read for one day.
+  // An activity-only callback deliberately clears the balance. Only warn for
+  // a genuinely old bank timestamp or a sustained missing balance on full reads.
+  const balanceStamp=state.balanceMissingSince || plan.observedAt;
+  if(source==='live' && Date.parse(now)-Date.parse(balanceStamp)>=2*DAY)
+    add('connection',['balance',balanceStamp],'Checking balance is delayed',
+      'Spending guidance is paused. Check your bank connection in Accounts.','accounts','high');
+  // Calendar reminders can use the last complete activity read for one day.
   // Only the stricter balance and transaction check below allows cash guidance.
   const providerRequired=source==='live' || !!feed.providerUpdatedAt;
   if(!feed.connected || plan.transactionsSyncedAt!==feed.asOf || plan.providerUpdatedAt!==feed.providerUpdatedAt ||
@@ -56,8 +65,13 @@ export function alertCandidates({state,plan,feed,now}) {
     const credit=posted.get(id), d=deposits.get(id);
     if(!credit || !d || d.date!==credit.date || !positive(d.amountCents) || d.amountCents!==-credit.amountCents ||
       daysApart(today,d.date)>7) continue;
-    add('payday',id,'Paycheck posted','Your bank shows a payroll deposit on '+dateLabel(d.date)+
-      '. Review your next payday.','payday');
+    // Corrections need a distinct delivery/read key even when the bank keeps
+    // its original transaction ID. The key is hashed before leaving the server.
+    const corrected=state.feedCache?.paydayCorrections?.includes(id);
+    const event=corrected?[id,state.feedCache.paydayBaseline?.versions?.[id]]:id;
+    add('payday',event,corrected?'Paycheck updated':'Paycheck posted',
+      (corrected?'Your bank updated the payroll deposit dated ':'Your bank shows a payroll deposit on ')+
+      dateLabel(d.date)+'. Review your next payday.','payday');
   }
   const matches=new Map(feed.matches.map(m=>[m.billId,m]));
   const bills=new Map(state.bills.filter(b=>b.bankSource===source &&

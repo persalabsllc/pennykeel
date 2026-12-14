@@ -39,6 +39,6 @@ export function cashCalendar({today,openingCents,nextPayday,cushionCents,obligat
     entry.bills.push({label:b.label,amountCents:b.reservedCents,
       kind:b.inFlight?'in flight':b.dueDate<today?'overdue':b.estimate||b.decision==='verify'?'estimate':'due'});
   }
-  const pattern=detectPayPattern(transactions,accountId,today);
+  const pattern=detectPayPattern(transactions,accountId,today,days.at(-1).date);
   return {openingCents,nextPayday,cushionCents,delayDays:PAY_DELAY_DAYS,pattern,days};
 }

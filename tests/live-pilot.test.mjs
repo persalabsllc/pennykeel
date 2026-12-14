@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHmac, randomBytes} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {quietNow,reservePush,deliverReserved} from '../src/alerts.mjs';
 import {openDatabase} from '../local/database.mjs';
 import {api} from '../src/api.mjs';
 import {digest,getSnapshot} from '../src/store.mjs';
@@ -127,7 +129,7 @@ async function fixture(t){
   return {env,DB,bank,ok,denied,request,activate,link,enroll,snapshot};
 }
 
-async function alertFixture(t) {
+async function alertFixture(t,timeZone) {
   const f=await fixture(t),{env,bank,ok,enroll}=f;
   const url=origin+'/api/alerts/plaid';
   const endpoint='https://web.push.apple.com/fixture-endpoint-1234567890';
@@ -159,6 +161,7 @@ async function alertFixture(t) {
     };
   }
   await enroll();
+  if(timeZone) await ok('profile',{...profile,timeZone});
   await ok('pilot/start',start);
   const {source,primaryAccountId}=(await ok('state')).planning;
   const scope={source,primaryAccountId};
@@ -693,6 +696,26 @@ test('incomplete reads neither replay old paychecks nor swallow new or reclassif
   assert.equal((await ok('plan')).paydayReview,false);
 });
 
+test('an incomplete live feed prevents deleting an apparently open bill or pruning it through its schedule',async t=>{
+  const {ok,bank,enroll,denied}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  const saved=await ok('bills',{label:'Power service',amountCents:4200,dueDate:'2027-03-10',
+    recurrence:'monthly',amountMode:'fixed',priority:'essential',verified:true,status:'open',reflected:false});
+  const schedule=saved.billTemplates[0];
+  bank.status='INITIAL_UPDATE_COMPLETE';
+  await ok('run',{});
+  assert.equal((await ok('bank/feed?source=live')).matches[0].status,'open');
+  await denied('bills',{id:saved.bills[0].id,remove:true},409);
+  await denied('templates',{...schedule,enabled:false},409);
+  const held=await ok('state');
+  assert.deepEqual(held.bills,saved.bills);
+  assert.deepEqual(held.billTemplates,saved.billTemplates);
+  bank.status='HISTORICAL_UPDATE_COMPLETE';
+  await ok('run',{});
+  const paused=await ok('templates',{...schedule,enabled:false});
+  assert.equal(paused.bills.length,0);
+});
 test('deleting one live monthly bill updates reserves and keeps other months after reload and sync',async t=>{
   const {ok,bank,enroll}=await fixture(t);
   await enroll();
@@ -1244,4 +1267,297 @@ test('chat in a private review discloses only questions and tone, then discards 
   assert.equal(revoked.data.analyst.chatEnabled,false);
   assert.equal((await save(revoked.data.analyst.scope,true)).status,409);
   assert.equal(env.FETCH.mock.callCount(),1);
+});
+
+test('the single daily Vercel check falls outside default quiet hours and sends Pacific reminders once',async t=>{
+  const config=JSON.parse(await readFile(new URL('../vercel.json',import.meta.url),'utf8'));
+  assert.deepEqual(config.crons,[{path:'/api/cron/refresh',schedule:'0 18 * * *'}]);
+  const {ok,env,pushes,device}=await alertFixture(t,'America/Los_Angeles');
+  const {prefs}= (await ok('state')).alerts;
+  for(const zone of ['Pacific/Honolulu','America/Anchorage','America/Los_Angeles','America/New_York'])
+    for(const date of ['2027-01-07','2027-07-07'])
+      assert.equal(quietNow(prefs,zone,date+'T18:00:00Z'),false);
+  await ok('alerts',{...device,action:'settings',prefs:{...prefs,kinds:['due']}});
+  await ok('bills',{label:'Water',amountCents:3500,dueDate:'2027-03-09',status:'open',reflected:false,
+    priority:'essential',verified:true});
+  t.mock.timers.tick(day+6*3600000);
+  await runScheduled(env);
+  assert.equal(pushes.length,1);
+  assert.equal((await ok('state')).alerts.items[0].title,'Bill due tomorrow');
+  t.mock.timers.tick(day);
+  await runScheduled(env);
+  assert.equal(pushes.length,1);
+});
+
+test('a corrected payroll amount with the same bank ID reopens review and gets one distinct alert',async t=>{
+  const {ok,bank,device,pushes,denied}=await alertFixture(t);
+  await ok('alerts',{...device,action:'settings',prefs:{kinds:['payday'],quiet:false,start:'21:00',end:'08:00'}});
+  const credit={...bank.debit,transaction_id:'raw-provider-payroll',name:'Acorn Payroll',amount:-1200,pending:false};
+  bank.activity.push(credit);
+  await ok('run',{});
+  const feed=await ok('bank/feed?source=live');
+  const alert=(await ok('state')).alerts.items[0];
+  await ok('alerts',{...device,action:'read',ids:[alert.id]});
+  const confirm={source:'live',primaryAccountId:device.primaryAccountId,expectedPayday:profile.nextPayday,
+    nextPayday:'2027-03-21',asOf:feed.asOf,reviewIds:feed.payday.newIds};
+  assert.equal((await ok('payday',confirm)).paydayReport.status,'confirmed');
+  t.mock.timers.tick(60_000);
+  credit.amount=-100;
+  const corrected=await ok('run',{});
+  assert.equal(corrected.paydayReport.status,'review');
+  assert.equal(corrected.paydayReport.postedCents,10000);
+  assert.equal(corrected.paydayReport.expectedDate,profile.nextPayday);
+  assert.equal(corrected.decision.paydayReview,true);
+  assert.equal(corrected.decision.safeToSpendCents,0);
+  await denied('payday',{...confirm,expectedPayday:confirm.nextPayday},409);
+  const updated=(await ok('state')).alerts.items[0];
+  assert.equal(updated.title,'Paycheck updated');
+  assert.notEqual(updated.id,alert.id);
+  assert.equal(updated.read,false);
+  await ok('run',{});
+  assert.equal(pushes.length,2);
+  const next=await ok('bank/feed?source=live');
+  await ok('payday',{...confirm,expectedPayday:confirm.nextPayday,asOf:next.asOf});
+  assert.equal((await ok('run',{})).paydayReport.status,'confirmed');
+  assert.equal(pushes.length,2);
+});
+
+test('partial history retains matched bills, a pending assignment follows posting, and undo is scoped',async t=>{
+  const {ok,bank,enroll,denied}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  const first={label:'Orchard',amountCents:60000,dueDate:'2027-03-09',verified:true,status:'open',
+    reflected:false,priority:'essential'};
+  await ok('bills',first);
+  const {bills:[a,b]}=await ok('bills',{...first,dueDate:'2027-03-10'});
+  const pending={...bank.debit,name:first.label,transaction_id:'raw-provider-hold',amount:600};
+  bank.activity.push(pending);
+  await ok('run',{});
+  const feed=()=>ok('bank/feed?source=live');
+  const transactionId=(await feed()).matches[0].reviewIds[0];
+  const assignment={source:'live',billId:a.id,transactionId};
+  await ok('bank/match',assignment);
+  bank.status='INITIAL_UPDATE_COMPLETE';
+  bank.activity.length=0;
+  assert.equal((await ok('run',{})).decision.status,'hold');
+  assert.deepEqual((await feed()).matches[0].assignedIds,[transactionId]);
+  await denied('bank/match',{...assignment,undo:true},409);
+  await denied('bills',{id:a.id,remove:true},409);
+  bank.activity.push({...pending,transaction_id:'raw-provider-posted',pending:false,
+    pending_transaction_id:pending.transaction_id});
+  bank.status='HISTORICAL_UPDATE_COMPLETE';
+  const {decision}=await ok('run',{});
+  assert.deepEqual(decision.actions.map(a=>a.status),['matched','open']);
+  assert.equal(decision.billsReservedCents,60000);
+  const [matched]=(await feed()).matches;
+  const posted=matched.matches[0].id;
+  assert.notEqual(posted,transactionId);
+  assert.deepEqual(matched.assignedIds,[posted]);
+  await denied('bank/match',{...assignment,undo:true},409);
+  const undo={...assignment,undo:true,transactionId:posted};
+  await denied('bank/match',{...undo,billId:b.id},409);
+  await ok('bank/match',undo);
+  assert.deepEqual((await feed()).matches.map(m=>m.status),['review','review']);
+  await denied('bank/match',undo,409);
+});
+
+test('an oversized refresh revokes prior guidance and allows an immediate recovery read',async t=>{
+  const {ok,bank,env,enroll,denied,snapshot}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  const prior=await ok('state');
+  assert.ok(prior.decision.safeToSpendCents>0);
+  const feed=()=>ok('bank/feed?source=live');
+  const saved=await feed();
+  bank.accounts[0].balances.available=1;
+  env.PLAID_PRODUCTION_FETCH=async(url,options)=>{
+    const body=JSON.parse(options.body);
+    if(!url.endsWith('/transactions/sync') || body.options.account_id!==bank.debit.account_id)
+      return bank.fetch(url,options);
+    const page=Number(body.cursor||0);
+    return Response.json({added:Array.from({length:500},(_,i)=>({...bank.debit,pending:false,
+      transaction_id:'raw-provider-'+(page*500+i)})),modified:[],removed:[],has_more:page<4,
+      next_cursor:String(page+1),transactions_update_status:bank.status});
+  };
+  t.mock.timers.tick(120_000);
+  await denied('run',{},413);
+  const held=await ok('state');
+  assert.equal(held.decision.status,'hold');
+  assert.equal(held.decision.availableCents,null);
+  assert.equal(held.decision.safeToSpendCents,0);
+  assert.deepEqual(held.alerts.items.map(a=>a.kind),['connection']);
+  assert.match(held.alerts.items[0].detail,/storage limit/);
+  const cached=await feed();
+  assert.equal(cached.connected,false);
+  assert.equal(cached.asOf,saved.asOf);
+  assert.deepEqual(cached.transactions,saved.transactions);
+  await snapshot();
+  env.PLAID_PRODUCTION_FETCH=bank.fetch;
+  bank.calls.length=0;
+  await ok('bank/update',{source:'live',primaryAccountId:prior.planning.primaryAccountId});
+  assert.equal(bank.calls.filter(path=>path==='/accounts/balance/get').length,1);
+  const current=await ok('state');
+  assert.equal(current.decision.status,'ready');
+  assert.equal(current.decision.availableCents,100);
+  assert.equal(current.decision.safeToSpendCents,0);
+  assert.ok(!current.alerts.items.some(a=>a.kind==='connection'));
+});
+
+test('a callback with an interrupted read retries via redelivery or the next tick without a balance charge',async t=>{
+  const {bank,ok,env,pushes,device,signed}=await alertFixture(t);
+  await ok('alerts',{...device,action:'settings',prefs:{kinds:['payday'],quiet:false,start:'21:00',end:'08:00'}});
+  let attempts=0;
+  const offline=async(url,options)=>{
+    if(url.endsWith('/transactions/sync')) {
+      attempts++;
+      return Response.json({},{status:500});
+    }
+    return bank.fetch(url,options);
+  };
+  for(const automatic of [false,true]) {
+    t.mock.timers.tick(60_000);
+    bank.activity.push({...bank.debit,transaction_id:'raw-provider-pay-'+automatic,name:'Acorn Payroll',amount:-1200,pending:false});
+    const deliver=await signed();
+    env.PLAID_PRODUCTION_FETCH=offline;
+    await deliver(503);
+    assert.equal((await ok('state')).decision.status,'hold');
+    env.PLAID_PRODUCTION_FETCH=bank.fetch;
+    if(automatic) {
+      const before=bank.calls.length;
+      await runScheduled(env);
+      assert.equal(bank.calls.length,before);
+      t.mock.timers.tick(15*60_000);
+      await runScheduled(env);
+    } else {
+      await deliver();
+      const count=bank.calls.filter(path=>path==='/transactions/sync').length;
+      await deliver();
+      assert.equal(bank.calls.filter(path=>path==='/transactions/sync').length,count);
+    }
+    assert.equal(pushes.length,automatic?2:1);
+    assert.equal(bank.calls.includes('/accounts/balance/get'),false);
+  }
+  assert.equal(attempts,4);
+});
+
+test('a persistently stale checking balance alerts once even with fresh transactions and clears on recovery',async t=>{
+  const {bank,ok,env,pushes}=await connectionFixture(t);
+  bank.accounts[0].balances.last_updated_datetime=new Date().toISOString();
+  for(let i=1;i<=3;i++) {
+    t.mock.timers.tick(day);
+    await runScheduled(env);
+    const st=await ok('state');
+    assert.equal(st.decision.status,'hold');
+    assert.equal(pushes.length,i>=2?1:0);
+    if(i>=2) assert.match(st.alerts.items[0].title,/balance is delayed/);
+  }
+  delete bank.accounts[0].balances.last_updated_datetime;
+  await ok('run',{});
+  assert.deepEqual((await ok('state')).alerts.items,[]);
+});
+
+test('a lapsed test subscription leaves budget export, push withdrawal and live erasure accessible without bank reads',async t=>{
+  const {ok,request,bank,env,snapshot}=await alertFixture(t);
+  const member={'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID};
+  env.REQUIRE_TEST_SUBSCRIPTION='1';
+  assert.equal((await request('state')).status,402);
+  assert.equal((await request('pilot')).status,402);
+  const permissions=(await request('account/permissions',undefined,member)).data;
+  assert.equal(permissions.review,'live');
+  assert.equal(permissions.push,true);
+  const exported=(await request('account/export',{confirm:true},member)).data;
+  assert.equal(exported.source,'live');
+  assert.equal(exported.settings.cushionCents,profile.cushionCents);
+  assert.doesNotMatch(JSON.stringify(exported),/accountId|transactions|deviceId|Fixture|history|accessToken/i);
+  assert.deepEqual(bank.calls,[]);
+  const off=await request('account/withdraw',{confirm:true,permission:'push',revision:permissions.revision},member);
+  assert.equal(off.status,200);
+  assert.equal((await request('account/permissions',undefined,member)).data.push,false);
+  assert.deepEqual(bank.calls,['/item/webhook/update']);
+  await ok('pilot/erase',{confirm:true});
+  assert.equal((await snapshot()).privateBank,undefined);
+  assert.deepEqual(bank.calls,['/item/webhook/update','/item/remove']);
+});
+
+test('a bill scheduled after reservation cancels the push before delivery',async t=>{
+  const {env,DB,bank,ok,device,pushes}=await alertFixture(t);
+  await ok('alerts',{...device,action:'settings',prefs:{kinds:['due'],quiet:false,start:'21:00',end:'08:00'}});
+  const {bills:[bill],decision}=await ok('bills',{label:'Water',amountCents:3500,dueDate:'2027-03-09',
+    status:'open',reflected:false,priority:'essential',verified:true});
+  const id=env.PENNYKEEL_LIVE_MEMBER_ID;
+  const {state,revision}=await loadWorkspace(env,DB,id,new Date().toISOString(),origin);
+  const feed=()=>ok('bank/feed?source=live');
+  const job=await reservePush(env,state,decision,await feed());
+  assert.ok(job);
+  await saveWorkspace(env,DB,id,revision,state);
+  await ok('bills',{...bill,status:'scheduled'});
+  const outcome=await deliverReserved(env,id,origin,job,async()=>({plan:await ok('plan'),feed:await feed()}));
+  assert.equal(outcome,'paused');
+  assert.deepEqual(pushes,[]);
+  assert.deepEqual(bank.calls,[]);
+  assert.deepEqual((await ok('state')).alerts.items,[]);
+});
+
+test('a missing available balance warns after two days even if bank response timestamps are fresh',async t=>{
+  const {bank,ok,pushes}=await connectionFixture(t);
+  bank.accounts[0].balances.available=null;
+  await ok('run',{});
+  assert.equal(pushes.length,0);
+  t.mock.timers.tick(2*day);
+  await ok('run',{});
+  const st=await ok('state');
+  assert.equal(st.decision.status,'hold');
+  assert.equal(pushes.length,1);
+  assert.equal(st.alerts.items[0].kind,'connection');
+  assert.match(st.alerts.items[0].title,/balance is delayed/);
+  bank.accounts[0].balances.available=1000;
+  await ok('run',{});
+  assert.deepEqual((await ok('state')).alerts.items,[]);
+});
+
+test('a failed first review does not leave a fresh-looking setup balance available',async t=>{
+  const {bank,env,ok,enroll,denied}=await fixture(t);
+  await enroll();
+  await ok('run',{});
+  assert.equal((await ok('plan')).status,'ready');
+  env.PLAID_PRODUCTION_FETCH=async(url,options)=>url.endsWith('/accounts/balance/get')
+    ?Response.json({},{status:500}):bank.fetch(url,options);
+  await denied('pilot/start',start,409);
+  assert.equal((await ok('pilot')).history,null);
+  const plan=await ok('plan');
+  assert.equal(plan.status,'hold');
+  assert.equal(plan.availableCents,null);
+  assert.equal(plan.safeToSpendCents,0);
+  env.PLAID_PRODUCTION_FETCH=bank.fetch;
+  await ok('pilot/start',start);
+  assert.equal((await ok('pilot')).history.daysReviewed,1);
+});
+
+test('repeated partial imports warn once after two days and upgrade an ID-only payroll baseline safely',async t=>{
+  const {env,DB,bank,ok,pushes}=await connectionFixture(t);
+  const credit={...bank.debit,transaction_id:'raw-provider-migration',name:'Spruce Payroll',amount:-750,pending:false};
+  bank.activity.push(credit);
+  await ok('run',{});
+  const feed=await ok('bank/feed?source=live');
+  await ok('payday',{source:'live',primaryAccountId:feed.payday.accountId,expectedPayday:profile.nextPayday,
+    nextPayday:'2027-03-21',asOf:feed.asOf,reviewIds:feed.payday.newIds});
+  bank.status='INITIAL_UPDATE_COMPLETE';
+  await ok('run',{});
+  const id=env.PENNYKEEL_LIVE_MEMBER_ID;
+  const {state,revision}=await loadWorkspace(env,DB,id,new Date().toISOString(),origin);
+  state.feedCache.paydayBaseline={asOf:feed.asOf,ids:feed.payday.newIds};
+  await saveWorkspace(env,DB,id,revision,state);
+  for(let i=1;i<=3;i++) {
+    t.mock.timers.tick(day);
+    await runScheduled(env);
+    assert.equal(pushes.length,i>=2?1:0);
+  }
+  assert.equal((await ok('state')).alerts.items[0].title,'Bank activity is delayed');
+  bank.status='HISTORICAL_UPDATE_COMPLETE';
+  const fresh=await ok('run',{});
+  assert.equal(fresh.paydayReport.status,'confirmed');
+  assert.equal(fresh.decision.paydayReview,false);
+  assert.deepEqual((await ok('state')).alerts.items,[]);
+  credit.amount=-500;
+  assert.equal((await ok('run',{})).paydayReport.status,'review');
 });

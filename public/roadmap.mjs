@@ -56,7 +56,7 @@ function projectPace(plan,data){
 
 export function roadmapData({state,plan:p,bank,ready}){
   const configured=!!(state.planning?.confirmed && state.planning.primaryAccountId);
-  const review=!!(p?.paydayReview || p?.forecast?.confirmPayday || bank?.payday?.newIds?.length);
+  const review=!!(p?.paycheckHold || p?.paydayReview || p?.forecast?.confirmPayday || bank?.payday?.newIds?.length);
   const f=p?.forecast;
   const active=!!(ready && configured && !review && p?.status==='ready' && !p.creditHoldReasons?.length &&
     !p.issues?.length && bankAligned(p,bank,state.planning) && f?.days?.length===90 &&
@@ -64,7 +64,7 @@ export function roadmapData({state,plan:p,bank,ready}){
     [p.cushionCents,p.shortfallCents,p.savingsCents].every(money));
   const today=active?f.days[0].date:localDate(state.profile,Number.isFinite(Date.parse(p?.asOf))?new Date(p.asOf):new Date());
   const {emergencyCents=100000,months=3,items=[]}=state.goals||{};
-  const goals=items.map(g=>({...g,...goalPace(g,today)}));
+  const goals=items.map(g=>({...g,...goalPace(g,today),funding:active?p.goalFunding?.rows.find(r=>r.id===g.id):undefined}));
   const goalPaceCents=sum(goals.filter(g=>!g.overdue),'monthlyCents');
   const data={ready:active,today,configured,review,months,emergencyCents,goals,goalPaceCents,
     savingsCents:null,reserveCents:null,saveNowCents:null,monthlyCostCents:null,
@@ -168,7 +168,12 @@ function targets(d,ui){
       <div class="rm-pair"><h3>${esc(g.label)}</h3>${action('goal-edit','Edit','rm-link','data-id="'+esc(g.id)+'" aria-label="Edit '+esc(g.label)+'"')}</div>
       <p>${usd(g.savedCents)} of ${usd(g.targetCents)} · ${when(g.dueDate,longDate)}</p>
       <progress aria-label="${esc(g.label)} progress" max="${g.targetCents}" value="${g.savedCents}"></progress>
-      <b>${detail}</b></div>`;
+      <b>${detail}</b>
+      ${g.budget&&!g.complete?`<p class="rm-tip">${g.funding?
+        (g.funding.requestedCents===0?'You’re caught up for this period.':
+          usd(g.funding.protectedCents)+' reserved in your savings plan.'+
+          (g.funding.requestedCents>g.funding.protectedCents?' Still need '+usd(g.funding.requestedCents-g.funding.protectedCents)+' for this period.':''))
+        :'Budget protection on. Waiting for a current plan.'}</p>`:''}</div>`;
   }).join('');
   return `<section class="rm-card rm-goals">
     <div class="rm-pair"><h2>Savings goals</h2>${action('goal-edit','+ Add goal','rm-link')}</div>
@@ -176,14 +181,14 @@ function targets(d,ui){
     ${d.goals.filter(g=>!g.complete && !g.overdue).length>1?'<p><b>'+usd(d.goalPaceCents)+'</b> needed in the next month across upcoming goals.</p>':''}
     ${!d.ready?action('reserve-settings','Edit targets','rm-link'):''}
     ${d.overcommitted?'<p class="rm-warning">Your goals show more saved than your selected savings balance. Check the amounts before counting on them.</p>':''}
-    ${d.goals.length?'<p class="rm-foot">You update the amounts saved. These targets don’t change your budget or move money.</p>':''}
+    ${d.goals.length?'<p class="rm-foot">Only protected goals affect your budget. Earlier deadlines come first. Update progress once you transfer money.</p>':''}
     </section>`;
 }
 
 export function roadmapPage(context,ui){
   const d=roadmapData(context), p=context.plan;
   return `<div class="rm-page">
-    <div class="rm-pair"><h1>Recovery plan</h1>${ui.nav('budget','Budget','rm-link')}</div>
+    <div class="rm-pair"><h1>Goals &amp; savings</h1>${ui.nav('budget','Budget','rm-link')}</div>
     <div class="rm-grid">
       <div>${headline(d,p,ui)}${d.configured?targets(d,ui):''}</div>
       ${d.ready?'<div>'+reserves(d,p,ui)+'</div>':''}

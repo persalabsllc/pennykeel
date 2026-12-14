@@ -6,44 +6,30 @@ const DAY=86_400_000;
 const plus=(date,n)=>new Date(Date.parse(date)+n*DAY).toISOString().slice(0,10);
 const money=n=>Number.isSafeInteger(n) && n>=0 && n<=1e11;
 
-// Use the same regular pay sequence that passed the forecast's strict check.
-// Preserve each half of a twice-monthly schedule independently, including
-// month-end checks and dates that were clipped in February.
-function followingPayday(date,source) {
-  const {cadence,deposits}=source;
-  if(cadence==='weekly' || cadence==='biweekly') return plus(date,cadence==='weekly'?7:14);
-  if(cadence!=='monthly' && cadence!=='semimonthly') return null;
-  const twice=cadence==='semimonthly';
-  const lane=deposits.filter((_,i)=>!twice || i%2===0);
-  const [year,month]=(twice?lane[0].date:date).split('-').map(Number);
-  const last=new Date(Date.UTC(year,month+1,0)).getUTCDate();
-  const monthEnd=lane.every(d=>plus(d.date,1).endsWith('-01'));
-  const anchor=monthEnd?last:Math.max(...lane.map(d=>Number(d.date.slice(8))));
-  return new Date(Date.UTC(year,month,Math.min(last,anchor))).toISOString().slice(0,10);
-}
-
 function fromHistory(calendar,payday,personal) {
   const pattern=calendar.pattern;
   if(personal?.changingJobs || (personal?.payType && personal.payType!=='regular') ||
     !pattern || !Number.isInteger(pattern.count) || pattern.count<3 || payday.hasReversal || payday.sources.length!==1) return null;
   const payer=payday.sources[0];
-  if(payer.nextDate!==calendar.nextPayday || payer.cadence!==pattern.cadence ||
+  if(pattern.payDates?.[0]!==calendar.nextPayday ||
+    (calendar.nextPayday!==payday.through && (payer.nextDate!==calendar.nextPayday || payer.cadence!==pattern.cadence)) ||
     payer.deposits.length!==pattern.count || payer.deposits[0].date!==pattern.lastDate ||
     payer.medianCents!==pattern.amountCents || payer.lowCents!==pattern.lowCents || payer.highCents!==pattern.highCents) return null;
   return {source:'history',incomeCents:pattern.amountCents,lowCents:pattern.lowCents,highCents:pattern.highCents,
-    followingDate:followingPayday(calendar.nextPayday,payer)};
+    followingDate:pattern.payDates[1]};
 }
 
 // A bank can show a paycheck before payday or include a pending credit in its
 // available balance. Do not add a plausible match a second time. A coincidental
 // small refund should not be confused with one component of a commission check.
-function possibleMatch(feed,estimate,date,parts) {
+function possibleMatch(feed,estimate,date,parts,reviewedId) {
   const since=plus(date,-PAY_DELAY_DAYS);
   // Identified payroll can arrive outside the amount range, especially for
   // variable pay. Bank processing can also leave a credit pending for days.
-  if(feed.payday.sources.some(s=>s.deposits.some(d=>d.date>=since))) return true;
+  if(feed.payday.sources.some(s=>s.deposits.some(d=>d.id!==reviewedId && d.date>=since))) return true;
   return feed.transactions.some(t=>{
     if(t.accountId!==feed.payday.accountId || t.transfer || t.amountCents>=0 || t.date<since) return false;
+    if(reviewedId && !t.pending && t.id===reviewedId) return false;
     const amount=-t.amountCents;
     if(amount===estimate.incomeCents) return true;
     const category=t.category?.detailed || t.category?.primary || t.category;
@@ -52,6 +38,39 @@ function possibleMatch(feed,estimate,date,parts) {
     const inRange=amount>=(estimate.lowCents??estimate.incomeCents) && amount<=(estimate.highCents??estimate.incomeCents);
     return (inRange || parts.includes(amount)) && /commission|bonus/i.test(text);
   });
+}
+
+// Check the calendar itself, even for a saved-data preview where there is no
+// eligible paycheck panel to propagate a hold.
+export function historicalPayOverlap(calendar,feed,accountId) {
+  const {amountCents}=assumptions(calendar);
+  if(!amountCents) return false;
+  const {lowCents,highCents}=calendar.pattern;
+  const scoped={transactions:feed.transactions||[],payday:{accountId,sources:[]}};
+  return possibleMatch(scoped,{incomeCents:amountCents,lowCents,highCents},calendar.nextPayday,[]);
+}
+
+export const overlapMessage='A deposit may already match this estimate. Check your transactions and update the expected pay.';
+
+// A customer can distinguish a new check from one particular historical
+// deposit. No confirmation can dismiss a pending credit or new payroll.
+export function earlyPayReview(state,calendar,feed) {
+  const payday=feed?.payday;
+  const pattern=calendar?.pattern, date=calendar?.nextPayday;
+  const last=payday?.sources?.[0]?.deposits?.[0];
+  if(!pattern || !last?.id || !assumptions(calendar).early || payday.newIds?.length ||
+    payday.sources.length!==1 || payday.hasReversal || !last.amountCents || last.date!==pattern.lastDate ||
+    !state.planning.confirmed || payday.accountId!==state.planning.primaryAccountId ||
+    feed.source!==state.planning.source || payday.through!==calendar.days[0].date ||
+    !Array.isArray(feed.transactions)) return null;
+  const manual=state.coach?.income;
+  const parts=manual?[manual.baseCents,manual.commissionCents,manual.otherCents]:[];
+  const estimate=manual?{...manual,incomeCents:parts.reduce((n,v)=>n+v,0)}:{incomeCents:pattern.amountCents};
+  if(possibleMatch(feed,estimate,date,parts,last.id)) return null;
+  const record=state.separatePay;
+  const confirmed=manual?.date===date && record?.source===state.planning.source && record.accountId===payday.accountId &&
+    record.date===date && record.lastDate===last.date && record.depositId===last.id && record.amountCents===last.amountCents;
+  return {date,lastDate:last.date,confirmed};
 }
 
 // Apportion the calendar's already-rounded reserve. Assign leftover pennies
@@ -70,9 +89,9 @@ function categories(state,days,total) {
   return result;
 }
 
-// Preview only. Neither assumed nor entered income is part of today's funds.
+// Neither assumed nor entered income is part of today's funds.
 // The calendar already accounts for unreflected debits and in-flight bills.
-export function paycheckPlan(plan,state,feed,onHold) {
+export function paycheckPlan(plan,state,feed,onHold,onStress) {
   const manual=state.coach?.income;
   const hold=message=>{
     if(manual) onHold?.(message);
@@ -103,8 +122,10 @@ export function paycheckPlan(plan,state,feed,onHold) {
     return hold('Check the expected take-home amount and range.');
   const end=calendar.days.findIndex(d=>d.date===followingDate);
   if(end<0 || followingDate<=date) return hold('Choose a following payday inside the forecast and after the first payday.');
-  if(possibleMatch(feed,estimate,date,parts))
-    return hold('A deposit may already match this estimate. Check your transactions and update the expected pay.');
+  if(possibleMatch(feed,estimate,date,parts,calendar.separatePay ? state.separatePay?.depositId : null)) {
+    onHold?.(overlapMessage);
+    return null;
+  }
 
   // Stop before the following deposit, after that day's debits. A late check
   // that lands beyond this window contributes nothing to the stressed result.
@@ -119,6 +140,7 @@ export function paycheckPlan(plan,state,feed,onHold) {
   const stressIncomeCents=Math.min(manual?.lowCents??incomeCents,Math.floor(incomeCents*3/4));
   const stressDate=plus(date,PAY_DELAY_DAYS);
   const stressed=project(stressDate,stressIncomeCents);
+  onStress?.(stressed);
   return {...estimate,date,openingCents,billsCents,essentialsCents,...split,cushionCents,
     marginCents:expected.closingCents-cushionCents,beforePayCents:expected.series.find(d=>d.date===date).lowCents,
     lowBalanceCents:expected.low.lowCents,lowDate:expected.low.date,stressIncomeCents,stressDate,

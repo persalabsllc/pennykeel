@@ -1,4 +1,4 @@
-import {assertThat,blankHousehold,memberDb,RequestError,getSnapshot,saveSnapshot,isSampleAccount,limitRequests} from './store.mjs';
+import {assertThat,blankHousehold,memberDb,RequestError,getSnapshot,saveSnapshot,isSampleAccount,limitRequests,digest} from './store.mjs';
 import {identityKeyConfigured,sealIdentity,openIdentity} from './identity-crypto.mjs';
 import {startHistory,recordReview,historyActive,reportHistory} from './pilot-history.mjs';
 import {pilotCredentialIssue,createPilotLink,exchangePilotLink,readPilotAccounts,pilotFeed,removePilot,temporaryBankRead} from './pilot-provider.mjs';
@@ -54,17 +54,77 @@ export async function saveWorkspace(env,db,id,revision,state) {
   await saveSnapshot(db,id,revision,raw||state);
 }
 
-const completeHistory='HISTORICAL_UPDATE_COMPLETE';
-function paydayBaseline(asOf,payday) {
-  return {asOf,ids:payday.sources.flatMap(source=>source.deposits.map(d=>d.id))};
+function withholdBalances(book) {
+  book.readFailed=true;
+  book.accounts=book.accounts.map(a=>({...a,observedAt:null,currentCents:null,availableCents:null}));
 }
-function lastCompletePaydays(cache,checking,zone) {
-  if(cache?.paydayBaseline) return cache.paydayBaseline;
+
+// Failed imports must revoke the previous spending decision even when the new
+// history cannot fit. Keep the last committed book and use its original revision
+// so an in-flight refresh cannot resurrect a disconnected account.
+export async function saveBankUpdate(env,db,id,revision,state) {
+  try { await saveWorkspace(env,db,id,revision,state); }
+  catch(error) {
+    const raw=state[outer];
+    if(error.code!==413 || !raw) throw error;
+    const prior=await openBank(env,id,raw.privateBank);
+    withholdBalances(prior);
+    delete prior.bankRetryUntil;
+    delete prior.activityRetryAt;
+    // Omit redundant null fields to leave room even at the size limit.
+    for(const account of prior.accounts) {
+      delete account.currentCents;
+      delete account.sourceUpdatedAt;
+    }
+    prior.historyTooLarge=true;
+    await sealBank(env,id,raw,raw.privateBank.phase,prior);
+    await saveSnapshot(db,id,revision,raw);
+    throw error;
+  }
+}
+
+const completeHistory='HISTORICAL_UPDATE_COMPLETE';
+async function paydayBaseline(asOf,payday) {
+  // Bind each version to its scoped bank ID. Keep the actual amount, date
+  // and payer in the transaction cache only.
+  const versions=await Promise.all(payday.sources.flatMap(source=>source.deposits.map(async d=>
+    [d.id,await digest(JSON.stringify([d.id,d.date,d.amountCents,source.label]))])));
+  return {asOf,versions:Object.fromEntries(versions)};
+}
+async function lastCompletePaydays(cache,checking,zone) {
+  if(cache?.paydayBaseline?.versions) return cache.paydayBaseline;
   // Existing reviews can be upgraded from the last complete feed, including
   // when the first refresh after the upgrade returns only partial history.
-  if(cache?.meta?.history_status!==completeHistory || !cache.meta.as_of) return null;
+  if(cache?.meta?.history_status!==completeHistory || !cache.meta.as_of) return cache?.paydayBaseline||null;
   const asOf=cache.meta.as_of;
   return paydayBaseline(asOf,analyzePaydays(cache.rows,checking,householdDay(asOf,zone)));
+}
+
+// A partial stream cannot prove an earlier row was removed. Keep missing rows
+// and assignments until the next complete snapshot can reconcile the ledger.
+function reconcileActivity(previous,data) {
+  const complete=data.historyStatus===completeHistory;
+  const prior=new Map((previous?.rows||[]).map(t=>[t.id,t]));
+  const current=new Map(data.transactions.map(t=>[t.id,t]));
+  const choices={};
+  const assigned=previous?.choices||{};
+  const superseded=new Map();
+  for(const tx of data.transactions) {
+    const id=tx.pendingTransactionId;
+    if(!tx.pending && id) superseded.set(id,(superseded.get(id)||0)+1);
+  }
+  for(const tx of data.transactions) {
+    const old=prior.get(tx.id) || (!tx.pending && prior.get(tx.pendingTransactionId));
+    if(!old || !assigned[old.id]) continue;
+    if(old.id!==tx.id && (!old.pending || superseded.get(old.id)!==1)) continue;
+    if(old.accountId===tx.accountId && old.amountCents===tx.amountCents && old.merchant===tx.merchant)
+      choices[tx.id]=assigned[old.id];
+  }
+  if(!complete) {
+    for(const [id,tx] of prior) if(!current.has(id)) current.set(id,tx);
+    for(const [id,bill] of Object.entries(assigned)) if(!choices[id] && !superseded.has(id)) choices[id]=bill;
+  }
+  return {rows:[...current.values()].filter(t=>!superseded.has(t.id)),choices};
 }
 
 export async function liveInputs(env,id,state,refresh,now,{activityOnly=false,retryWhileOpen=false}={}) {
@@ -86,20 +146,26 @@ export async function liveInputs(env,id,state,refresh,now,{activityOnly=false,re
       checkWindow(state);
       assertThat(balances.length===ids.size,409,'An account is unavailable. Refresh your connection.');
       state.accounts=balances;
-      // A bank can temporarily return an empty, incomplete stream on a
-      // subsequent poll. Preserve the original data timestamps and matches,
-      // but mark the history incomplete so the snapshot cannot authorize advice.
-      const paydayBaseline=lastCompletePaydays(previous,p.primaryAccountId,state.profile.timeZone);
+      if(!activityOnly) {
+        const checking=balances.find(a=>a.id===p.primaryAccountId);
+        if(Number.isSafeInteger(checking?.availableCents)) delete state.balanceMissingSince;
+        else state.balanceMissingSince??=now;
+      }
+      // An empty partial stream contains no new evidence or timestamps.
+      const paydayBaseline=await lastCompletePaydays(previous,p.primaryAccountId,state.profile.timeZone);
+      if(data.historyStatus===completeHistory) delete state.historyIncompleteSince;
+      else state.historyIncompleteSince??=now;
       if(data.historyStatus!==completeHistory && !data.transactions.length && previous?.rows?.length) {
         state.feedCache={...previous,paydayBaseline,meta:{...previous.meta,history_status:data.historyStatus}};
       } else {
-        const prior=previous?.choices||{};
-        const choices=Object.fromEntries(data.transactions.filter(t=>prior[t.id]).map(t=>[t.id,prior[t.id]]));
+        const {rows,choices}=reconcileActivity(previous,data);
         state.feedCache={meta:{as_of:data.asOf,provider_updated_at:data.providerUpdatedAt,history_status:data.historyStatus},
-          rows:data.transactions,choices,paydayIds:previous?.paydayIds||[],paydayBaseline};
+          rows,choices,paydayIds:previous?.paydayIds||[],paydayCorrections:previous?.paydayCorrections||[],paydayBaseline};
       }
       delete state.readFailed;
+      delete state.historyTooLarge;
       delete state.bankRetryUntil;
+      delete state.activityRetryAt;
     } catch(error) {
       checkWindow(state);
       if(![409,502,503].includes(error.status??error.code)) throw error;
@@ -111,8 +177,9 @@ export async function liveInputs(env,id,state,refresh,now,{activityOnly=false,re
       else delete state.bankRetryUntil;
       // Never log the provider message, bank data or household identifiers.
       console.warn('PennyKeel bank read',stage,temporary?error.readReason:'unavailable',defer?'retry':'hold');
-      state.readFailed=true;
-      state.accounts=state.accounts.map(a=>({...a,observedAt:null,currentCents:null,availableCents:null}));
+      if(activityOnly && temporary) state.activityRetryAt=Date.now()+15*60_000;
+      else delete state.activityRetryAt;
+      withholdBalances(state);
     }
   }
   const context={accountIds:ids,checking:p.primaryAccountId};
@@ -121,20 +188,31 @@ export async function liveInputs(env,id,state,refresh,now,{activityOnly=false,re
     // Only complete reads advance the baseline. A recent credit can become
     // recognizable as payroll without a change to its transaction ID.
     const previousPay=state.feedCache.paydayBaseline;
+    const currentPay=await paydayBaseline(feed.asOf,feed.payday);
     if(state.history && previousPay) {
       const since=householdDay(previousPay.asOf,state.profile.timeZone);
-      const seen=new Set(previousPay.ids);
+      // Older active reviews might only have IDs if an upgrade occurred
+      // while history was incomplete. Don't replay those as newly posted.
+      const seen=previousPay.versions || Object.fromEntries(previousPay.ids.map(id=>[id,null]));
       const notices=new Set(feed.payday.newIds);
+      const corrections=new Set(state.feedCache.paydayCorrections);
       const cutoff=Math.max(Date.parse(since)-3*86400000,Date.parse(feed.payday.through)-7*86400000);
       for(const source of feed.payday.sources) for(const deposit of source.deposits) {
-        if(!seen.has(deposit.id) && Date.parse(deposit.date)>=cutoff) notices.add(deposit.id);
+        const corrected=seen[deposit.id] && seen[deposit.id]!==currentPay.versions[deposit.id];
+        if(!Object.hasOwn(seen,deposit.id) && Date.parse(deposit.date)>=cutoff) notices.add(deposit.id);
+        if(corrected && (Date.parse(deposit.date)>=cutoff || state.paydayRecord?.latest?.ids?.includes(deposit.id))) {
+          notices.add(deposit.id);
+          corrections.add(deposit.id);
+        }
       }
       state.feedCache.paydayIds=feed.payday.newIds=[...notices];
+      state.feedCache.paydayCorrections=[...corrections].filter(id=>notices.has(id));
     }
-    state.feedCache.paydayBaseline=paydayBaseline(feed.asOf,feed.payday);
+    state.feedCache.paydayBaseline=currentPay;
   }
   if(state.readFailed) {
     feed.connected=false;
+    if(state.historyTooLarge) feed.historyTooLarge=true;
     if(state.bankRetryUntil>Math.max(Date.now(),Date.parse(now))) feed.retryPending=true;
   }
   feed.candidates=feed.candidates.filter(c=>c.accountId===p.primaryAccountId);

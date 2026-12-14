@@ -9,9 +9,45 @@ const day=date=>new Date(date+'T12:00Z').toLocaleDateString('en-US',{month:'shor
 const words='one two three four five six seven eight nine ten eleven twelve'.split(' ');
 const duration=/\b(\d{1,3}|a|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)[ -]+(months?|weeks?|years?|days?)\b/gi;
 const vacation=/\b(vacation|trip|holiday|getaway|cruise|honeymoon)\b/i;
-const saving=/\b(saving up|saving for|save up|save for|savings? goal|goal|set aside|put away|already saved|saved up)\b/i;
+const saving=/\b(saving up|saving for|save up|save for|savings? goal|goal|set aside|put away|put aside|already saved|saved up)\b/i;
 const cost=/\b(cost|price|target|budget|instead|goal is)\b/i;
 const paid=/\b(payroll|paychecks?|deposits?|take.home|income|salary|commission|get paid|spent|paid|owe)\b/i;
+const perCheck=/\b(?:(?:each|per|every|a|from each|from every|out of each|out of every) (?:pay ?day|pay ?check|check)|every time i get paid)\b/i;
+const frequencies=[
+  ['biweekly',/\b(?:bi[ -]?weekly|every (?:other week|two weeks|2 weeks|14 days))\b/i],
+  ['semimonthly',/\b(?:semi[ -]?monthly|twice (?:a |each |per )?month)\b/i],
+  ['weekly',/\b(?:weekly|every week|every (?:7|seven) days)\b/i],
+  ['monthly',/\b(?:monthly|once a month|every month)\b/i]
+];
+
+// Count opportunities to save, never future income. A single manual amount
+// and its following date alone do not establish a recurring pay schedule.
+function paycheckPace(c,goal,pace,frequency,count) {
+  const {forecast:f,paycheck:pay,paycheckHold}=c.plan;
+  if(paycheckHold || f.incomeHold)return {text:'Review payday before planning a contribution from each check.'};
+  const start=f.nextPayday;
+  const pattern=pay?.source==='history' && f.pattern?.nextDate===start ? f.pattern:null;
+  const schedule=frequency||pattern?.cadence;
+  let checks=count;
+  if(!checks && start && start>=f.days[0].date){
+    const days=(Date.parse(goal.dueDate)-Date.parse(start))/86400000;
+    if(days<=0)return {text:'The next payday is on or after your target date. I can’t count it toward this goal.'};
+    if(!frequency && pattern?.payDates?.length && goal.dueDate<=f.days.at(-1).date)
+      checks=pattern.payDates.filter(d=>d>=start && d<goal.dueDate).length;
+    else if(schedule==='weekly' || schedule==='biweekly')checks=Math.ceil(days/(schedule==='weekly'?7:14));
+    else if(schedule==='monthly'){
+      const months=(+goal.dueDate.slice(0,4)- +start.slice(0,4))*12+ +goal.dueDate.slice(5,7)- +start.slice(5,7);
+      checks=months+Number(addMonths(start,months)<goal.dueDate);
+    }else if(!schedule && pay?.followingDate>=goal.dueDate)checks=1;
+  }
+  if(!checks)return {text:schedule==='semimonthly' || !start?
+    'How many paychecks will arrive before the goal date? Two paydays a month can fall on different dates.':
+    'How often are you paid, or how many paychecks will arrive before the goal date? I won’t assume a schedule from one check.'};
+  const rate=Math.ceil(pace.remainingCents/checks);
+  const timing=count?'': ' starting '+day(start);
+  return {rate,text:'That takes '+usd(rate)+' per paycheck across '+checks+' expected '+(checks===1?'payday':'paydays')+
+    timing+' before the deadline. That’s the target pace. Recheck available cash each payday.'};
+}
 
 // Durations, prices and savings have separate roles. Never read the "6"
 // in "6 months" as a second price or change the target on a savings update.
@@ -78,15 +114,19 @@ function numbers(d,goal,pace) {
 export function goalAnswer(raw,c,prior={},intent='',analysis={}) {
   if(!c?.state || c.waiting || c.bankError || c.ready===false || c.source && c.source!==c.state.planning?.source)return null;
   const previous=prior?.goal;
+  const asksPerCheck=perCheck.test(raw);
+  const timing=frequencies.find(([,pattern])=>pattern.test(raw));
+  const counted=raw.match(/\b(\d{1,3}) (?:pay ?checks?|pay ?days?|checks?)(?: left| remaining)?\b/i);
+  const scheduleReply=!!prior.perCheck && !!(timing || counted);
   const trip=vacation.test(raw);
   if(trip && /\b(?:grocery|groceries|store|shopping|errand|gas station)\b/i.test(raw) && !saving.test(raw))return null;
-  const explicit=trip || saving.test(raw) || /\bsave\s+(?:up\s+)?\$?\d/i.test(raw);
+  const explicit=trip || saving.test(raw) || /\bsave\s+(?:up\s+)?\$?\d/i.test(raw) || asksPerCheck && /\bsave\b/i.test(raw);
   const follow=previous && (/^(?:what about|how about|instead|actually|by |in |around |the |\$?\d)/i.test(raw) ||
     /\b(?:months?|weeks?|years?|saved|set aside|target|instead|goal|that trip|monthly|weekly)\b/i.test(raw) ||
     (!previous.dueDate && !!parsePurchaseDate(raw,c.plan?.forecast?.days?.[0]?.date)?.date));
-  if(!explicit && !follow && !(intent==='goal' && /\d/.test(raw)))return null;
-  if(!explicit && /\b(?:buy|spend|afford|bills?|rent|gas|groceries|weekend|purchase|checking|payment|payday)\b/i.test(raw))return null;
-  if(!trip && /\b(?:how much|what) (?:can|could|should) (?:i|we) (?:save|set aside|put away)\b/i.test(raw) && !/\d|for (?:a|the|my) /i.test(raw))return null;
+  if(!explicit && !follow && !scheduleReply && !(previous && asksPerCheck) && !(intent==='goal' && /\d/.test(raw)))return null;
+  if(!explicit && !scheduleReply && !asksPerCheck && /\b(?:buy|spend|afford|bills?|rent|gas|groceries|weekend|purchase|checking|payment|payday)\b/i.test(raw))return null;
+  if(!trip && !asksPerCheck && /\b(?:how much|what) (?:can|could|should) (?:i|we) (?:save|set aside|put away|put aside)\b/i.test(raw) && !/\d|for (?:a|the|my) /i.test(raw))return null;
   const d=roadmapData({...c,ready:true});
   if(!d.ready)return null;
   const names=d.goals.filter(g=>raw.toLowerCase().includes(g.label.toLowerCase()) || trip && vacation.test(g.label));
@@ -96,10 +136,29 @@ export function goalAnswer(raw,c,prior={},intent='',analysis={}) {
   const same=previous && (label==='Savings goal'||label===previous.label||trip&&vacation.test(previous.label));
   const draft=same && (!selected || selected.id===previous.id)?previous:selected;
   const goal={label:draft?.label||label,savedCents:draft?.savedCents??0,targetCents:draft?.targetCents,dueDate:draft?.dueDate,
-    ...(draft?.id?{id:draft.id}:{})};
-  const reply=(text,extra={})=>({text,view:'roadmap',cta:'See recovery plan',context:{goal},next:[],...extra});
+    ...(draft?.id?{id:draft.id}:{}),...(draft?.budget?{budget:draft.budget}:{})};
+  const perPay=asksPerCheck || same && prior.perCheck;
+  const frequency=perPay && (timing?.[0] || same && prior.frequency);
+  const context=perPay?{goal,perCheck:true,frequency}:{goal};
+  const reply=(text,extra={})=>({text,view:'roadmap',cta:'Goals & savings',context,next:[],...extra});
   if(names.length>1 || !draft && !trip && status && !/\d/.test(raw) && d.goals.length>1)
-    return {text:'Which savings goal should we look at? You can check each one in your recovery plan.',view:'roadmap',cta:'See savings goals'};
+    return {text:'Which savings goal should we look at? You can check each one in Goals & savings.',view:'roadmap',cta:'Goals & savings'};
+  if(perPay){
+    const contribution=raw.match(/(\$?\s*\d[\d,.]*)\s+(?:each|per|every|a) (?:pay ?check|pay ?day|check)\b/i);
+    if(contribution){
+      const rate=purchaseAmount(contribution[1]);
+      if(!rate || !goal.targetCents || !goal.dueDate || /\d/.test(raw.replace(contribution[0],'')))
+        return reply('What total do you need and by what date? I’ll keep the contribution separate.');
+      const pace=goalPace(goal,d.today);
+      if(pace.complete||pace.overdue)return reply('Let’s check your target and date before testing a contribution.');
+      const needed=paycheckPace(c,goal,pace,frequency,prior.checks);
+      return reply(needed.text+(needed.rate?' '+usd(rate)+(rate>=needed.rate?' would meet that pace.':' would leave you '+usd(needed.rate-rate)+' short per check.'):''));
+    }
+    raw=raw.replace(perCheck,' ');
+    if(timing)raw=raw.replace(timing[1],' ');
+    if(counted)raw=raw.replace(counted[0],' ');
+    if(scheduleReply && !/\d/.test(raw))raw='';
+  }
   if(paid.test(raw) && /\d/.test(raw))return reply('How much do you want to save in total, and by what date? I’ll keep income separate.');
   const contribution=raw.match(/(\$?\s*\d[\d,.]*)\s+(?:(?:a|per|each|every) (?:month|week)|monthly|weekly)\b/i);
   if(contribution) {
@@ -137,6 +196,9 @@ export function goalAnswer(raw,c,prior={},intent='',analysis={}) {
   const text=(pace.complete?goal.label+' · '+usd(goal.targetCents)+'.':
     'To have '+usd(goal.targetCents)+purpose+' by '+day(goal.dueDate)+', you’d need about '+rate+(goal.savedCents?' after the '+usd(goal.savedCents)+' already set aside.':' starting from zero.'))+
     ' '+numbers(d,goal,pace);
-  return reply(text,{parts:[['Target',goal.targetCents],['Still to save',pace.remainingCents]],
+  if(perPay)context.checks=counted?Number(counted[1]):!parsed.date && !timing && same?prior.checks:undefined;
+  const check=perPay && !pace.complete?paycheckPace(c,goal,pace,frequency,context.checks):null;
+  return reply(text+(check?' '+check.text:''),{parts:[['Target',goal.targetCents],['Still to save',pace.remainingCents],
+    ...(check?.rate?[['Needed per paycheck',check.rate]]:[])],
     ...(!goal.id || changed?{goalDraft:goal,cta:goal.id?'Review goal changes':'Review goal'}:{})});
 }

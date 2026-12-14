@@ -132,8 +132,11 @@ function reportCard(report,{pay,saved},bank,p,{esc,usd,when,nav,action}) {
 
 function paydayForm(p,pay,saved,{esc,when,action,err},hasEstimate) {
   const earliest=plus(pay.through,1), latest=plus(pay.through,365);
-  const date=!p.paydayReview && saved>=earliest && saved<=latest ? saved : "";
+  const overlap=hasEstimate && !pay.newIds.length && p.paydayOverlap?.date===saved && saved>=earliest;
+  const date=(!p.paydayReview || overlap) && saved>=earliest && saved<=latest ? saved : "";
   const prompt=pay.newIds.length ? "Check the deposits above and confirm the next check you still expect. Extras are paused until you review." :
+    overlap ? "Your saved check is close to a previous deposit. If these checks are for different pay periods, confirm that below. Your estimate will stay separate from available cash." :
+    p.paydayOverlap ? "Your saved payday is close to an earlier deposit. To distinguish them, enter the expected check amount in Paycheck preview." :
     p.paydayReview ? "The saved date is close to a posted check. Extras stay paused while those dates overlap. Keep the correct date even if you changed jobs." :
     saved && saved<=pay.through ? "Your expected payday has arrived. Check your transactions before moving the date forward. If pay is late, confirm the new date with your employer." :
     "Use the next check you expect, even if it comes from a different employer.";
@@ -147,6 +150,7 @@ function paydayForm(p,pay,saved,{esc,when,action,err},hasEstimate) {
       <label>Expected date${saved?' · saved '+when(saved,full):''}
         <input type="date" name="nextPayday" required min="${earliest}" max="${latest}" value="${esc(date)}">
       </label>
+      ${overlap?`<label class="check"><input type="checkbox" name="separatePay">My ${when(saved,full)} check is separate from the ${when(p.paydayOverlap.lastDate,full)} deposit.</label>`:""}
       ${err}
       <button class="btn" type="submit">Confirm next payday</button>
     </form>
@@ -157,7 +161,7 @@ function paydayForm(p,pay,saved,{esc,when,action,err},hasEstimate) {
 }
 
 function cash(p,{esc,when,usd,nav,line,note,action,actionRow}) {
-  const problem=p.issues?.[0] || p.creditHoldReasons?.[0];
+  const problem=p.issues?.[0] || p.creditHoldReasons?.[0] || p.paycheckHold;
   if(p.status!=="ready" || problem || p.paydayReview) {
     return `<section class="panel pd-cash"><h2>Allocation on hold</h2>
       ${note(problem || (p.forecast?.confirmPayday ? "Confirm the next expected date to recalculate your plan." : "Your next check may already be in checking. The allowance stays on hold until the dates are clear."))}
@@ -184,7 +188,8 @@ function cash(p,{esc,when,usd,nav,line,note,action,actionRow}) {
         p.futureReserveCents?"<p>We held extra cash for a smaller, delayed paycheck.</p>":""}
     </div>
     ${free ? `<h3>Suggested split</h3>
-      ${line("Savings",usd(p.savingsCents))}${line("Investing",usd(p.investingCents))}
+      ${p.goalFunding?.protectedCents?line("Protected for goals",usd(p.goalFunding.protectedCents))+
+        line("Other savings",usd(p.savingsCents-p.goalFunding.protectedCents)):line("Savings",usd(p.savingsCents))}${line("Investing",usd(p.investingCents))}
       ${line("Extra debt payment",usd(p.debtCents))}${line("Fun left this month",usd(p.monthlyFunRemainingCents))}`:""}
     <div class="pd-allowance">
       <span class="eyebrow">Safe to spend through ${esc(when(p.periodEnd))}</span>
@@ -210,12 +215,12 @@ function history({pay,saved,testable:calendar},{esc,when,usd,action,line,nav}) {
       ${testable && count>1 ? `<div class="actions">${s.lowCents<s.medianCents ? test("Test low","lowCents"):""}${test("Test median","medianCents")}</div>`:""}
     </article>`;
   }).join("");
-  return `<section class="panel pd-history"><h2>Pay by source</h2>
+  return `<details class="panel pd-history"${pay.hasReversal||pay.newIds.length?" open":""}><summary>Pay by source · ${pay.sources.length===1?"1 source":pay.sources.length+" sources"}</summary>
     <p class="panelintro">Up to 120 days of posted payroll in checking. Estimates need at least three checks on a regular schedule.</p>
     ${pay.hasReversal?'<p class="issues">A possible payroll reversal was excluded. Check the original transactions.</p>':""}
     ${testable && pay.sources.some(s=>s.deposits.length>1)?`<p class="small">${saved?"Preview only · using your saved balance. ":""}Test one check on ${when(calendar.nextPayday)} in Forecast. Tests never change your plan.</p>`:""}
     ${rows}${nav("activity","View transactions →")}
-  </section>`;
+  </details>`;
 }
 
 export function paydayPage(p,bank,state,ui) {
@@ -234,8 +239,10 @@ export function paydayPage(p,bank,state,ui) {
   const split=saved ? `<section class="panel pd-cash"><h2>Allocation on hold</h2>
     ${note("Payday confirmation and spending amounts will be available once your balance and activity are up to date.")}
     ${nav("plan","Review your plan →")}</section>` : cash(p,ui);
+  const compact=date>pay.through && !p.paydayReview && !p.paycheckHold && !pay.newIds.length && !saved;
+  const schedule=compact?`<details class="panel pd-schedule"><summary>Next payday · ${ui.when(date,full)} · Edit</summary>${next}</details>`:next;
   return title+`<div class="pd-grid">
-    <div class="stack pd-main">${reportCard(state.paydayReport,snapshot,bank,p,ui)||posted(snapshot,bank,ui)}${next}${paycheckPanel(p,state,ui)}</div>
+    <div class="stack pd-main">${reportCard(state.paydayReport,snapshot,bank,p,ui)||posted(snapshot,bank,ui)}${schedule}${paycheckPanel(p,state,ui)}</div>
     ${split}${pay.sources.length||pay.hasReversal ? history(snapshot,ui):""}
   </div>`;
 }

@@ -10,7 +10,7 @@
   --pk-shadow:0 6px 28px #234a9910,0 2px 6px #3d55a008;
   --pk-fill:linear-gradient(130deg,#0071f7,#384eef);
   --pk-deep:radial-gradient(ellipse at 95% 12%,#355de3 0%,transparent 62%),linear-gradient(125deg,#152e73,#183ea8);
-  font:400 16px/1.45 var(--sans);
+  font:400 100%/1.45 var(--sans);
   -webkit-text-size-adjust:100%;
   scroll-padding-bottom:var(--pk-bottom);
 }
@@ -50,19 +50,20 @@ h3 {font-weight:660}
 }
 .pk-orb svg{filter:drop-shadow(0 0 4px #fff6)}
 .pk-icon{display:block;flex:none}
-.pk-header {padding-top:env(safe-area-inset-top,0px);height:var(--pk-top)}
-.pk-headinner {display:flex;align-items:center;height:100%;gap:14px;max-width:1190px;margin:auto;padding:0 var(--pk-g)}
+.pk-header {padding-top:env(safe-area-inset-top,0px);flex:none;container:pk-shell / inline-size}
+.pk-headinner {display:flex;align-items:center;min-height:calc(var(--pk-top) - env(safe-area-inset-top,0px));gap:14px;max-width:1190px;margin:auto;padding:0 var(--pk-g)}
 .pk-brand,.pk-source {background:transparent;border:0;min-height:44px;padding:0;display:flex;align-items:center;color:inherit}
 .pk-source {margin-left:auto;color:var(--muted);font-weight:580;font-size:.73rem;gap:6px;line-height:1.16;text-align:left}
 .pk-source:before{content:"";display:block;width:7px;height:7px;flex:none;border-radius:100%;background:#279a87;box-shadow:0 0 0 3px #43b4961e}
 .pk-header:has(+ .pk-main .bank-update:not([hidden])) .pk-source:before{background:#de780a;box-shadow:0 0 0 3px #ffa52e23}
 .pk-header .alert-bell {border-color:white;box-shadow:0 4px 16px #233a7811;color:var(--ink);flex:none}
-.alert-bell span{background:#ec3c52;top:-1px;right:-2px}
-.pk-main{margin:0 auto;max-width:1190px;padding:14px var(--pk-g) calc(var(--pk-bottom) + 24px)}
+.alert-bell span{background:#d92140;top:-1px;right:-2px;line-height:max(18px,1.1em)}
+.pk-main{margin:0 auto;max-width:1190px;padding:14px var(--pk-g) calc(var(--pk-bottom) + 24px);container:pk-main / inline-size}
 .pk-main[data-page=plan],.pk-main[data-page=more]{max-width:1010px}
 .pk-main[data-page=penney]{padding:0 0 var(--pk-bottom)}
 .pk-main[data-page=penney]>.bank-update {margin-inline:var(--pk-g)}
 .pk-tabs {
+  container:pk-nav / inline-size;
   position:fixed;bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:10;
   left:50%;transform:translateX(-50%);width:min(568px,calc(100% - 24px));
   height:73px;background:#fffffff7;border:1px solid #ffffff;
@@ -102,6 +103,7 @@ h3 {font-weight:660}
 .pk-cardbase span{text-align:right}
 .pk-prompt,.pk-group,.pk-more-grid>div>.pk-row,fieldset.pk-group {background:white;border-radius:24px;box-shadow:var(--pk-shadow);border:1px solid white}
 .pk-prompt{padding:16px 17px;margin-top:18px;background:linear-gradient(114deg,#fffffffc 25%,#f9faff 100%)}
+.pk-focus>.pk-prompt:first-child{margin:0 0 14px}
 .pk-prompthd,.pk-section,.pk-footer,.pk-queries,.pk-brief,.pk-ask{display:flex;gap:8px;align-items:center}
 .pk-prompthd{gap:11px}
 .pk-prompthd .pk-orb{height:34px;width:34px}
@@ -110,11 +112,12 @@ h3 {font-weight:660}
 .pk-prompt p{margin:10px 0 14px;font-size:1rem;line-height:1.42;letter-spacing:-.016em;overflow-wrap:anywhere}
 .pk-ask{padding:4px 5px 4px 15px;border-radius:34px;background:#f0f3fa;border:1px solid #e3e8f4}
 .pk-ask:focus-within{border-color:#798dff;box-shadow:0 0 0 4px #4578f512}
-.pk-ask input{width:0;min-width:0;flex:1;padding:0;min-height:43px;border:0;background:none;color:var(--ink);outline:none;font-size:16px}
+.pk-ask input{width:0;min-width:0;flex:1;padding:0;min-height:43px;border:0;background:none;color:var(--ink);outline:none;font-size:max(16px,1rem)}
 .pk-ask input::placeholder{color:#5c6b86;opacity:1}
 .pk-ask button{width:43px;height:43px;border-radius:50%;background:var(--pk-fill);color:white;border:none;display:grid;place-items:center;box-shadow:0 3px 9px #0064fd3b}
 .pk-queries{margin-top:11px;flex-wrap:wrap}
 .pk-query {background:white;box-shadow:inset 0 0 0 1px #d5e1fb;min-height:40px}
+.pk-queries .pk-priority{background:#1656cf;color:white}
 .pk-section,.pk-footer{justify-content:space-between;padding:0 2px}
 .pk-section{margin-bottom:6px}
 .pk-section .quiet,.pk-footer .quiet{min-height:42px;font-size:.87rem}
@@ -176,15 +179,19 @@ h3 {font-weight:660}
 input[type=date]{-webkit-appearance:none;appearance:none;min-width:0}
 input[type=checkbox],input[type=radio]{accent-color:#0067ef}
 .form .check input[type=checkbox]{margin-block:1px;height:21px;width:21px}
+.form label.check{min-height:44px;align-items:center}
 .form label,.form .twocol>*{min-width:0}
 .form fieldset{border-radius:20px}
-dialog{color:var(--ink);border:none;background:#fff;border-radius:28px;padding:24px 22px;max-height:90dvh;overscroll-behavior:contain;box-shadow:0 25px 75px #101d543b}
+dialog{container:pk-dialog / inline-size;color:var(--ink);border:none;background:#fff;border-radius:28px;padding:24px 22px;max-height:90dvh;overscroll-behavior:contain;box-shadow:0 25px 75px #101d543b}
 dialog::backdrop{background:#111b3f62;backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px)}
 dialog h2{font-size:1.52rem;margin:4px 0 15px;line-height:1.2}
 .dialog-close{margin-top:-3px;padding:8px 9px;margin-left:5px}
 dialog .form {clear:both;gap:15px}
+dialog summary {min-height:44px;padding-block:9px}
+dialog .value-line {flex-wrap:wrap;gap:5px 12px}
+dialog .value-line strong {margin-left:auto}
 body:has(dialog[open]){overflow:hidden}
-.login-wrap{padding-top:calc(24px + env(safe-area-inset-top,0px));padding-bottom:calc(2rem + env(safe-area-inset-bottom,0px))}
+.login-wrap{container:pk-login / inline-size;padding-top:calc(24px + env(safe-area-inset-top,0px));padding-bottom:calc(2rem + env(safe-area-inset-bottom,0px))}
 .login-card h1{font-size:clamp(2.2rem,5vw,3rem);letter-spacing:-.055em}
 .login-card{max-width:424px;background:#ffffffdf;padding:clamp(20px,4vw,34px);border-radius:29px;box-shadow:var(--pk-shadow);border:1px solid white}
 .mode {color:#395775;background:#fff9;border-color:#dde7fb}
@@ -199,6 +206,7 @@ body:has(dialog[open]){overflow:hidden}
 .login-card .muted.small{font-size:.81rem}
 .login-card>.muted{margin-bottom:20px}
 .poster .preview-slip{background:white;color:var(--ink);border-radius:20px}
+.preview-total{flex-wrap:wrap}
 .preview-slip .preview-total b{font-family:var(--sans);font-weight:730;letter-spacing:-.05em}
 @media(min-width:840px) {
   .pk-dashboard,.pk-more-grid{grid-template-columns:minmax(0,1.07fr) minmax(0,1fr);gap:28px}
@@ -271,3 +279,74 @@ body:has(dialog[open]){overflow:hidden}
 .sg-rate{display:block;padding:15px 16px;background:#ecf3ff;border-radius:17px;color:#134fa2;font-weight:650;font-variant-numeric:tabular-nums}
 .sg-form .sg-remove{color:#b3253d;justify-self:center}
 @media(max-width:374px){.pk-planning button{padding:9px;gap:6px;font-size:.81rem}}
+
+/* Query usable width in text units. Text-only zoom can make even a wide
+   phone too small for a side-by-side amount, date, and label. */
+@container pk-shell (width < 19rem) {
+  .pk-headinner {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 8px;padding-top:8px}
+  .pk-brand .brand {font-size:1.1rem}
+  .pk-header .alert-bell {grid-area:1/2/3/3;width:46px;height:46px}
+  .pk-header .alert-bell span {top:-6px;right:-2px;font-size:.62rem}
+  .pk-source {grid-area:2/1;margin-left:4px;max-width:none;overflow-wrap:anywhere}
+}
+@container pk-nav (width < 17rem) {
+  .pk-tabs button {flex:1 0 auto;font-size:min(.7rem,5.4vw);gap:2px;padding-bottom:4px}
+}
+@container pk-main (width < 17rem) {
+  .pk-cash:before {background:linear-gradient(90deg,#12277dbf,#12277d55)}
+  .pk-cash .pk-money.pk-large {font-size:min(2.5rem,21cqw)}
+  .pk-cash .pk-money.pk-medium {font-size:min(2rem,14cqw)}
+  .pk-cash .pk-money.pk-small {font-size:min(1.44rem,10cqw)}
+  .pk-period {max-width:100%}
+  .pk-cardbase {display:grid;gap:6px;margin-top:18px}
+  .pk-cardbase span {text-align:left}
+  .pk-prompthd,.pk-section,.pk-footer {flex-wrap:wrap}
+  .pk-planning {grid-template-columns:minmax(0,1fr)}
+  .pk-row:has(.pk-rowvalue) {display:grid;grid-template-columns:auto minmax(0,1fr) auto;row-gap:5px}
+  .pk-rowvalue {grid-area:2/2;max-width:100%}
+  .pk-row:has(.pk-rowvalue)>.pk-icon {grid-area:1/3/3/4}
+  .pk-main :is(.panel,.hero,.callout) {padding-inline:16px}
+  .pk-main :is(.row,.value-line,.alloc-item) {flex-wrap:wrap;gap:5px 12px}
+  .pk-main :is(.value-line strong,.alloc-item b,.amount-side,.row>.right) {margin-left:auto;max-width:100%}
+  .pk-main .hero h2,.pk-main .month-value {font-size:min(2.2rem,17cqw)}
+  .pk-main .pagehead h1 {font-size:min(1.86rem,15cqw)}
+  .pk-main .availability {padding-inline:12px}
+  .pk-main .practice-amount {font-size:min(2rem,16cqw)}
+  .pk-main .panelintro {font-size:min(1rem,9.5cqw)}
+}
+@container pk-main (width < 23rem) {
+  .pk-main .amount-side:not(.bill-actions) {flex-shrink:0}
+  .pk-main .row.action-row {flex-wrap:wrap}
+}
+@container pk-login (width < 17rem) {
+  .login-top {flex-wrap:wrap;gap:12px}
+  .login-top .mode {max-width:none;white-space:normal}
+  .login-grid {grid-template-columns:minmax(0,1fr)}
+  .poster,.login-card {padding-inline:16px}
+  .poster h2,.login-card h1 {font-size:min(1.9rem,15cqw)}
+  .poster .preview-slip {padding:14px}
+  .poster .preview-total b {font-size:min(2rem,15cqw)}
+  .poster .value-line {flex-wrap:wrap;gap:5px 12px}
+  .poster .value-line strong {margin-left:auto}
+  .auth-tabs {flex-direction:column}
+}
+@container pk-dialog (width < 17rem) {
+  dialog h2 {font-size:min(1.52rem,14cqw)}
+  .dialog-close {float:none;display:block;margin-left:auto}
+  #coach .ce-tabs {flex-direction:column}
+  .form .twocol,.alert-times {grid-template-columns:minmax(0,1fr)}
+  .form fieldset {min-width:0;padding-inline:12px}
+}
+
+.pk-fold {margin-top:12px;background:#fff;border-radius:20px;box-shadow:var(--pk-shadow);min-width:0}
+.pk-fold>summary,.pd-grid .pd-schedule>summary,.pd-grid .pd-history>summary {color:var(--blue,#1559b5);font-weight:650;cursor:pointer;font-size:1rem;line-height:1.4;overflow-wrap:anywhere}
+.pk-fold>summary {padding:16px 17px}
+.pk-fold>.pk-group {box-shadow:none}
+.pd-grid details.panel.pd-schedule,.pd-grid details.panel.pd-history {padding-block:10px}
+.pd-grid details.panel.pd-schedule .pd-next {box-shadow:none;padding:4px 0 10px;border:0}
+.pd-schedule .pd-next>h2 {display:none}
+
+.pk-closure {margin-top:1rem;padding-top:.8rem;border-top:1px solid var(--line)}
+.pk-closure summary,.pk-breakdown summary {cursor:pointer;min-height:44px;padding-block:.65rem;font-weight:650}
+.pk-closure summary {color:var(--muted)}
+.pk-breakdown summary {font-size:1.14rem}

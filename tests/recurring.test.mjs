@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { materializeRecurring, standingEligible } from '../src/recurring.mjs';
+import { conflictsWithSchedule, materializeRecurring, standingEligible } from '../src/recurring.mjs';
 import { calculate } from '../src/engine.mjs';
 
 const now = '2032-01-31T12:00:00Z';
@@ -24,6 +24,22 @@ test('projects unique occurrence months from original anchor, including leap Feb
   assert.deepEqual(nonLeap.bills.slice(0,3).map(b=>b.dueDate),['2031-01-30','2031-02-28','2031-03-30']);
 });
 
+test('schedule collision checks use the original anchor and honor skipped and moved months',()=>{
+  const s=household(), template=s.billTemplates[0];
+  const candidate={label:' EXAMPLE workspace ',dueDate:'2032-02-29'};
+  assert.equal(conflictsWithSchedule(s,template,candidate),true);
+  assert.equal(conflictsWithSchedule(s,template,{...candidate,dueDate:'2032-03-29'}),false);
+  assert.equal(conflictsWithSchedule(s,template,{...candidate,dueDate:'2033-02-28'}),true);
+  materializeRecurring(s,now);
+  const [january,february]=s.bills;
+  assert.equal(conflictsWithSchedule(s,template,february),false);
+  assert.equal(conflictsWithSchedule(s,template,{...january,dueDate:'2033-02-28'}),true);
+  february.dueDate='2032-03-02';
+  assert.equal(conflictsWithSchedule(s,template,candidate),false);
+  s.bills=[];
+  s.skippedRecurringIds=[february.id];
+  assert.equal(conflictsWithSchedule(s,template,candidate),false);
+});
 test('missed months and variable quotes require individual verification',()=>{
   const s=household({firstDueDate:'2031-12-31'});materializeRecurring(s,now);
   const missed=s.bills[0],today=s.bills[1];

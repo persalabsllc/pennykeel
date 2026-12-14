@@ -51,11 +51,13 @@ function latestReceipt(state,pay,rows,plan) {
     // arrive on separate refreshes after the first deposit was reviewed.
     const merged=[...new Set([...latest.ids,...ids])];
     const deposits=combine(rows,merged);
-    const inProgress=!latest.confirmed && latest.ids.some(id=>ids.includes(id));
+    // A corrected deposit reopens its original comparison, even if the member
+    // already saved the following payday.
+    const sameReceipt=latest.ids.some(id=>ids.includes(id));
     const split=latest.confirmed && deposits && samePayer(deposits) &&
       deposits[0].date===deposits.at(-1).date &&
       (!state.profile.nextPayday || diff(state.profile.nextPayday,deposits[0].date)>3);
-    if(inProgress || split) return {...latest,ids:deposits?merged:ids,confirmed:false};
+    if(sameReceipt || split) return {...latest,ids:deposits?merged:ids,confirmed:false};
   }
   return {ids,expected:estimate(state,plan,upcoming),confirmed:false};
 }

@@ -18,6 +18,8 @@ npm test
 
 The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an existing `data/daybook.sqlite` when the new path does not exist. The server accepts `PENNYKEEL_DB`, `PENNYKEEL_ORIGIN`, `PORT` and `HOST`, and recognizes the earlier database and origin variables. Supply secrets only in the server environment.
 
+See the [household pilot release checks](docs/release-checks.md) for test coverage and live verification steps.
+
 ## What to try
 
 1. Open a sample household. **Today** shows the spending estimate through payday, the balance timestamp and what needs attention. Open **Full cash plan** to see how PennyKeel calculated the estimate.

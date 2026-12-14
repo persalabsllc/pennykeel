@@ -1,4 +1,4 @@
-import {dock,logo,todayPage,morePage,orb} from "./mobile.mjs";
+import {dock,logo,todayPage,morePage,orb,dueNow,dueSheet} from "./mobile.mjs";
 import {analystForm,privacyPage} from "./ai-privacy.mjs";
 import {activityPage,wireActivity} from "./activity.mjs";
 import {autopayPage,wireAutopay} from "./autopay.mjs";
@@ -11,7 +11,6 @@ import {billStatus,billRegister,billTimeline} from "./bill-status.mjs";
 import {alertBell,alertsPage,alertPrefs,alertPreview,deviceStatus,setupPush,sameDevice,subscribePush,unsubscribePush} from "./alerts.mjs";
 import {paydayPage,paydayPreview} from "./payday.mjs";
 import {coachEditor,wireCoachEditor,coachValues} from "./coach-editor.mjs";
-import {paycheckPanel} from "./paycheck.mjs";
 import {address,paycheckBrief} from "./coach-voice.mjs";
 import {pilotPage} from "./pilot.mjs";
 import {livePanel,picker} from "./live-setup.mjs";
@@ -28,7 +27,7 @@ const views = {
   penney: "Penney",
   budget: "Budget",
   outlook: "Breathing room",
-  roadmap: "Recovery plan",
+  roadmap: "Goals & savings",
   details: "Full cash plan",
   more: "More",
   privacy: "AI privacy",
@@ -239,7 +238,7 @@ function updateStatus() {
   const enabled = mayRetry();
   const running = !!inFlight && enabled;
   const retry = !running && (failures>0 || (waiting && bank?.retryPending));
-  banner.hidden = !waiting;
+  banner.hidden = !waiting || (view==="plan" && !!app.querySelector(".pk-cash") && enabled && !retry);
   if (waiting) banner.textContent = bankUpdateMessage(bank, {enabled, retry, retryAt});
   for (const b of app.querySelectorAll('[data-action="sync"]')) {
     if (source()==="live") b.textContent=retry ? "Try again now" : "Check now";
@@ -349,11 +348,16 @@ async function load(background=false) {
     next = await api("state");
   } catch (e) {
     if (e.status !== 402) throw e;
-    const payment = await api("billing/status");
+    const [payment, permissions, security] = await Promise.all([
+      api("billing/status"), api("account/permissions").catch(()=>null), api("security/mfa").catch(()=>null),
+    ]);
     if (version !== loadVersion) return false;
     state = plan = pilot = bank = null;
     resetUpdates();
-    billing = payment;
+    billing = {...payment,permissions};
+    mfaStatus = security;
+    if (permissions?.review) pilot={mode:permissions.review};
+    credit = plaid = null;
     return true;
   }
   if (version !== loadVersion) return false;
@@ -415,7 +419,10 @@ function navigate(key) {
   view = key;
   if (key==="alerts") checkInbox();
   notice.hidden = true;
-  history.replaceState(null, "", "#" + view);
+  if(location.hash!=="#"+view) {
+    const method=location.hash && Object.hasOwn(views,location.hash.slice(1)) ? "pushState" : "replaceState";
+    history[method](null,"","#"+view);
+  }
   render();
   window.scrollTo({ top: 0, behavior: "instant" });
 }
@@ -424,7 +431,7 @@ const intro = (title, menu = "") =>
 function login() {
   if (signInChallenge) return challengePage();
   const create = auth === "signup";
-  return `<div class="login-wrap"><header class="login-top">${mark}<span class="mode"><i></i>Read-only planner</span></header><main id="main" class="login-grid"><section class="login-card"><h1>${create ? "What can I spend?" : "Welcome back."}</h1><p class="muted">${create ? "See which bills need your next dollar and what’s left for you." : "Sign in to see your latest cash plan."}</p><div class="auth-tabs">${action("signup-tab", "Create account", "tab", 'aria-current="' + create + '"')}${action("signin-tab", "Sign in", "tab", 'aria-current="' + !create + '"')}</div><form class="form" id="auth"><label>Email address<input type="email" name="email" autocomplete="email" maxlength="254" required></label><label>Password<input type="password" minlength="${create ? 12 : 1}" maxlength="128" name="password" autocomplete="${create ? "new-password" : "current-password"}" required>${create ? '<span class="fieldnote">Use at least 12 characters.</span>' : ""}</label>${err}<button class="btn" type="submit">${create ? "Create my planner" : "Sign in"}</button></form><div class="demo-box">${action("demo", "Explore a sample household →", "quiet")}<p class="muted small">Try the full planner with fictional accounts in this browser.</p></div></section><aside class="poster" aria-label="Example household plan"><div><p class="eyebrow">A sample payday plan</p><h2>Room to breathe.</h2><p class="sub">Bills first. A cushion in checking. Then a spending allowance you can actually use.</p></div><div class="preview-slip"><div class="preview-total"><span class="small">Available in checking</span><b>$3,250</b></div><div class="meter" aria-hidden="true"><i style="width:54%"></i><i style="width:25%"></i><i style="width:21%"></i></div>${line("Bills coming due", "$1,750")}${line("Everyday needs and cushion", "$800")}${line("Left for spending and goals", "$700")}</div></aside></main></div>`;
+  return `<div class="login-wrap"><header class="login-top">${mark}<span class="mode"><i></i>Read-only planner</span></header><main id="main" class="login-grid"><section class="login-card"><h1>${create ? "What can I spend?" : "Welcome back."}</h1><p class="muted">${create ? "Try a sample budget or save your own plan. Live banking and AI-assisted chat are invitation-only during the private pilot." : "Sign in to see your latest cash plan."}</p><div class="auth-tabs">${action("signup-tab", "Create account", "tab", 'aria-current="' + create + '"')}${action("signin-tab", "Sign in", "tab", 'aria-current="' + !create + '"')}</div><form class="form" id="auth"><label>Email address<input type="email" name="email" autocomplete="email" maxlength="254" required></label><label>Password<input type="password" minlength="${create ? 12 : 1}" maxlength="128" name="password" autocomplete="${create ? "new-password" : "current-password"}" required>${create ? '<span class="fieldnote">Use at least 12 characters.</span>' : ""}</label>${err}<button class="btn" type="submit">${create ? "Create my planner" : "Sign in"}</button></form>${create?"":action("password-reset","Forgot your password?","quiet")}<div class="demo-box">${action("demo", "Explore a sample household →", "quiet")}<p class="muted small">Use fictional details only. Demo changes are saved on the server and queued for cleanup after seven days.</p></div></section><aside class="poster" aria-label="Example household plan"><div><p class="eyebrow">A sample payday plan</p><h2>Room to breathe.</h2><p class="sub">Bills first. A cushion in checking. Then a spending allowance you can actually use.</p></div><div class="preview-slip"><div class="preview-total"><span class="small">Available in checking</span><b>$3,250</b></div><div class="meter" aria-hidden="true"><i style="width:54%"></i><i style="width:25%"></i><i style="width:21%"></i></div>${line("Bills coming due", "$1,750")}${line("Everyday needs and cushion", "$800")}${line("Left for spending and goals", "$700")}</div></aside></main></div>`;
 }
 function shell(content) {
   return `<header class="pk-header"><div class="pk-headinner">
@@ -437,7 +444,7 @@ function shell(content) {
 }
 const currentBank=()=>!waiting && !bankError && Date.now()<expiresAt && bankAligned(plan,bank,state?.planning);
 const planReady=()=>Boolean(currentBank() && state.planning.confirmed && plan.status==="ready" && !plan.issues?.length &&
-  plan.forecast?.days?.length && !plan.forecast.confirmPayday && !plan.paydayReview && !bank?.payday?.newIds?.length &&
+  plan.forecast?.days?.length && !plan.forecast.confirmPayday && !plan.paycheckHold && !plan.paydayReview && !bank?.payday?.newIds?.length &&
   !plan.creditHoldReasons?.length && Number.isSafeInteger(plan.safeToSpendCents) && plan.safeToSpendCents>=0);
 const planningContext=()=>({state,plan,bank,ready:planReady()});
 const canBrief=()=>!!(!temporarySampleLogin() && state?.analyst?.status==="ready" &&
@@ -469,15 +476,17 @@ function talkToPenney(text,typed=false) {
   navigate("penney");
   if(!text?.trim()) app.querySelector("#main input, #main textarea")?.focus();
 }
+function checkingBillRows() {
+  const byId=matches(), actions=new Map(plan.actions?.map(item=>[item.billId,item]));
+  return visibleBills().filter(b=>!b.bankAccountId || b.bankAccountId===state.planning.primaryAccountId)
+    .map(bill=>({bill,status:billStatus(bill,byId.get(bill.id),actions.get(bill.id))}))
+    .sort((a,b)=>a.status.rank-b.status.rank || a.bill.dueDate.localeCompare(b.bill.dueDate));
+}
 function today() {
   if (!source() || !plan) return planPage();
   const current=currentBank();
   const ready=planReady();
-  const byId=matches(), actions=new Map(plan.actions?.map(item=>[item.billId,item]));
-  const billRows=visibleBills().filter(b=>!b.bankAccountId || b.bankAccountId===state.planning.primaryAccountId)
-    .map(bill=>({bill,status:billStatus(bill,byId.get(bill.id),actions.get(bill.id))}))
-    .sort((a,b)=>a.status.rank-b.status.rank || a.bill.dueDate.localeCompare(b.bill.dueDate));
-  return todayPage({state,plan,bank,billRows,ready,waiting:!current,
+  return todayPage({state,plan,bank,billRows:checkingBillRows(),ready,waiting:!current,
     refreshing:waiting && mayRetry() && failures<2,canBrief:canBrief()},coachUI);
 }
 const actionRow = (item) => {
@@ -491,7 +500,7 @@ const actionRow = (item) => {
 };
 function forecastPreview(p) {
   if (p.previewForecast) return section("Saved forecast",note("Explore what-if scenarios using your last saved balance.")+nav("forecast","Preview 90-day forecast →"));
-  if (!p.forecast || p.paydayReview) return "";
+  if (!p.forecast || p.paydayReview || p.paycheckHold) return "";
   const low=p.stressLow;
   const warning=p.shortfallCents>0||!!low?.firstBreach;
   let text;
@@ -558,9 +567,9 @@ function briefingPanel(ready) {
   const current=ready && !waiting && !plan.previewOnly && bankLifetime(plan,bank)>0;
   if (!current && !analyst) return "";
   const enabled = current && canBrief();
-  const review=plan.paydayReview && !waiting;
+  const review=(plan.paydayReview || plan.paycheckHold) && !waiting;
   const description = review
-    ? address(personal,bank?.payday?.newIds?.length
+    ? address(personal,plan.paycheckHold ? plan.paycheckHold : bank?.payday?.newIds?.length
       ? "Let’s review the new deposit in Payday manager before we count another check."
       : "The next payday is close to a recent deposit. Let’s check the date in Payday manager so we don’t count your pay twice.")
     : analyst?.mode === "off" ? "Briefings are off. You can change this in More → AI privacy."
@@ -694,7 +703,7 @@ function planPage() {
       )
     );
   const p = plan,
-    ready = p.status === "ready" && !p.paydayReview && !p.creditHoldReasons?.length,
+    ready = p.status === "ready" && !p.paycheckHold && !p.paydayReview && !p.creditHoldReasons?.length,
     items = p.actions || [];
   const notes = [...(p.issues || []), ...(p.creditHoldReasons || [])]
     .filter(i=>!waiting || failures>0 || !String(i).startsWith("Waiting for"))
@@ -717,7 +726,7 @@ function planPage() {
         (state.planning.confirmed ? coachButton("about","About me") : "") +
         action("settings", "Plan settings", "quiet"),
     ) +
-    `<div class="plan-columns"><div class="stack"><section class="hero"><span class="eyebrow">Safe to spend</span><h2 class="numeral">${ready ? usd(p.safeToSpendCents) : "On hold"}</h2><p>${ready ? "For fun through " + esc(when(p.periodEnd)) + ", after bills, essentials and your cushion." : waiting ? "Spending guidance will resume once your bank data and plan are current." : "Review the items below before relying on a spending allowance."}</p><div class="source-stamp">${esc(originLabel())} · ${p.observedAt ? "Balance as of " + esc(when(p.observedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) : "Balance date unavailable"}</div></section>${briefingPanel(ready)}${paycheckPanel(p,state,coachUI)}${paydayPreview(p,bank,state,{nav,when,esc})}${notes ? section("Needs attention", '<ul class="issues">' + notes + "</ul>") : ""}${forecastPreview(p)}${section("Who to pay and when", list(items.map(actionRow), "There are no bills in this planning window.") + nav("bills", "Open bill register →", "quiet foot-action"))}</div><div class="stack">${essentialsPanel()}${section(month + " spending allowance", `<div class="month-value">${ready ? usd(p.monthlyFunRemainingCents) : "On hold"}</div>` + line("Funded this month", usd(p.monthlyFunCents)) + line("Known fun spending", usd(p.monthlyFunSpentCents)) + note("Remaining allowance uses the transactions available for this month. Future paychecks enter the plan when they post."))}${section("Suggested set-asides", '<div class="alloc-grid">' + metric("Savings", p.savingsCents) + metric("Investing", p.investingCents) + metric("Extra debt payment", p.debtCents) + "</div>" + debtTargets + note("Amounts adjust as your balance and obligations change. You decide which to carry out."))}${section("Checking breakdown", note("Cash protected through "+when(p.protectThrough)+", the later of month-end or three days after payday.") + line("Available checking", usd(p.availableCents)) + line("Reserved for bills", usd(p.billsReservedCents)) + (p.pendingOutflowCents ? line("Pending bank debits", usd(p.pendingOutflowCents)) : "") + (p.creditPaymentsReservedCents ? line("Collection payments awaiting posting", usd(p.creditPaymentsReservedCents)) : "") + line("Living expenses", usd(p.essentialsCents)) + line("Checking cushion", usd(p.cushionCents)) + (p.futureReserveCents ? line("Held for later bills", usd(p.futureReserveCents)) : "") + (p.shortfallCents ? line("Gap including cushion", usd(p.shortfallCents)) : ""))}</div></div><p class="source-note">PennyKeel calculates your plan from your goals, bills and available bank data.</p>`
+    `<div class="plan-columns"><div class="stack"><section class="hero"><span class="eyebrow">Safe to spend</span><h2 class="numeral">${ready ? usd(p.safeToSpendCents) : "On hold"}</h2><p>${ready ? "For fun through " + esc(when(p.periodEnd)) + ", after bills, essentials and your cushion." : waiting ? "Spending guidance will resume once your bank data and plan are current." : "Review the items below before relying on a spending allowance."}</p><div class="source-stamp">${esc(originLabel())} · ${p.observedAt ? "Balance as of " + esc(when(p.observedAt, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })) : "Balance date unavailable"}</div></section>${briefingPanel(ready)}${paydayPreview(p,bank,state,{nav,when,esc})}${notes ? section("Needs attention", '<ul class="issues">' + notes + "</ul>") : ""}${forecastPreview(p)}${section("Who to pay and when", list(items.map(actionRow), "There are no bills in this planning window.") + nav("bills", "Open bill register →", "quiet foot-action"))}</div><div class="stack">${essentialsPanel()}${section(month + " spending allowance", `<div class="month-value">${ready ? usd(p.monthlyFunRemainingCents) : "On hold"}</div>` + line("Funded this month", usd(p.monthlyFunCents)) + line("Known fun spending", usd(p.monthlyFunSpentCents)) + note("Remaining allowance uses the transactions available for this month. Future paychecks enter the plan when they post."))}${section("Suggested set-asides", '<div class="alloc-grid">' + metric("Savings", p.savingsCents) + metric("Investing", p.investingCents) + metric("Extra debt payment", p.debtCents) + "</div>" + debtTargets + note(p.goalFunding?.protectedCents ? "Savings includes "+usd(p.goalFunding.protectedCents)+" protected for goals. No money has moved." : "Amounts adjust as your balance and obligations change. You decide which to carry out."))}${`<details class="panel pk-breakdown"><summary>Checking breakdown</summary>` + note("Cash protected through "+when(p.protectThrough)+", the later of month-end or three days after payday.") + line("Available checking", usd(p.availableCents)) + line("Reserved for bills", usd(p.billsReservedCents)) + (p.pendingOutflowCents ? line("Pending bank debits", usd(p.pendingOutflowCents)) : "") + (p.creditPaymentsReservedCents ? line("Collection payments awaiting posting", usd(p.creditPaymentsReservedCents)) : "") + line("Living expenses", usd(p.essentialsCents)) + line("Checking cushion", usd(p.cushionCents)) + (p.futureReserveCents ? line("Held for later bills", usd(p.futureReserveCents)) : "") + (p.shortfallCents ? line("Gap including cushion", usd(p.shortfallCents)) : "") + "</details>"}</div></div><p class="source-note">PennyKeel calculates your plan from your goals, bills and available bank data.</p>`
   );
 }
 const visibleBills = () =>
@@ -742,7 +751,7 @@ function billPage() {
         !source() || t.bankSource === source() || (isSample() && !t.bankSource),
     );
   const selected = app.querySelector('input[name="bill-filter"]:checked')?.value;
-  const register = billRegister(bills, lookup, plan?.actions, selected, {esc, usd, when});
+  const register = billRegister(bills, lookup, plan?.actions, selected, {esc, usd, when, primary:state.planning?.primaryAccountId});
   const candidateRows = list(
     candidates.map(
       (c) =>
@@ -762,6 +771,7 @@ function billPage() {
     : source() ? "Bank activity unavailable" : "Connect an account to track bills.");
   const tools = (title, count, content) => `<details class="bill-tool"><summary>${title}<span>${count}</span></summary>${content}</details>`;
   return intro("Bills", action("new-bill", "Add a bill", "btn")) +
+    (state.billProjectionBlocked ? '<p class="bill-empty" role="alert">The 500-bill limit paused your plan. This list shows saved bills only. Open Monthly schedules to pause a schedule or correct a start date, or delete an unused bill.</p>' : "") +
     `<div class="bills-layout">
       <div class="bills-list">${register}
         <p class="bill-sync">${esc(stamp)}</p>
@@ -791,21 +801,28 @@ function evidenceHtml(b) {
   const item = plan?.actions?.find(a => a.billId === b.id);
   const timeline = billTimeline(b, m, item, {esc, usd, when, accountName});
   if (!m) return timeline;
-  const reviews = (m.reviewIds || [])
+  const evidenceRows = (ids, undo) => ids
     .map((id) => {
       const t = bank?.transactions?.find((x) => x.id === id);
-      return t
-        ? `<li><span>${esc(t.merchant)} · ${esc(when(t.date))} · ${usd(t.amountCents)}</span>${action("match", "Confirm match", "smallbtn secondary", idAttr(t.id) + ' data-bill="' + esc(b.id) + '"')}</li>`
-        : "";
+      if (!t && !undo) return "";
+      const text = t ? esc(t.merchant) + " · " + esc(when(t.date)) + " · " + usd(t.amountCents) : "Previously linked transaction";
+      const button = action(undo ? "undo-match" : "match", undo ? "Undo match" : "Confirm match", "smallbtn secondary", idAttr(id) + ' data-bill="' + esc(b.id) + '"');
+      return `<li><span>${text}</span>${button}</li>`;
     })
     .join("");
+  const assigned = evidenceRows(m.assignedIds || [], true);
+  const reviews = evidenceRows((m.reviewIds || []).filter(id=>!m.assignedIds?.includes(id)), false);
   return timeline + `<div class="bill-totals">${line("Net posted", usd(m.postedCents))}${line("Pending", usd(m.pendingCents))}${line(m.status === "review" ? "Amount under review" : "Still unmatched", usd(m.remainingCents))}
+    ${assigned ? '<p class="small">' + (m.staleAssignment ? "A saved match needs review. Undo the incorrect match to check this bill again." : "Matches you confirmed") + '</p><ul class="evidence-list">' + assigned + "</ul>" : ""}
     ${reviews ? '<p class="small">Choose a transaction only if it belongs to this bill.</p><ul class="evidence-list">' + reviews + "</ul>" : ""}
     </div>`;
 }
 function billRemoval(b) {
   const match = matches().get(b.id);
-  if (match && match.status !== "open") {
+  if (!match || !bank?.connected || (!isSample() && !currentBank())) {
+    return '<p class="bill-removal small muted">Refresh your bank activity before deleting this bill so PennyKeel can check its payment history.</p>';
+  }
+  if (match.status !== "open" || match.assignedIds?.length) {
     return '<p class="bill-removal small muted">This bill has associated bank activity. PennyKeel keeps it in the register to preserve the payment history.</p>';
   }
   return `<div class="bill-removal">${action("delete-bill", "Delete bill", "quiet danger")}</div>`;
@@ -833,15 +850,56 @@ function toggleBillDeletion(removing) {
   editor.querySelector(removing ? '[data-action="keep-bill"]' : '[data-action="delete-bill"]').focus();
   if (removing) editor.scrollTop = 0;
 }
-function setBillFrequency(form) {
-  const monthly = form.elements.recurrence.value === "monthly";
-  form.querySelector("[data-frequency]").hidden = !monthly;
-  form.querySelector("[data-monthly-status]").hidden = !monthly;
-  for (const field of [form.elements.status, form.elements.reflected]) {
-    field.disabled = monthly;
-    field.closest("label").hidden = monthly;
+// Save against the snapshot the user opened, even if a background update
+// has since replaced the app's copy of the register.
+const billSnapshots = new WeakMap();
+async function saveBillChange(form, path, payload, message) {
+  try {
+    await mutate(path, payload, message);
+  } catch (error) {
+    if (billSnapshots.has(form) && [404,409].includes(error.status) && !form.querySelector('[data-action="reload-bill"]')) {
+      const button = action("reload-bill", "Reload saved " + (form.id==="template" ? "schedule" : "bill"), "smallbtn secondary");
+      form.querySelector("[data-form-error]").insertAdjacentHTML("afterend", button);
+    }
+    throw error;
   }
 }
+async function reloadBill(button) {
+  const form = button.form, previous = billSnapshots.get(form);
+  if (!previous) return;
+  await load();
+  if (!form.isConnected) return;
+  render();
+  if (form.id==="template" && state.billTemplates.some(t=>t.id===previous.id)) return templateDialog(previous.id);
+  if (form.id!=="template" && visibleBills().some(b=>b.id===previous.id)) return showBill(previous.id);
+  closeEditor();
+  announce("This entry is no longer in your bill register.");
+}
+function setBillFields(form) {
+  const {recurrence, amountMode, verified, status, reflected, account} = form.elements;
+  const monthly = recurrence?.value === "monthly" || form.id === "template";
+  const variable = monthly && amountMode.value === "variable";
+  verified.closest("label").hidden = verified.disabled = variable;
+  form.querySelector("[data-variable-note]").hidden = !variable;
+  if (form.id === "template") return;
+  if (recurrence) form.querySelector("[data-frequency]").hidden = !monthly;
+  form.querySelector("[data-monthly-status]").hidden = !monthly;
+  status.closest("label").hidden = status.disabled = monthly;
+  const unpaid = status.value === "open";
+  reflected.closest("label").hidden = reflected.disabled = monthly || (unpaid && !reflected.checked);
+  form.querySelector("[data-account-note]").hidden = !account.value || account.value === state.planning.primaryAccountId;
+}
+function revealBill(bill) {
+  if (view !== "bills" || !bill) return;
+  const row = Array.from(app.querySelectorAll(".bill-entry")).find(el=>el.dataset.id===bill.id);
+  if (!row) return;
+  const more = row.closest("details");
+  if (more) more.open = true;
+  if (!row.getClientRects().length) app.querySelector("#bills-all").checked = true;
+  row.focus({preventScroll:true});
+  row.scrollIntoView({block:"center"});
+}
+const variableBillNote = '<p class="small muted" data-variable-note hidden>Each month starts with this estimate. Open that month’s bill to confirm its actual amount and due date.</p>';
 function showBill(id, candidate = null, creditAccount = null) {
   const existing = (state.bills || []).find((x) => x.id === id);
   if (!source()) {
@@ -877,18 +935,32 @@ function showBill(id, candidate = null, creditAccount = null) {
       : candidate
         ? "Confirm recurring bill"
         : "Add a bill",
-    `<div data-bill-details>${existing ? evidenceHtml(b) : ""}${creditAccount ? note("Enter the amount currently due and the due date from your creditor’s statement. This links the credit flag to the bill.") : ""}${candidate ? note("Observed about monthly. Last seen " + when(candidate.lastDate) + ". Confirm the due date from your biller.") : ""}<form id="bill" class="form" ${idAttr(existing?.id || "")} data-credit="${esc(creditAccount?.id || b.creditAccountId || "")}"><label>Bill name<input name="label" maxlength="90" value="${esc(b.label)}" required></label><div class="twocol">${moneyField("amount", "Bill amount ($)", b.amountCents)}${dateField("dueDate", "Due date", b.dueDate)}</div>${frequency}<label>Priority<select name="priority">${entries(priorities, b.priority)}</select></label><details class="more"><summary>Bank matching details</summary><label>Merchant as it appears at your bank<input name="merchant" maxlength="160" value="${esc(b.bankMerchant)}"></label><label>Account for matching<select name="account">${entries({ "": "Choose an account", ...available }, b.bankAccountId || "")}</select></label></details><p class="small muted" data-monthly-status hidden>Monthly bills start as unpaid. You can update each payment in Bills.</p><label>Payment status you know<select name="status">${entries(statuses, b.status)}</select></label>${check("verified", "I checked the amount and due date.", !!b.verified)}${check("reflected", "The available bank balance already reflects this payment.", !!b.reflected)}${btns(existing ? "Save changes" : "Add to my bills")}</form>
+    `<div data-bill-details>${existing ? evidenceHtml(b) : ""}${creditAccount ? note("Enter the amount currently due and the due date from your creditor’s statement. This links the credit flag to the bill.") : ""}${candidate ? note("Observed about monthly. Last seen " + when(candidate.lastDate) + ". Confirm the due date from your biller.") : ""}${b.templateId ? note("Changes here apply only to this bill. Edit Monthly schedules in Bills to change future bills.") : ""}
+    <form id="bill" class="form" ${idAttr(existing?.id || "")} data-credit="${esc(creditAccount?.id || b.creditAccountId || "")}"><label>Bill name<input name="label" maxlength="90" value="${esc(b.label)}" required></label><div class="twocol">${moneyField("amount", "Bill amount ($)", b.amountCents)}${dateField("dueDate", "Due date", b.dueDate)}</div>${frequency}<label>Priority<select name="priority">${entries(priorities, b.priority)}</select></label><details class="more"><summary>Bank matching details</summary><label>Merchant as it appears at your bank<input name="merchant" maxlength="160" value="${esc(b.bankMerchant)}"></label><label>Payment account for matching<select name="account">${entries({ "": "Choose an account", ...available }, b.bankAccountId || "")}</select></label></details>
+    <p class="small muted" data-account-note hidden>Only bills paid from ${esc(accountName(state.planning.primaryAccountId))} count toward your cash plan and recovery targets. This bill will stay in the register.</p>
+    ${variableBillNote}
+    <p class="small muted" data-monthly-status hidden>Monthly bills start as unpaid. You can update each payment in Bills.</p><label>Payment status you know<select name="status">${entries(statuses, b.status)}</select></label>${check("verified", "I checked the amount and due date.", !!b.verified)}${check("reflected", "The available bank balance already reflects this payment.", !!b.reflected)}${btns(existing ? "Save changes" : "Add to my bills")}</form>
     ${existing ? billRemoval(b) : ""}</div>${existing ? deletionConfirmation(b) : ""}`,
   );
-  if (!existing) setBillFrequency(editor.querySelector("#bill"));
+  const form = editor.querySelector("#bill");
+  if (existing) {
+    billSnapshots.set(form, existing);
+    billSnapshots.set(editor.querySelector("#delete-bill"), existing);
+  }
+  setBillFields(form);
 }
 function templateDialog(id) {
   const t = state.billTemplates.find((x) => x.id === id);
   if (!t) return;
   openDialog(
     "Monthly schedule",
-    `<form class="form" id="template" ${idAttr(id)}><label>Bill name<input name="label" value="${esc(t.label)}" required maxlength="90"></label>${moneyField("amount", "Monthly amount ($)", t.amountCents)}${dateField("firstDueDate", "First due date", t.firstDueDate)}<label>Amount type<select name="amountMode">${entries({ fixed: "Fixed amount", variable: "Changes each month" }, t.amountMode)}</select></label><label>Priority<select name="priority">${entries(priorities, t.priority)}</select></label>${check("verified", "I checked this amount and due date.", t.verified)}${check("enabled", "Generate future monthly bills.", t.enabled !== false)}${btns("Save schedule")}</form>`,
+    `<form class="form" id="template" ${idAttr(id)}>
+    <p class="small muted">Changes apply to future bills. Bills due today or earlier, edited bills and bills with payment activity stay as they are.</p>
+    ${variableBillNote}<label>Bill name<input name="label" value="${esc(t.label)}" required maxlength="90"></label>${moneyField("amount", "Monthly amount ($)", t.amountCents)}${dateField("firstDueDate", "First due date", t.firstDueDate)}<label>Amount type<select name="amountMode">${entries({ fixed: "Fixed amount", variable: "Changes each month" }, t.amountMode)}</select></label><label>Priority<select name="priority">${entries(priorities, t.priority)}</select></label>${check("verified", "I checked this amount and due date.", t.verified)}${check("enabled", "Generate future monthly bills.", t.enabled !== false)}${btns("Save schedule")}</form>`,
   );
+  const form = editor.querySelector("#template");
+  billSnapshots.set(form, t);
+  setBillFields(form);
 }
 function eventDialog() {
   const bills = visibleBills();
@@ -908,12 +980,16 @@ function eventDialog() {
       `<form id="sample-event" class="form"><label>Sample bill<select name="billId">${entries(options, bills[0].id)}</select></label><label>Bank event<select name="kind">${entries({ post: "Posted debit", pending: "Pending debit", return: "Return a posted debit" }, "post")}</select></label><label>Amount ($)<input name="amount" inputmode="decimal" min=".01" max="100000000" type="number" step=".01" placeholder="${dollars(bills[0].amountCents)}"><span class="fieldnote">Leave blank for the bill amount. Enter a smaller amount to try a partial payment.</span></label>${btns("Add sample event")}</form>`,
   );
 }
+const settingsSnapshots=new WeakMap();
 function settingsDialog() {
   const p = state.profile || {};
   openDialog(
     "Plan settings",
-    `<form id="settings" class="form" data-payday="${esc(p.nextPayday)}" data-source="${esc(source())}" data-checking="${esc(state.planning.primaryAccountId)}"><label>Household name<input name="name" value="${esc(p.name || "My household")}" maxlength="70" required></label>${dateField("nextPayday", "Next expected payday", p.nextPayday || "")}${state.coach?.income ? '<p class="fieldnote">Changing your payday removes the saved paycheck estimate.</p>' : ""}${state.coach?.essentials ? `<input type="hidden" name="essentials" value="${dollars(p.essentialsCents)}"><p>Living expenses · ${usd(p.essentialsCents)} every ${esc(p.horizonDays)} days. Edit these in About me → Essentials.</p>` : moneyField("essentials", "Living expenses per " + (p.horizonDays || 14) + " days ($)", p.essentialsCents)}${moneyField("cushion", "Checking cushion ($)", p.cushionCents)}<label>Financial focus<select name="goal">${entries(goals, p.goal || "balanced")}</select></label>${btns("Save settings")}</form>`,
+    `<form id="settings" class="form" data-payday="${esc(p.nextPayday)}" data-source="${esc(source())}" data-checking="${esc(state.planning.primaryAccountId)}"><label>Household name<input name="name" ${temporarySampleLogin()?"readonly":""} value="${esc(temporarySampleLogin()?"Sample household":p.name || "My household")}" maxlength="70" required></label>${dateField("nextPayday", "Next expected payday", p.nextPayday || "")}${state.coach?.income ? '<p class="fieldnote">Changing your payday removes the saved paycheck estimate.</p>' : ""}${state.coach?.essentials ? `<input type="hidden" name="essentials" value="${dollars(p.essentialsCents)}"><p>Living expenses · ${usd(p.essentialsCents)} every ${esc(p.horizonDays)} days. Edit these in About me → Essentials.</p>` : moneyField("essentials", "Living expenses per " + (p.horizonDays || 14) + " days ($)", p.essentialsCents)}${moneyField("cushion", "Checking cushion ($)", p.cushionCents)}<label>Financial focus<select name="goal">${entries(goals, p.goal || "balanced")}</select></label>${btns("Save settings")}</form>`,
   );
+  settingsSnapshots.set(editor.querySelector('#settings'),{
+    previousSettings:structuredClone(p),coachVersion:state.coach?.version??0
+  });
 }
 function creditPage() {
   if (source()==="live") return intro("Credit") + section("Separate from this review",
@@ -1009,16 +1085,53 @@ function verifyCredit(id) {
   );
 }
 function billingPanel() {
+  if(temporarySampleLogin() || (!billing?.configured && !billing?.required)) return "";
+  const checkout = ["pending","canceled","incomplete_expired"].includes(billing.status);
   return section(
-    "Subscription",
-    note("Subscription status · " + (billing?.status || "unavailable")) +
+    "Test subscription",
+    note(billing.configured
+      ? "Test mode only. No real charges. A test subscription does not enable live banking."
+      : "Test billing is unavailable. You can still manage your account and connections.") +
+    note("Access status · " + (billing.status || "unavailable")) +
       '<div class="actions">' +
-      (billing?.hasCustomer
-        ? action("portal", "Manage subscription", "smallbtn secondary")
-        : action("checkout", "Open checkout", "smallbtn secondary")) +
+      (billing.configured && checkout
+        ? action("checkout", billing.hasCustomer ? "Retry test checkout" : "Open test checkout", "smallbtn secondary") : "") +
+      (billing.configured && billing.hasCustomer ? action("portal", "Manage test subscription", "smallbtn secondary") : "") +
       action("retry", "Refresh status") +
       "</div>",
   );
+}
+function expiredConnections() {
+  const p=billing?.permissions;
+  if(!p) return section("Connections",note("Couldn’t load your connections. Refresh status to try again.") + action("retry","Refresh status"));
+  const controls=[
+    p.review && action("pilot-erase",p.review==="live"?"Disconnect and erase private review":"Erase practice review","quiet danger"),
+    p.push && action("withdraw-push","Turn off push notifications","quiet"),
+    p.ai && action("withdraw-ai","Turn off AI sharing","quiet"),
+    p.sandbox && action("plaid-disconnect","Disconnect Plaid Sandbox","quiet danger"),
+    p.credit && action("credit-disconnect","Disconnect sample credit","quiet danger"),
+    p.sample && action("sample-disconnect","Disconnect sample household","quiet danger"),
+  ].filter(Boolean);
+  return section("Connections",controls.length ? note("Subscription changes do not disconnect these services. Download your budget before removing a plan.") +
+    '<div class="actions">'+controls.join("")+'</div>' : note("No active connections to remove."));
+}
+async function withdrawPermission(permission) {
+  const result=await api("account/withdraw",{confirm:true,permission,revision:billing.permissions.revision});
+  await load();
+  render();
+  announce(permission==="ai"?"AI sharing is off.":result.cleanupPending?"Push is off. Bank notification cleanup is pending.":"Push is off.");
+}
+async function downloadBudget() {
+  closeEditor();
+  const data=await api("account/export",{confirm:true});
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+  const link=document.createElement("a");
+  link.href=url;
+  link.download="PennyKeel-budget-"+data.exportedAt.slice(0,10)+".json";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function factorField(recovery = false) {
   if (recovery) {
@@ -1038,16 +1151,41 @@ function challengePage() {
   </section></main></div>`;
 }
 
+async function openAccountClosure() {
+  let check;
+  try { check=await api("account/close"); }
+  catch (error) {
+    if(error.status!==409) throw error;
+    openDialog("Before deleting your account",note(error.message));
+    return;
+  }
+  const {demo,mfa,expiresAt,proof}=check;
+  const title=demo?"Delete this demo?":"Permanently delete your account?";
+  const warning=demo?"This removes this temporary login and its sample household. You can start a new demo at any time.":
+    "This deletes "+user.email+" and its household, budget, profile and sign-in settings. All sessions will end. Download your budget first if you need a copy. You cannot undo this.";
+  const code=mfa?'<label>Authenticator or unused recovery code<input name="code" autocomplete="one-time-code" spellcheck="false" maxlength="40" required></label>':"";
+  openDialog(title,`<form class="form" id="account-close" data-proof="${esc(proof)}" data-expires="${esc(expiresAt)}" data-demo="${demo}">
+    ${note(warning)}
+    ${demo?"":currentPasswordField+code+'<label>Type DELETE to confirm<input name="phrase" autocomplete="off" autocapitalize="characters" spellcheck="false" required pattern="DELETE"></label>'}
+    ${err}<div class="actions">${action("close","Cancel","smallbtn secondary")}
+      <button type="submit" class="quiet danger">${demo?"Delete demo":"Delete my account"}</button></div></form>`);
+}
+
 function accountSettingsPanel() {
   if (temporarySampleLogin()) {
-    return section("Your account", note("This temporary demo uses fictional accounts. Create your own PennyKeel login to save contact details and set up two-step verification."));
+    return section("Temporary demo", note("Use fictional details only. Demo changes are stored on the server. Abandoned demos are scheduled for cleanup after seven days. Create a personal login for a lasting plan.") +
+      action("account-close","Delete this demo","quiet danger"));
   }
   const info = mfaStatus ? (mfaStatus.enabled ? "On" : mfaStatus.available ? "Off" : "Unavailable") : "";
+  const hasBudget = state ? state.planning?.confirmed : billing?.permissions?.exportable;
   return section(
     "Your account",
     note(user?.email || "Personal workspace") +
     `<div class="account-option"><div><h3>Contact profile</h3><p class="small muted">Full name, phone and US mailing address. All fields are optional.</p></div>${action("account-profile", "Edit profile", "smallbtn secondary")}</div>
-    <div class="account-option"><div><h3>Two-step verification${info ? " " + badge(info) : ""}</h3><p class="small muted">Use an authenticator app when you sign in.</p></div>${action("security-settings", "Manage security", "smallbtn secondary")}</div>`
+    <div class="account-option"><div><h3>Two-step verification${info ? " " + badge(info) : ""}</h3><p class="small muted">Use an authenticator app when you sign in.</p></div>${action("security-settings", "Manage security", "smallbtn secondary")}</div>
+    <div class="account-option"><div><h3>Password & recovery</h3><p class="small muted">Change your password or save a reset key for later.</p></div>${action("password-manage","Manage password","smallbtn secondary")}</div>
+    ${hasBudget ? `<div class="account-option"><div><h3>Budget copy</h3><p class="small muted">Download the selected plan’s settings, bills, goals and pay estimates as JSON.</p></div>${action("budget-export","Download budget","smallbtn secondary")}</div>` : ""}
+    <details class="pk-closure"><summary>Account deletion</summary><p class="small muted">Review eligibility and download any budget copy you need first.</p>${action("account-close","Delete account","quiet danger foot-action")}</details>`
   );
 }
 
@@ -1078,6 +1216,32 @@ async function openContactProfile() {
 }
 
 const currentPasswordField = '<label>Current password<input type="password" name="password" autocomplete="current-password" maxlength="128" required></label>';
+
+const newPasswordFields = '<label>New password<input type="password" name="next" minlength="12" maxlength="128" autocomplete="new-password" required></label>' +
+  '<label>Repeat new password<input type="password" name="repeat" minlength="12" maxlength="128" autocomplete="new-password" required></label>';
+
+function passwordDialog(reset=false, issue=false) {
+  if (reset) return openDialog("Reset your password", `<form class="form" id="password-reset">
+    <p>Use the reset key you saved in Accounts. This signs out all sessions. You’ll still need any two-step verification you set up.</p>
+    <label>Email address<input type="email" name="email" autocomplete="username" maxlength="254" required></label>
+    <label>Saved password reset key<input type="password" name="key" autocomplete="off" maxlength="399" required></label>
+    ${newPasswordFields}
+    <p class="small muted">No reset key? If you still have access, open Accounts → Manage password. Authenticator recovery codes are separate. Email reset isn’t available.</p>
+    ${btns("Reset password")}</form>`);
+  openDialog(issue?"Create a reset key":"Change password",`<form class="form" id="password-manage" data-mode="${issue?"issue":"change"}">
+    ${issue?'<p>Save this key in a password manager. You can use it once within a year if you forget your password. Keep it private.</p>':
+      mfaStatus?.available?action("password-issue","Create a password reset key","smallbtn secondary"):""}
+    <p class="small muted">${issue?"Creating a key keeps your password. It":"Changing your password"} replaces any previous reset key and signs out your other sessions.</p>
+    ${currentPasswordField}${mfaStatus?.enabled?'<label>Authenticator or recovery code<input name="code" autocomplete="one-time-code" spellcheck="false" maxlength="40" required></label>':""}
+    ${issue?"":newPasswordFields}${btns(issue?"Create key":"Change password")}</form>`);
+}
+function showResetKey(result) {
+  openDialog("Save your reset key",`<div class="recovery-content">
+    <p>This key is shown once. It expires ${esc(new Date(result.expires).toLocaleDateString())} or when you change your password or replace the key.</p>
+    <label>Password reset key<textarea data-recovery-code readonly rows="6" spellcheck="false" autocomplete="off">${esc(result.key)}</textarea></label>
+    ${action("copy-reset-key","Copy key","smallbtn secondary")}<p class="small" role="status" data-copy-status></p>
+    ${action("close","I’ve saved my key","btn")}</div>`,{showClose:false});
+}
 
 async function refreshEnrollment() {
   const owner = user?.id;
@@ -1168,7 +1332,7 @@ function accountsPage() {
   const real = plaid?.environment === "production";
   const live = livePanel(pilot,user,{esc,action,nav,note,usd,mfaStatus});
   if (pilot?.live?.phase || source()==="live") return intro("Accounts") +
-    `<div class="panels"><div class="stack">${live || note("Reload to check your private review.")}</div><div class="stack">${accountSettingsPanel()}
+    `<div class="panels"><div class="stack">${live || note("Reload to check your private review.")}</div><div class="stack">${accountSettingsPanel()}${billingPanel()}
     ${source()==="live" ? section("Your plan",note("Your private plan uses only your selected accounts. Check your next payday, bills and checking cushion.") + action("settings","Plan settings","smallbtn secondary")+coachButton("about","About me")) : ""}</div></div>`;
   const bankAccounts = plaid?.accounts || [];
   const linkContent = plaid?.connected
@@ -1206,7 +1370,7 @@ function accountsPage() {
             "btn",
           )
         : '<p class="availability">Bank enrollment is unavailable here.</p>');
-  const bankPanel = plaid?.connected || (!pilot?.live?.enabled && (plaid?.configured || !live))
+  const bankPanel = plaid?.connected || (!temporarySampleLogin() && !pilot?.live?.enabled && (plaid?.configured || !live))
     ? section(real ? "Bank connection" : "Plaid Sandbox", linkContent) : "";
   const sampleAccounts = (state.accounts || []).filter((a) =>
     ["checking", "savings"].includes(a.kind),
@@ -1226,7 +1390,7 @@ function accountsPage() {
       "Accounts",
       action("settings", "Plan settings", "smallbtn secondary"),
     ) +
-    `<div class="panels"><div class="stack">${accountSettingsPanel()}${live}${bankPanel}${section("Sample accounts", sampleContent)}</div><div class="stack">${section("Planning account", note(source() === "plaid" ? "Recommendations use your selected checking account." : isSample() ? "Recommendations use the fictional household’s checking account." : "Choose a checking account to start your plan."))}${section("Credit connection", note(credit?.connected ? (credit.mode === "demo" ? "Fictional credit file connected." : "Credit monitoring connected.") : "Credit access is optional and requires separate consent.") + nav("credit", "Open credit →"))}${billing?.required ? billingPanel() : ""}</div></div>`
+    `<div class="panels"><div class="stack">${accountSettingsPanel()}${live}${bankPanel}${section("Sample accounts", sampleContent)}</div><div class="stack">${section("Planning account", note(source() === "plaid" ? "Recommendations use your selected checking account." : isSample() ? "Recommendations use the fictional household’s checking account." : "Choose a checking account to start your plan."))}${section("Credit connection", note(credit?.connected ? (credit.mode === "demo" ? "Fictional credit file connected." : "Credit monitoring connected.") : "Credit access is optional and requires separate consent.") + nav("credit", "Open credit →"))}${billingPanel()}</div></div>`
   );
 }
 function render() {
@@ -1243,7 +1407,7 @@ function render() {
       mark +
       action("signout", "Sign out") +
       '</div></header><main class="shell h-space" id="main">' +
-      (billing?.required ? accountSettingsPanel() + billingPanel() : note("Loading your workspace…")) +
+      (billing?.required ? billingPanel() + accountSettingsPanel() + expiredConnections() : note("Loading your workspace…")) +
       "</main>";
     return;
   }
@@ -1259,7 +1423,7 @@ function render() {
   app.innerHTML = shell({
       plan: today,
       details: planPage,
-      more: () => morePage(state,coachUI),
+      more: () => morePage(state,{...coachUI,demo:temporarySampleLogin()}),
       budget: () => budgetPage(plan,state,{intro,action,nav,esc,when,usd,bank}),
       outlook: () => outlookPage(planningContext(),coachUI),
       roadmap: () => roadmapPage(planningContext(),coachUI),
@@ -1378,7 +1542,7 @@ function confirmAction(title, message, key, attrs = "") {
       "</div>",
   );
 }
-async function authenticate(credentials, create) {
+async function authenticate(credentials, create, initializingDemo=false) {
   const session = await api(
     "auth/" + (create ? "signup" : "signin"),
     credentials,
@@ -1394,18 +1558,16 @@ async function authenticate(credentials, create) {
   }
   user = session.user || (await api("session")).user;
   if (!user) throw Error("Your session could not be opened.");
-  await load();
+  if (!initializingDemo || !temporarySampleLogin()) await load();
 }
 async function demo() {
   const password = crypto.randomUUID() + "aA1!";
   await authenticate(
     { email: "sample-" + crypto.randomUUID() + "@example.invalid", password },
-    true,
+    true, true,
   );
-  if (!state) {
-    render();
-    return;
-  }
+  // Initialize the sample before fetching the full workspace for the first time.
+  if (!temporarySampleLogin()) throw Error("Please reopen the demo.");
   try {
     await api("profile", {
       name: "Sample household",
@@ -1421,7 +1583,6 @@ async function demo() {
     await load();
     navigate("plan");
   }
-  announce("Your sample plan is ready.");
 }
 async function stripe(path) {
   const result = await api(path, {}),
@@ -1476,7 +1637,7 @@ const commands = {
   "goal-edit": b=>{
     if(!state.planning?.confirmed)return navigate("accounts");
     let goal=b.dataset.id?state.goals?.items.find(g=>g.id===b.dataset.id):undefined;
-    if(b.dataset.id&&!goal)return announce("Reopen the recovery plan to review this goal.");
+    if(b.dataset.id&&!goal)return announce("Reopen Goals & savings to review this goal.");
     if(b.dataset.draft) {
       const draft=JSON.parse(b.dataset.draft);
       goal={...goal,label:draft.label,targetCents:draft.targetCents,savedCents:draft.savedCents,dueDate:draft.dueDate};
@@ -1496,8 +1657,22 @@ const commands = {
   },
   coach: b => {
     if (!state?.planning?.confirmed) return;
-    openDialog("Personalize your plan", coachEditor(state,plan,bank,b.dataset.tab,coachUI));
+    const demo=temporarySampleLogin();
+    const tab=demo && !["essentials","income"].includes(b.dataset.tab)?"essentials":b.dataset.tab;
+    const reminder=demo?note("Use fictional amounts. Create a personal account to add profile details or import a paycheck."):"";
+    openDialog(demo?"Practice budget":"Personalize your plan", reminder+coachEditor(state,plan,bank,tab,coachUI));
     const form=editor.querySelector("#coach");
+    if(demo) {
+      form.querySelector('[data-section="about"]')?.remove();
+      form.querySelector('#ce-about')?.remove();
+      form.querySelector('[data-pay-file]')?.parentElement.remove();
+      const label=form.querySelector('#ce-income [name="label"]');
+      if(label) {
+        label.defaultValue="";
+        label.disabled=true;
+        label.parentElement.hidden=true;
+      }
+    }
     if(b.closest(".pn-turn:last-child")) form.dataset.recheck="yes";
     if(b.dataset.estimate && !state.coach?.income && b.dataset.tab==="income" && currentBank()) {
       const fields=form.querySelector("#ce-income").elements;
@@ -1512,6 +1687,17 @@ const commands = {
   privacy: ()=>navigate("privacy"),
   analyst: briefingDialog,
   "account-profile": openContactProfile,
+  "budget-export": () => confirmAction("Download your budget?",
+    "This file includes private amounts, bill names and goal names. Keep it somewhere secure. It omits bank activity, account identifiers, contact details and review history.",
+    "confirm-budget-export"),
+  "confirm-budget-export": downloadBudget,
+  "account-close": openAccountClosure,
+  "withdraw-ai": () => withdrawPermission("ai"),
+  "withdraw-push": () => withdrawPermission("push"),
+  "password-manage": ()=>passwordDialog(),
+  "password-issue": ()=>passwordDialog(false,true),
+  "password-reset": ()=>passwordDialog(true),
+  "copy-reset-key": ()=>copySecurityText(recoveryText(),"Reset key copied."),
   "security-settings": openSecuritySettings,
   "copy-setup-key": () => copySecurityText(editor.querySelector("[data-setup-key]").textContent, "Setup key copied."),
   "copy-recovery": () => copySecurityText(recoveryText(), "Recovery codes copied."),
@@ -1595,6 +1781,14 @@ const commands = {
   },
   settings: settingsDialog,
   "new-bill": () => showBill(),
+  "reload-bill": reloadBill,
+  "due-now": ()=>{
+    if(!planReady())return navigate('bills');
+    const rows=dueNow(checkingBillRows(),plan.forecast.days[0].date);
+    if(rows.length===1)return showBill(rows[0].bill.id);
+    if(!rows.length)return navigate('bills');
+    openDialog('Bills to check',dueSheet(rows,coachUI));
+  },
   bill: (b) => showBill(b.dataset.id),
   "delete-bill": () => toggleBillDeletion(true),
   "keep-bill": () => toggleBillDeletion(false),
@@ -1716,9 +1910,20 @@ const commands = {
       { source: source(), billId: b.dataset.bill, transactionId: b.dataset.id },
       "Bank match recorded.",
     ),
+  "undo-match": (b) => confirmAction(
+    "Undo this match?",
+    "This removes your confirmation and checks the bill against the bank activity again. No payment or bank transaction changes.",
+    "confirm-undo-match",
+    idAttr(b.dataset.id) + ' data-bill="' + esc(b.dataset.bill) + '"',
+  ),
+  "confirm-undo-match": (b) => mutate(
+    "bank/match",
+    {source:source(), billId:b.dataset.bill, transactionId:b.dataset.id, undo:true},
+    "Match confirmation removed.",
+  ),
   "plaid-link": () => openPlaid(false),
   "practice-start": () => confirmAction("Start a practice review?",
-    "Save daily summaries for this fictional household for 60 calendar days. Practice stays separate from your live review. You can erase it at any time.",
+    "Save daily summaries for this fictional household for up to 60 calendar days. Temporary demos expire earlier. You can erase practice at any time.",
     "confirm-practice"),
   "confirm-practice": () => mutate("pilot/start",{consent:true,source:"sample"},"Practice started. Your bank is still disconnected."),
   "live-link": () => confirmAction("Connect for a private review?",
@@ -1798,7 +2003,7 @@ async function saveForm(form) {
       const payload=goalFields(form,cents,form.dataset.remove==="yes");
       await mutate("goals",payload);
       if(view!=="roadmap")navigate("roadmap");
-      announce(payload.action==="remove"?"Savings goal removed.":payload.action==="reserves"?"Recovery targets updated.":"Goal saved. No money moved.");
+      announce(payload.action==="remove"?"Savings goal removed.":payload.action==="reserves"?"Savings targets updated.":payload.protect?"Budget protection on. No money moved.":"Goal saved. No money moved.");
       break;
     }
     case "coach": {
@@ -1855,6 +2060,14 @@ async function saveForm(form) {
       navigate(location.hash.slice(1));
       break;
     }
+    case "account-close": {
+      const demo=form.dataset.demo==="true";
+      await api("account/close",{confirm:true,proof:form.dataset.proof,expiresAt:Number(form.dataset.expires),
+        ...(demo?{}:{phrase:get("phrase"),password:get("password"),code:get("code").trim()})});
+      clearUser();
+      announce(demo?"Demo deleted.":"Your account and household have been deleted.");
+      break;
+    }
     case "contact-profile":
       await api("account/profile", {
         revision: Number(form.dataset.revision),
@@ -1864,6 +2077,24 @@ async function saveForm(form) {
       closeEditor();
       announce("Contact profile saved.");
       break;
+    case "password-reset":
+    case "password-manage": {
+      const reset=form.id==="password-reset", issue=form.dataset.mode==="issue";
+      if (!issue && get("next")!==get("repeat")) throw Error("The new passwords don’t match.");
+      if (reset) {
+        await api("auth/reset",{email:get("email"),key:get("key"),next:get("next")});
+        clearUser();
+        announce("Password reset. Sign in again and save a new reset key.");
+      } else {
+        const result=await api("security/password",{action:form.dataset.mode,password:get("password"),code:get("code"),next:get("next")});
+        if (issue) showResetKey(result);
+        else {
+          closeEditor();
+          announce("Password changed. Create a new reset key in Accounts.");
+        }
+      }
+      break;
+    }
     case "mfa-start": {
       const setup = await api("security/mfa/start", {password: get("password")});
       form.reset();
@@ -1887,15 +2118,20 @@ async function saveForm(form) {
       announce("Two-step verification turned off.");
       break;
     case "payday":
+      if (form.elements.separatePay && !yes("separatePay") && get("nextPayday")===state.profile.nextPayday)
+        throw Error("Check the box only if these are different checks. Otherwise choose the next date you expect or review your transactions.");
       await mutate("payday", {
         source:source(), primaryAccountId:state.planning.primaryAccountId,
         asOf:bank.asOf, expectedPayday:state.profile.nextPayday??null,
-        reviewIds:bank.payday.newIds, nextPayday:get("nextPayday"),
+        reviewIds:bank.payday.newIds, nextPayday:get("nextPayday"), coachVersion:state.coach?.version??0,
+        ...(plan?.paydayOverlap && yes("separatePay") && get("nextPayday")===state.profile.nextPayday ?
+          {separatePay:true,previousDepositId:bank.payday.sources[0]?.deposits[0]?.id,
+           previousDate:plan.paydayOverlap.lastDate}:{}),
       });
       announce(plan?.paydayReview ? "Date saved. Extras are still on hold because pay dates overlap." :
         plan?.status==="ready" && !plan.creditHoldReasons?.length ? "Payday confirmed. Your plan has been recalculated." :
         "Date saved. Open Plan to review the remaining items.");
-      if(view==="payday" && app.querySelector(".pd-cash")) app.querySelector(".pd-cash").scrollIntoView({block:"start"});
+      if(view==="payday") app.querySelector(plan?.paydayReview?".pd-next":".pd-cash")?.scrollIntoView({block:"start"});
       break;
     case "settings":
       await mutate(
@@ -1911,6 +2147,7 @@ async function saveForm(form) {
           essentialsCents: cents(get("essentials")),
           cushionCents: cents(get("cushion")),
           nextPayday: get("nextPayday"),
+          ...settingsSnapshots.get(form),
           expectedPayday: form.dataset.payday || null,
           expectedSource: form.dataset.source || null,
           expectedChecking: form.dataset.checking || null,
@@ -1919,10 +2156,10 @@ async function saveForm(form) {
       );
       break;
     case "delete-bill": {
-      const saved = state.bills.find(b => b.id === id);
+      const saved = billSnapshots.get(form);
       if (!saved) throw Error("This bill changed. Reload the register and check it again.");
-      const {label, amountCents, dueDate, status, reflected} = saved;
-      await mutate("bills", {id, remove:true, expected:{label, amountCents, dueDate, status, reflected}});
+      const {label, dueDate} = saved;
+      await saveBillChange(form, "bills", {id, remove:true, expected:saved});
       // A one-time entry can have masked an installment with the same name and date.
       const replacement = !saved.templateId && visibleBills().some(b => b.templateId && b.dueDate === dueDate &&
         b.label.trim().toLowerCase() === label.trim().toLowerCase());
@@ -1932,7 +2169,8 @@ async function saveForm(form) {
       break;
     }
     case "bill": {
-      const old = state.bills.find((b) => b.id === id);
+      const old = billSnapshots.get(form);
+      if (id && !old) throw Error("Reload Bills to edit this bill.");
       const monthly = !old && get("recurrence") === "monthly";
       const bill = {
         label: get("label"),
@@ -1951,20 +2189,30 @@ async function saveForm(form) {
           ? { creditAccountId: form.dataset.credit }
           : {}),
       };
-      if (old) bill.id = id;
+      if (old) Object.assign(bill, {id, expected:old});
       if (monthly) {
         bill.recurrence = "monthly";
         bill.amountMode = get("amountMode");
       }
-      await mutate("bills", bill, "Bill register updated.");
+      await saveBillChange(form, "bills", bill);
+      const saved = visibleBills().find(b=>old ? b.id===id : b.label===bill.label.trim() && b.dueDate===bill.dueDate);
+      revealBill(saved);
+      const reserved = plan?.actions?.find(a=>a.billId===saved?.id)?.reservedCents;
+      announce(!saved && monthly ? "Schedule saved. This date is beyond your current bill list." :
+        saved && saved.bankAccountId!==state.planning.primaryAccountId ? "Bill saved outside your checking plan." :
+        monthly && bill.amountMode==="variable" ? "Estimate saved. Open the bill to confirm this month’s amount." :
+        bill.status==="paid" && reserved>0 ? "Marked paid. Money stays reserved until checking reflects the payment." :
+        bill.status==="paid" ? "Marked paid. Check the bank match in Bills." : "Bill register updated.");
       break;
     }
     case "template": {
-      const t = state.billTemplates.find((b) => b.id === id);
-      await mutate(
+      const t = billSnapshots.get(form);
+      if (!t) throw Error("Reload Bills to edit this schedule.");
+      await saveBillChange(
+        form,
         "templates",
         {
-          id,
+          id, expectedRevision:t.revision,
           label: get("label"),
           amountCents: cents(get("amount")),
           firstDueDate: get("firstDueDate"),
@@ -1978,8 +2226,13 @@ async function saveForm(form) {
           bankAccountId:
             t.bankAccountId || state.planning.primaryAccountId || null,
         },
-        "Monthly schedule updated.",
+        yes("enabled") ? "Monthly schedule updated." : "Schedule edits saved. Future bills are paused.",
       );
+      const button = Array.from(app.querySelectorAll('[data-action="template"]')).find(b=>b.dataset.id===id);
+      if (button && button.closest("details")) {
+        button.closest("details").open = true;
+        button.scrollIntoView({block:"center"});
+      }
       break;
     }
     case "sample":
@@ -2061,7 +2314,7 @@ async function guard(button, fn, form) {
   try {
     await fn();
   } catch (e) {
-    const reauthentication = ["mfa-start", "mfa-confirm", "mfa-disable"].includes(form?.id);
+    const reauthentication = ["account-close", "password-manage", "mfa-start", "mfa-confirm", "mfa-disable"].includes(form?.id);
     let signedOut = e.status === 401 && !!user;
     if (signedOut && reauthentication) {
       try { signedOut = !(await api("session")).user; } catch { signedOut = false; }
@@ -2082,7 +2335,7 @@ async function guard(button, fn, form) {
 }
 editor.addEventListener("cancel", (e) => {
   e.preventDefault();
-  if (editor.querySelector("[data-recovery-code]") || (busy && editor.querySelector("#mfa-confirm, #analyst, #coach"))) return;
+  if (editor.querySelector("[data-recovery-code]") || (busy && editor.querySelector("#mfa-confirm, #password-manage, #password-reset, #analyst, #coach"))) return;
   closeEditor();
 });
 editor.addEventListener("close", () => {
@@ -2114,8 +2367,9 @@ document.addEventListener("change", (e) => {
   }
   if(f.id==="analyst" && e.target.name==="remember")
     f.querySelector('[type="submit"]').textContent=e.target.checked?"Remember & get briefing":"Share once & get briefing";
-  if (f.id === "bill" && e.target.name === "recurrence") {
-    setBillFrequency(f);
+  if (f.id === "bill" || f.id === "template") {
+    if (e.target.name==="status" && e.target.value==="open") f.elements.reflected.checked=false;
+    setBillFields(f);
   }
   if (f.id === "sample-event" && e.target.name === "billId") {
     const b = visibleBills().find((b) => b.id === e.target.value);
@@ -2132,6 +2386,7 @@ async function start() {
       await load();
       const v = location.hash.slice(1);
       view = Object.hasOwn(views, v) ? v : "plan";
+      if(!v)history.replaceState(null,"","#plan");
     }
     render();
   } catch {

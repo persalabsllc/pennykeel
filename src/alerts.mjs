@@ -95,6 +95,7 @@ export async function alertRequest(env,db,id,origin,snapshot,f,readPlan) {
     // Persist revocation before speaking to the provider. Even a late
     // webhook or an outage during deregistration cannot restart delivery.
     delete book.push;
+    delete state.activityRetryAt;
     await save();
     try { await registerHook(env,state.access,''); } catch { return {ok:true,cleanupPending:true}; }
     return {ok:true};
@@ -145,26 +146,35 @@ export async function reservePush(env,state,plan,feed,test=false) {
   return job;
 }
 
-export async function deliverReserved(env,id,origin,job) {
+export async function deliverReserved(env,id,origin,job,readPlan) {
   if(!job || origin!==env.PENNYKEEL_LIVE_ORIGIN) return;
   const db=memberDb(env);
-  let result;
+  let result,delivered;
   for(let attempt=0;attempt<2;attempt++) {
     const now=new Date().toISOString();
     const {state,revision}=await loadWorkspace(env,db,id,now,origin);
     const book=state.notices,push=book?.push,r=push?.reservation;
     if(!eligible(state,now) || r?.job!==job || r.until<=Date.now()) return result;
     if(!result) {
-      const paused=!r.test && (quietNow(book.prefs||defaults,state.profile.timeZone,now) ||
-        r.ids.every(hash=>book.read?.includes(hash)));
-      result=paused?'paused':await sendPush(book.keys,push.endpoint,origin,env.PENNYKEEL_PUSH_FETCH);
+      delivered=[];
+      if(!r.test && readPlan && !quietNow(book.prefs||defaults,state.profile.timeZone,now)) {
+        // A newer refresh or edit may have resolved an alert after reservation.
+        // Re-evaluate the current snapshot without contacting the bank again.
+        const bills=state.bills;
+        const {plan,feed}=await readPlan(state,now);
+        const {items}=await alertCenter(state,plan,feed);
+        state.bills=bills;
+        delivered=items.filter(a=>!a.read && r.ids.includes(a.id)).map(a=>a.id);
+      }
+      result=!r.test && !delivered.length?'paused':await sendPush(book.keys,push.endpoint,origin,env.PENNYKEEL_PUSH_FETCH);
     }
     delete push.reservation;
     if(result==='gone') {
       delete book.push;
+      delete state.activityRetryAt;
       book.expired=true;
     } else if(result==='accepted') {
-      push.delivered=retain(r.ids,push.delivered);
+      push.delivered=retain(delivered,push.delivered);
       delete push.failed;
       delete push.retryAfter;
     } else if(result==='failed') {

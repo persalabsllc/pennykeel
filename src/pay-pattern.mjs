@@ -46,7 +46,7 @@ function cadenceFor(dates) {
 }
 
 // This is a simulation hint only. Return no account, payer or transaction IDs.
-export function detectPayPattern(transactions, accountId, today) {
+export function detectPayPattern(transactions, accountId, today, through) {
   const posted = postedRows(transactions,accountId,today);
   const rows = posted.filter(t => !t.transfer && !/^transfer\b/.test(category(t)));
   const deposits = rows.filter(t => t.amountCents < 0 && !reference(t) && normalize(t.merchant)
@@ -73,7 +73,14 @@ export function detectPayPattern(transactions, accountId, today) {
       source.deposits.length !== deposits.length ||
       deposits.some((d,i) => source.deposits.at(-1-i).id !== d.id)) return null;
   const {medianCents,lowCents,highCents} = source;
-  return {amountCents:medianCents,cadence,count:deposits.length,lastDate,lowCents,highCents};
+  const pattern={amountCents:medianCents,cadence,count:deposits.length,lastDate,lowCents,highCents};
+  // Only dates enter the public forecast. The original deposits stay in the
+  // bank feed. Do not try to infer two monthly anchors from a single date.
+  if (through) {
+    pattern.nextDate=source.nextDate;
+    pattern.payDates=projectPaydates(source,through);
+  }
+  return pattern;
 }
 
 // The authenticated payday screen can show evidence for more than one payer.
@@ -91,6 +98,15 @@ function payerName(merchant) {
   return !/\p{L}/u.test(key) || bankLabel.test(key) ? '' : label;
 }
 
+function monthDate(lane,offset) {
+  const [year,month] = lane.at(-1).split('-').map(Number);
+  const index=month-1+offset;
+  const last = new Date(Date.UTC(year,index+1,0)).getUTCDate();
+  const monthEnd = lane.every(date => new Date((day(date)+1)*86_400_000).getUTCDate() === 1);
+  const anchor = monthEnd ? last : Math.max(...lane.map(d => Number(d.slice(8))));
+  return new Date(Date.UTC(year,index,Math.min(anchor,last))).toISOString().slice(0,10);
+}
+
 function estimateDate(dates,cadence) {
   const latest = dates.at(-1);
   if (cadence === 'weekly' || cadence === 'biweekly') {
@@ -101,12 +117,23 @@ function estimateDate(dates,cadence) {
   // For twice-monthly pay, advance the alternating half of the schedule by a
   // calendar month, preserving month-end through February and leap years.
   const lane = cadence === 'monthly' ? dates : dates.filter((_,i) => i%2 === dates.length%2);
-  const [year,month] = lane.at(-1).split('-').map(Number);
-  const last = new Date(Date.UTC(year,month+1,0)).getUTCDate();
-  const monthEnd = lane.every(date => new Date((day(date)+1)*86_400_000).getUTCDate() === 1);
-  const anchor = monthEnd ? last : Math.max(...lane.map(d => Number(d.slice(8))));
-  const next = new Date(Date.UTC(year,month,Math.min(anchor,last))).toISOString().slice(0,10);
+  const next = monthDate(lane,1);
   return next > latest ? next : null;
+}
+
+function projectPaydates({deposits,cadence,nextDate},through) {
+  const dates=deposits.map(d=>d.date).reverse();
+  const interval=cadence==='weekly'?7:cadence==='biweekly'?14:0;
+  const lanes=cadence==='semimonthly' ? [0,1].map(phase=>
+    dates.filter((_,i)=>i%2===(dates.length+phase)%2)) : [dates];
+  const projected=[];
+  for(let i=0; i<=day(through)-day(nextDate); i++){
+    const date=interval ? new Date((day(nextDate)+i*interval)*86_400_000).toISOString().slice(0,10)
+      : monthDate(lanes[i%lanes.length],1+Math.floor(i/lanes.length));
+    if(date>through || date<=projected.at(-1)) break;
+    projected.push(date);
+  }
+  return projected;
 }
 
 export function analyzePaydays(transactions,accountId,today) {

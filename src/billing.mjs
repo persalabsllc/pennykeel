@@ -1,4 +1,4 @@
-import { memberDb, limitRequests } from './store.mjs';
+import { memberDb, limitRequests, isSampleAccount } from './store.mjs';
 
 const encoder = new TextEncoder();
 const now = () => Math.floor(Date.now() / 1000);
@@ -8,8 +8,14 @@ const json = (value,status=200) => Response.json(value, {status,headers:{'Cache-
 const configured = env => /^sk_test_[A-Za-z0-9]+$/.test(env.STRIPE_TEST_SECRET_KEY || '') &&
   stripeId(env.STRIPE_TEST_PRICE_ID,'price') && /^whsec_[A-Za-z0-9]+$/.test(env.STRIPE_TEST_WEBHOOK_SECRET || '');
 export const paidAccessRequired = env => env.REQUIRE_TEST_SUBSCRIPTION === '1';
+async function disposable(db,id) {
+  const member=await db.prepare('SELECT email FROM members WHERE id=?').bind(id).first();
+  return isSampleAccount(member?.email);
+}
 export async function canUseFinance(env, userId) {
   if (!paidAccessRequired(env)) return true;
+  // The disposable walkthrough cannot enroll with a bank or use checkout.
+  if (await disposable(memberDb(env),userId)) return true;
   if (!configured(env)) return false;
   return active(await memberDb(env).prepare('SELECT status,access_until FROM billing_members WHERE member_id=?').bind(userId).first());
 }
@@ -59,10 +65,17 @@ async function latestSubscription(env,fetcher,customer) {
 export async function handleBilling(request,env,memberId,fetcher=fetch) {
   const path=new URL(request.url).pathname;
   const db=memberDb(env);
+  if(await disposable(db,memberId)) {
+    if(request.method==='GET' && path==='/api/billing/status')
+      return json({configured:false,required:false,eligible:true,status:'demo',hasCustomer:false,testMode:true});
+    return json({error:'Temporary demos cannot open billing.'},403);
+  }
   if(request.method==='GET' && path==='/api/billing/status'){
     const row=configured(env)?await db.prepare('SELECT customer_id,status,access_until FROM billing_members WHERE member_id=?').bind(memberId).first():null;
     return json({configured:configured(env),required:paidAccessRequired(env),eligible:!paidAccessRequired(env)||active(row),
-      status:row?.status || (configured(env)?'pending':'free'),hasCustomer:!!row?.customer_id,testMode:true});
+      status:['active','trialing'].includes(row?.status) && !active(row)?'expired':
+        row?.status || (configured(env)?'pending':paidAccessRequired(env)?'unavailable':'free'),
+      hasCustomer:!!row?.customer_id,testMode:true});
   }
   if(request.method!=='POST' || !['/api/billing/checkout','/api/billing/portal'].includes(path)) return json({error:'Billing route unavailable.'},404);
   if(!configured(env)) return json({error:'Configure Stripe test billing before using checkout.'},503);

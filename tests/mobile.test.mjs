@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {dock,greeting,todayPage,morePage} from '../public/mobile.mjs';
+import {dock,greeting,todayPage,morePage,dueNow,dueSheet} from '../public/mobile.mjs';
 import {bankAligned} from '../public/bank-refresh.mjs';
 
 const now=new Date('2027-01-01T01:30:00Z');
@@ -64,4 +64,34 @@ test('Today flags an unmatched payday only on current account evidence',()=>{
   assert.match(today({state:{...state,paydayReport}}),/No new payroll match yet/);
   paydayReport.accountId='old';
   assert.doesNotMatch(today({state:{...state,paydayReport}}),/No new payroll match yet/);
+});
+
+test('Today leads with all bills due, groups only open items and checks their reserves',()=>{
+  const through='2026-12-31';
+  const rows=['<Rent>','Internet','Water'].map((label,i)=>({bill:{id:'b'+i,label,dueDate:through,amountCents:[115000,6800,200][i]},
+    status:{key:i===2?'matched':'open',group:i===2?'paid':'upcoming'}}));
+  const list=dueNow([...billRows,...rows],through);
+  assert.equal(list.length,2);
+  const sheet=dueSheet(list,ui);
+  assert.match(sheet,/&lt;Rent>/);
+  assert.match(sheet,/Internet/);
+  assert.doesNotMatch(sheet,/Water|<Rent>/);
+  const data={bank:{...bank,payday:{...bank.payday,through}},billRows:rows,
+    plan:{...plan,actions:list.map(({bill})=>({billId:bill.id,decision:'pay',reservedCents:bill.amountCents}))}};
+  const html=today(data);
+  assert.ok(html.indexOf('Review both bills')<html.indexOf('Safe to spend'));
+  assert.match(html,/2 bills are due today\. Your plan has \$1218\.00 set aside/);
+  assert.doesNotMatch(today({...data,plan:{...data.plan,shortfallCents:1}}),/set aside/);
+  assert.doesNotMatch(today({...data,waiting:true,ready:false}),/1218|Internet|Review both bills/);
+});
+test('verified paycheck news is linked to the correct account, date and current observation',()=>{
+  const through='2026-12-31';
+  const report={asOf:bank.asOf,accountId:'c',status:'confirmed',through,
+    deposits:[{date:through,amountCents:230000},{date:through,amountCents:87500}],postedCents:317500,comparable:true,deltaCents:-2500};
+  const render=edits=>today({bank:{...bank,payday:{...bank.payday,through}},
+    state:{...state,paydayReport:{...report,...edits}},billRows:[]});
+  assert.match(render({}),/Payroll of \$3175\.00 posted today. That’s \$25\.00 less than expected/);
+  assert.doesNotMatch(render({comparable:false}),/less than expected/);
+  for (const change of [{accountId:'other'},{asOf:'old'},{through:'2026-12-30'},{status:'changed'}])
+    assert.doesNotMatch(render(change),/3175/);
 });

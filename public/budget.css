@@ -279,3 +279,22 @@
   .spending .sp-row,.spending .sp-charges li {flex-wrap:wrap;gap:.15rem .35rem;}
   .spending .sp-row b,.spending .sp-charges strong {margin-left:auto;white-space:normal;text-align:right;}
 }
+@container pk-main (width < 17rem) {
+  .bp-card {padding-inline:14px;border-radius:24px}
+  .bp-month {flex-wrap:wrap;gap:12px}
+  .bp-month>div:last-child {flex:1 1 7rem}
+  .bp-part summary {display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px}
+  .bp-part summary b {grid-area:2/2/3/4;max-width:100%;margin:0;text-align:left}
+  .bp-part>div {padding-inline:0}
+  .bp-switch,.fc .fc-tabs {grid-template-columns:minmax(0,1fr);border-radius:24px}
+  .spending .sp-switch {flex-direction:column;border-radius:24px}
+  .spending .sp-row,.spending .sp-charges li {flex-wrap:wrap}
+  .bp-spend-compare {grid-template-columns:minmax(0,1fr)}
+  .bp-spend-compare strong {text-align:left}
+  .bp-layout .bp-amount,.fc .fc-summary b {font-size:min(1.8rem,16cqw)}
+  .fc-plot {margin-bottom:3rem;gap:.3rem}
+  .fc-axis {gap:5px}
+  .fc-axis span:nth-child(2) {display:none}
+  .fc-key {flex-wrap:wrap}
+}
+.fc-notes summary {min-height:44px;display:list-item;padding-block:8px}

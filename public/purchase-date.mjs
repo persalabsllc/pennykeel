@@ -2,7 +2,7 @@
 // first local day of the plan, independent of the browser's clock or time zone.
 const months='jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');
 const weekdays='sunday monday tuesday wednesday thursday friday saturday'.split(' ');
-const relative=/\b(?:next (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|in (?:\d{1,3}|a|one|two|three|four) (?:days?|weeks?))\b/gi;
+const relative=/\b(?:(?:(?:this|next|last) )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|in (?:\d{1,3}|a|one|two|three|four) (?:days?|weeks?))\b/gi;
 const terms=/\b(?:day after tomorrow|tomorrow|today|tonight|(?:this|next) month|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\/\d{1,2}(?:\/(?:\d{4}|\d{2}))?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may(?!\s+(?:i|we)\b)|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/gi;
 const invalid=()=>({error:'Which purchase date should I use? Please give one month and day, like January 15.'});
 const iso=(y,m,d)=>new Date(Date.UTC(y,m-1,d)).toISOString().slice(0,10);
@@ -59,10 +59,11 @@ export function parsePurchaseDate(raw,today,pendingMonth) {
     const period=iso(year,month+(term==='next month'?1:0),1).slice(0,7), text=clean();
     return dayInMonth(text,period,today,false) || {month:period,text};
   }
-  if(term.startsWith('next ')) {
-    const target=weekdays.indexOf(term.slice(5));
+  const target=weekdays.indexOf(term.split(' ').at(-1));
+  if(target!==-1) {
+    if(term.startsWith('last '))return invalid();
     const weekday=new Date(today+'T00:00:00Z').getUTCDay();
-    const ahead=(target-weekday+7)%7 || 7;
+    const ahead=(target-weekday+7)%7 || (term.startsWith('next ')?7:0);
     return {date:iso(year,month,day+ahead),text:clean()};
   }
   if(term.startsWith('in ')) {

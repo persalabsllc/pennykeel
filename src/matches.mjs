@@ -38,14 +38,14 @@ export function cleanTransactions(transactions = [], nowISO = new Date().toISOSt
 }
 
 const transfer = tx => tx.transfer === true || /^transfer (in|out)( |$)/.test(categoryOf(tx));
-const isReturn = tx => /\b(return|returned|refund|reversal|chargeback)\b/.test(categoryOf(tx) + ' ' + normalize(tx.merchant));
+const isReturn = tx => /\b(return(?:ed)?|refund(?:ed)?|reversal|reversed|charge ?back)\b/.test(categoryOf(tx) + ' ' + normalize(tx.merchant));
 const reference = tx => tx.reversalOf || tx.refundedTransactionId || null;
 
 function creditMerchant(tx) {
   const name = normalize(tx.merchant);
   if (!isReturn(tx)) return name;
-  return name.replace(/^(?:ach |card )?(?:payment )?(?:return(?:ed)?|refund|reversal|chargeback)(?: payment| debit)? +/, '')
-    .replace(/ +(?:payment )?(?:return(?:ed)?|refund|reversal|chargeback)$/, '');
+  return name.replace(/^(?:ach |card )?(?:payment )?(?:return(?:ed)?|refund(?:ed)?|reversal|reversed|charge ?back)(?: payment| debit)? +/, '')
+    .replace(/ +(?:payment )?(?:return(?:ed)?|refund(?:ed)?|reversal|reversed|charge ?back)$/, '');
 }
 
 
@@ -57,7 +57,8 @@ function samePayee(tx, bill) {
 
 function rowFor(bill) {
   return {billId: bill.id, label: bill.label, expectedCents: bill.amountCents, postedCents: 0,
-    pendingCents: 0, remainingCents: bill.amountCents, status: 'open', creditorConfirmed: false, matches: [], reviewIds: []};
+    pendingCents: 0, remainingCents: bill.amountCents, status: 'open', creditorConfirmed: false,
+    matches: [], reviewIds: [], assignedIds: []};
 }
 
 function review(rows, tx) {
@@ -73,7 +74,7 @@ function finishRow(row) {
   row.pendingCents = row.matches.filter(tx => tx.pending && tx.amountCents > 0)
     .reduce((sum, tx) => sum + tx.amountCents, 0);
   row.remainingCents = Math.max(0, row.expectedCents - row.postedCents);
-  if (row.reviewIds.length) row.status = 'review';
+  if (row.reviewIds.length || row.staleAssignment) row.status = 'review';
   else if (row.remainingCents === 0 && row.expectedCents > 0) row.status = 'matched';
   else if (returned) row.status = 'returned';
   else if (row.postedCents) row.status = 'partial';
@@ -90,12 +91,18 @@ export function matchBills(bills, transactions, overrides = {}, nowISO = new Dat
   const override = id => overrides instanceof Map ? overrides.get(id) :
     Object.hasOwn(overrides || {}, id) ? overrides[id] : undefined;
 
+  // A choice resolves ambiguity among eligible rows. It cannot override a
+  // later change of payee, account or date. Keep stale links undoable.
+  for (const tx of data) {
+    const assigned = byBill.get(override(tx.id));
+    if (assigned) assigned.assignedIds.push(tx.id);
+  }
   for (const tx of data.filter(tx => tx.amountCents > 0)) {
     const assigned = override(tx.id);
     const possible = bills.filter(bill => {
       if (!Number.isSafeInteger(bill.amountCents) || bill.amountCents <= 0 || !validDay(bill.dueDate)) return false;
       if (bill.bankAccountId && tx.accountId !== bill.bankAccountId) return false;
-      if (assigned !== undefined) return assigned === bill.id;
+      if (assigned !== undefined && assigned !== bill.id) return false;
       const gap = dayNumber(tx.date) - dayNumber(bill.dueDate);
       return samePayee(tx, bill) && gap >= -10 && gap <= 15;
     }).map(bill => byBill.get(bill.id));
@@ -116,7 +123,7 @@ export function matchBills(bills, transactions, overrides = {}, nowISO = new Dat
       const debit = byId.get(id);
       if (debit.pending || debit.accountId !== tx.accountId || debit.date > tx.date) return false;
       if (original) return id === original;
-      if (assigned !== undefined) return byDebit.get(id).billId === assigned;
+      if (assigned !== undefined && byDebit.get(id).billId !== assigned) return false;
       return normalize(debit.merchant) === creditMerchant(tx) && dayNumber(tx.date) - dayNumber(debit.date) <= 60;
     });
     const candidateRows = [...new Set(eligible.map(id => byDebit.get(id)))];
@@ -145,6 +152,7 @@ export function matchBills(bills, transactions, overrides = {}, nowISO = new Dat
         row.matches = row.matches.filter(other => other.id !== tx.id);
       }
     }
+    if (row.assignedIds.some(id => !row.matches.some(tx => tx.id === id))) row.staleAssignment = true;
     finishRow(row);
     // A potentially returned or misattributed debit needs verification before freeing cash.
     if (row.status === 'review') row.remainingCents = row.expectedCents;
@@ -235,12 +243,35 @@ export function recurringActivity(transactions, nowISO = new Date().toISOString(
   return {candidates:candidates.sort(order), patterns:patterns.sort(order)};
 }
 
-export function spendSummary(transactions, nowISO = new Date().toISOString()) {
-  const today = datePart(nowISO);
+// Share credit attribution between Spending and the discretionary budget.
+// A generic credit, ambiguous merchant/amount pair or over-refund never
+// restores a spending allowance. Explicit references remain account-scoped.
+export function postedSpending(transactions, nowISO) {
   const data = cleanTransactions(transactions, nowISO).filter(tx => !transfer(tx) && !tx.pending);
   // The feed has dates, not times. Match a same-day refund even when the
   // bank's ID for the credit sorts before the corresponding debit.
   data.sort((a,b) => a.date.localeCompare(b.date) || Number(a.amountCents < 0) - Number(b.amountCents < 0));
+  const buyers=new Map(), candidates=new Map(), refunds=new Map();
+  for(const tx of data) {
+    const merchant=tx.amountCents>0 ? normalize(tx.merchant) : creditMerchant(tx);
+    const key=JSON.stringify([tx.accountId,merchant,Math.abs(tx.amountCents)]);
+    if(tx.amountCents>0) {
+      const entry={tx,remaining:tx.amountCents};
+      buyers.set(tx.id,entry);
+      candidates.set(key,candidates.has(key)?null:entry);
+    } else if(reference(tx) || isReturn(tx)) {
+      const original=reference(tx)?buyers.get(reference(tx)):merchant && candidates.get(key);
+      if(!original || original.tx.accountId!==tx.accountId || original.remaining < -tx.amountCents) continue;
+      original.remaining+=tx.amountCents;
+      refunds.set(tx.id,original.tx);
+    }
+  }
+  return {data,refunds};
+}
+
+export function spendSummary(transactions, nowISO = new Date().toISOString()) {
+  const today = datePart(nowISO);
+  const {data,refunds}=postedSpending(transactions,nowISO);
   if (!validDay(today)) throw new RangeError('Invalid date for cash-flow summary.');
   const index = monthIndex(today);
   const months = [-2, -1, 0].map(delta => ({month: calendarDay(index + delta, 1).slice(0, 7),
@@ -253,24 +284,15 @@ export function spendSummary(transactions, nowISO = new Date().toISOString()) {
     month.byCategory[bucket] = (month.byCategory[bucket] || 0) + tx.amountCents;
     (month.categoryIds[bucket] ??= []).push(tx.id);
   }
-  const buyers = new Map();
   for (const tx of data) {
-    const key = JSON.stringify([tx.accountId, tx.amountCents < 0 ? creditMerchant(tx) : normalize(tx.merchant)]);
     const month = months.find(m => tx.date.startsWith(m.month));
     if (month) month.transactionCount++;
     if (tx.amountCents > 0) {
       const bucket = tx.category || 'Uncategorized';
-      buyers.set(tx.id, {key, tx, bucket, remaining:tx.amountCents});
       if (month) record(month, bucket, tx);
     } else if (reference(tx) || isReturn(tx)) {
-      let original = buyers.get(reference(tx));
-      if (!reference(tx)) {
-        const inferred = [...buyers.values()].filter(debit => debit.key === key && debit.tx.amountCents === -tx.amountCents);
-        if (inferred.length === 1) original = inferred[0];
-      }
-      if (!original || original.tx.accountId !== tx.accountId || original.remaining < -tx.amountCents) continue;
-      original.remaining += tx.amountCents;
-      if (month) record(month, original.bucket, tx);
+      const original=refunds.get(tx.id);
+      if (original && month) record(month, original.category || 'Uncategorized', tx);
     } else if (month && /^(income|payroll|salary|wages)( |$)/.test(categoryOf(tx))) {
       month.incomeCents -= tx.amountCents;
     }

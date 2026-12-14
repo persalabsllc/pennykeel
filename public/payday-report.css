@@ -56,3 +56,7 @@
   .pr-card .pr-compare {grid-template-columns:1fr;gap:.75rem}
   .pr-compare>div+div {border:0;padding:0}
 }
+@container pk-main (width < 17rem) {
+  .pr-card .pr-compare {grid-template-columns:minmax(0,1fr);gap:.5rem}
+  .pr-compare>div+div {border:0;padding:0}
+}

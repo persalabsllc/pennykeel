@@ -12,13 +12,14 @@ export function paycheckPanel(plan,state,ui) {
     plan.creditHoldReasons?.length || !(age>=-1000 && age<900000);
   const p=plan.paycheck;
   if(review || paused || !p || p.date!==state.profile?.nextPayday) {
-    const reason=review ? "Review posted pay in Payday manager before counting another check." :
+    const reason=plan.paydayOverlap && !coach?.income ? "Add your expected take-home pay, then confirm whether it’s separate from the earlier deposit." :
+      review ? "Review posted pay in Payday manager before counting another check." :
       plan.paycheckHold || (paused ? "Your preview will appear once your bank data and plan are current." :
       coach?.personal?.changingJobs ? "Changing jobs can shift payday. Enter the take-home pay and dates you expect." :
       "Add your expected take-home pay to see how far it could stretch after bills and essentials.");
     return `<section class="panel pc-preview pc-setup">
       <h3>Paycheck preview</h3><p class="small muted">${esc(reason)}</p>
-      <div class="actions">${review?"":edit("income",coach?.income?"Edit paycheck":"Plan paycheck")}${essentials}</div>
+      <div class="actions">${review&&!plan.paydayOverlap?"":edit("income",coach?.income?"Edit paycheck":"Plan paycheck")}${essentials}</div>
     </section>`;
   }
 

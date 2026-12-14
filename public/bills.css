@@ -216,10 +216,29 @@
 .bill-totals .evidence-list li span {overflow-wrap:anywhere}
 @media (max-width:380px) {
   .bill-card {padding:0 .8rem}
-  .bill-entry {grid-template-columns:2rem minmax(0,1fr) fit-content(37%) .75rem;gap:.25rem .48rem;font-size:.96rem}
+  .bill-entry {grid-template-columns:2rem minmax(0,1fr) fit-content(37%) 16px;gap:.25rem .48rem;font-size:.96rem}
   .bill-symbol {width:2rem;height:2rem}
   .bill-symbol svg {width:18px}
   .bill-name small,.bill-value small {font-size:.775rem}
+}
+@container pk-main (width < 17rem) {
+  .bill-register {grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;padding:0}
+  .bill-register::before {display:none}
+  .bill-register .bill-filter + label {grid-column:span 2;background:#e5ebf6;text-align:center;padding:6px 0}
+  .bill-register .bill-filter + label:nth-of-type(n+4) {grid-column:span 3}
+  .bill-register .bill-filter:checked + label {background:#fff}
+  .bill-groups {margin:0}
+  .bill-card {padding-inline:14px}
+  .bill-entry {grid-template-columns:38px minmax(0,1fr) 16px;gap:8px}
+  .bill-symbol {width:38px;height:38px;grid-row:1}
+  .bill-entry .bill-arrow {grid-area:1/3}
+  .bill-value {grid-area:2/2/3/4;text-align:left}
+  .bill-state {grid-area:3/2/4/4}
+  .bill-tool summary {flex-wrap:wrap;gap:6px}
+}
+@container pk-main (width < 10rem) {
+  .bill-register .bill-filter + label {grid-column:span 3}
+  .bill-register .bill-filter + label:first-of-type {grid-column:1/-1}
 }
 @media(prefers-reduced-motion:reduce) {
   .bill-register .bill-filter + label {transition:none}

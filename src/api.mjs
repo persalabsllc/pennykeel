@@ -1,15 +1,17 @@
 import {paymentPracticeRequest} from './autopay.mjs';
 import {editGoals,publicGoals} from './goals.mjs';
-import {loadWorkspace,saveWorkspace,liveInputs,checkpoint,pilotRequest} from './pilot.mjs';
+import {loadWorkspace,saveWorkspace,saveBankUpdate,liveInputs,checkpoint,pilotRequest} from './pilot.mjs';
 import {alertCenter,alertRequest,receiveBankNotice,reservePush,deliverReserved} from './alerts.mjs';
 import {finishChallenge, manageMfa} from './mfa.mjs';
+import {updatePassword,resetPassword} from './password.mjs';
 import {handleIdentity} from './identity.mjs';
+import {accountData} from './account-data.mjs';
+import {closeAccount} from './account-close.mjs';
 import { analystStatus, requestBriefing, requestChat, setAnalystPrivacy } from './analyst.mjs';
 import { buildAdvice } from './advisory.mjs';
 import {paydayReport,recordPayday} from './payday-receipt.mjs';
-import { paycheckPlan } from './paycheck.mjs';
 import { bankLifetime } from '../public/bank-refresh.mjs';
-import { materializeRecurring, householdDay } from './recurring.mjs';
+import { materializeRecurring, householdDay, conflictsWithSchedule, RecurringLimitError } from './recurring.mjs';
 import { connectSandbox, refreshSandbox } from './providers.mjs';
 import { handlePlaid, readLinkedBalances } from './plaid.mjs';
 import { getBankFeed, syncBankFeed, simulateBankActivity, setBankMatch } from './transactions.mjs';
@@ -84,6 +86,7 @@ function saveProfile(state, f) {
 // Keep these fields in the current household, separate from any external
 // provider or account profile. Live workspaces are sealed by saveWorkspace.
 function clearExpectedPay(state) {
+  delete state.separatePay;
   if(state.coach?.income) {
     state.coach.income=null;
     state.coach.version++;
@@ -132,22 +135,23 @@ function saveCoach(state,f,now) {
   coach.version++;
   state.coach=coach;
 }
-function populate(state,now) {
-  try { materializeRecurring(state,now); }
-  catch(error) {
-    if(error instanceof RangeError) throw new RequestError(409,error.message);
-    throw error;
-  }
-}
-function updateTemplate(state,f,now,create) {
+function updateTemplate(state,f,now,create,canRemove) {
   const previous=create?null:state.billTemplates.find(t=>t.id===f.id);
   if(!create) assertThat(previous,404,'Monthly bill not found.');
   if(create) {
     assertThat(f.id===undefined && f.status==='open' && f.reflected===false,400,'Start a monthly bill as open. Reconcile an existing payment on its occurrence.');
     assertThat(state.billTemplates.length<100,400,'This workspace supports up to 100 monthly bills.');
   }
-  const disable=previous && f.enabled===false;
-  const template=disable ? {...previous,enabled:false,revision:previous.revision+1} : {
+  if(previous) {
+    const pauseOnly=f.enabled===false && Object.keys(f).every(k=>k==='id'||k==='enabled');
+    // Old clients have no schedule revision. They can only edit an untouched
+    // definition or pause it without sending any replacement terms.
+    assertThat(pauseOnly || (f.expectedRevision??f.revision??1)===previous.revision,
+      409,'This schedule changed. Reload Bills and review the new terms before saving.');
+    // A pause may include edits. Retain omitted terms on a pause-only request.
+    if(f.enabled===false) f={...previous,...f};
+  }
+  const template={
     ...billSource(state,f,previous),id:previous?.id||crypto.randomUUID(),label:label(f.label,'monthly bill name'),
     amountCents:money(f.amountCents,'monthly bill amount',true),firstDueDate:calendar(create?f.dueDate:f.firstDueDate),
     priority:choice(f.priority,['essential','normal'],'bill priority'),provider:'portal',
@@ -158,12 +162,17 @@ function updateTemplate(state,f,now,create) {
     409,'A monthly bill already has this name.');
   if(previous) {
     // Preserve evidence of an earlier occurrence. Regenerate only untouched future estimates.
-    state.bills=state.bills.filter(b=>b.templateId!==template.id || b.status!=='open' || b.reflected ||
-      b.manualOverride===true || b.dueDate<=householdDay(now,state.profile.timeZone) || state.evidenceBillIds?.includes(b.id));
+    const today=householdDay(now,state.profile.timeZone);
+    state.bills=state.bills.filter(b=>{
+      if(b.templateId!==template.id || b.status!=='open' || b.reflected || b.manualOverride ||
+          b.dueDate<=today || state.receipts?.some(r=>r.billId===b.id)) return true;
+      return !canRemove(b.id);
+    });
     state.billTemplates=state.billTemplates.map(t=>t.id===template.id?template:t);
   } else state.billTemplates.push(template);
-  populate(state,now);
-  if(disable) return 'Monthly schedule paused.';
+  if(!template.enabled) return 'Monthly schedule paused.';
+  assertThat(!state.bills.some(b=>conflictsWithSchedule(state,template,b)),409,
+    'A bill with this name already falls on a scheduled date. Review it in Bills before saving the schedule.');
   return create?'Monthly bill created.':
     'Monthly bill terms updated.';
 }
@@ -171,14 +180,16 @@ function updateBill(state,f) {
   const previous=f.id===undefined ? null : state.bills.find(b=>b.id===f.id);
   if(f.id!==undefined) assertThat(previous,404,'Bill not found.');
   assertThat(!previous || !state.receipts?.some(r=>r.billId===previous.id),409,'A historical receipt is attached to this bill.');
+  if(previous && f.expected!==undefined) {
+    const keys=['label','amountCents','dueDate','status','reflected'];
+    const extra=['priority','verified','bankSource','bankAccountId','bankMerchant','creditAccountId','templateRevision','requiresReview'];
+    assertThat(f.expected && typeof f.expected==='object' && keys.every(k=>previous[k]===f.expected[k]) &&
+      (f.remove || previous.revision===f.expected.revision) &&
+      extra.every(k=>(f.remove && !Object.hasOwn(f.expected,k)) || previous[k]===f.expected[k]),
+      409,'This bill changed. Reload Bills and review the current entry before continuing.');
+  }
   if(f.remove===true) {
     assertThat(previous,400,'Select a bill to remove.');
-    // Another tab can edit a bill without changing its ID while confirmation is open.
-    if (f.expected !== undefined) {
-      assertThat(f.expected && ['label','amountCents','dueDate','status','reflected'].every(
-        key => previous[key] === f.expected[key]),409,
-        'This bill changed. Reload the register and check it again before deleting.');
-    }
     if(previous.templateId) {
       state.skippedRecurringIds ||= [];
       state.skippedRecurringIds.push(previous.id);
@@ -186,18 +197,26 @@ function updateBill(state,f) {
     state.bills=state.bills.filter(b=>b.id!==previous.id);
     return 'Bill removed.';
   }
+  if(previous && f.expected===undefined)
+    assertThat(f.revision===previous.revision && f.templateRevision===previous.templateRevision,409,
+      'This bill changed. Reload Bills and review the current entry before saving.');
   assertThat(!!previous||state.bills.length<500,400,'This workspace supports up to 500 bill occurrences.');
   const b={...billSource(state,f,previous),id:previous?.id||crypto.randomUUID(),label:label(f.label,'bill name'),amountCents:money(f.amountCents,'bill amount',true),
     dueDate:calendar(f.dueDate),priority:choice(f.priority,['essential','normal'],'bill priority'),
     status:choice(f.status,['open','scheduled','issued','submitted','paid'],'payment status'),
     reflected:flag(f.reflected,'balance reconciliation'),provider:'portal',
-    verified:flag(f.verified,'bill verification')};
+    verified:flag(f.verified,'bill verification'),revision:(previous?.revision||0)+1};
+  assertThat(b.status!=='open'||!b.reflected,400,
+    'An unpaid bill cannot already be reflected in checking. Choose the payment status or clear the balance checkbox.');
   assertThat(!state.bills.some(x=>x.id!==b.id && x.label.trim().toLowerCase()===b.label.toLowerCase()&&x.dueDate===b.dueDate),
     409,'A bill with this name and due date already exists.');
   if(previous?.templateId) Object.assign(b,{
     templateId:previous.templateId,templateRevision:previous.templateRevision,occurrenceMonth:previous.occurrenceMonth,
     manualOverride:true,requiresReview:!b.verified
   });
+  if(!previous || previous.label!==b.label || previous.dueDate!==b.dueDate)
+    assertThat(!state.billTemplates.some(t=>conflictsWithSchedule(state,t,b)),409,
+      'A monthly schedule already has a bill with this name and due date.');
   if(previous) state.bills=state.bills.map(x=>x.id===previous.id?b:x);
   else state.bills.push(b);
   return previous?'Bill updated.':'Bill added.';
@@ -215,7 +234,8 @@ function billSource(state,f,previous) {
 }
 function publicState(state,accounts,feed) {
   const {profile,bills,billTemplates,planning,connection,decision,activity,coach}=state;
-  return {profile,bills,billTemplates,planning,connection,decision,activity,accounts,coach,goals:publicGoals(state),paydayReport:paydayReport(state,feed,decision)};
+  return {profile,bills,billTemplates,planning,connection,decision,activity,accounts,coach,goals:publicGoals(state),paydayReport:paydayReport(state,feed,decision),
+    ...(state.billProjectionBlocked?{billProjectionBlocked:true}:{})};
 }
 function scopedAccounts(raw,planning) {
   return raw.filter(a=>a.kind==='checking' && a.id===planning.primaryAccountId ||
@@ -233,12 +253,22 @@ async function planningInputs(env,id,state,{refresh=false,now,...liveOptions}) {
     availableCents:a.availableCents+(feed.sampleBalanceAdjustments?.[a.id]||0)}:a);
   return {accounts,feed};
 }
-function projectBills(state,now) {
+function projectBills(state,now,{allowRepair=true}={}) {
   // Generate all obligations through both month-end and the pay window even on short planning horizons.
   const original=state.profile.horizonDays, today=householdDay(now,state.profile.timeZone);
   const paydayDays=state.profile.nextPayday?Math.ceil((Date.parse(state.profile.nextPayday)-Date.parse(today))/86400000):0;
   state.profile.horizonDays=Math.max(original,31,Math.min(365,paydayDays));
-  try {populate(state,now);} finally {state.profile.horizonDays=original;}
+  try {
+    delete state.billProjectionBlocked;
+    materializeRecurring(state,now);
+  } catch(error) {
+    // A new month can push a previously valid register over capacity. Keep
+    // saved rows accessible for repair, but never present a partial cash plan.
+    if(allowRepair && error instanceof RecurringLimitError)
+      Object.defineProperty(state,'billProjectionBlocked',{value:true,configurable:true});
+    else if(error instanceof RangeError) throw new RequestError(409,error.message);
+    else throw error;
+  } finally {state.profile.horizonDays=original;}
 }
 async function planSnapshot(env,id,state,now,{refresh=false,...liveOptions}={}) {
   projectBills(state,now);
@@ -247,12 +277,6 @@ async function planSnapshot(env,id,state,now,{refresh=false,...liveOptions}={}) 
   if(live && refresh) now=new Date(Math.max(Date.now(),Date.parse(now))).toISOString();
   const credit=live?null:await creditPlanContext(env,id,now);
   const plan=await buildAdvice({state,accounts,feed,credit,now});
-  // The hypothetical deposit can only enter a preview after the funded
-  // decisions have been finalized using current checking.
-  if(plan.forecast && plan.status==='ready' && !plan.paydayReview && !plan.creditHoldReasons.length) {
-    const preview=paycheckPlan(plan,state,feed,reason=>{plan.paycheckHold=reason;});
-    if(preview) plan.paycheck=preview;
-  }
   return {accounts,feed,plan};
 }
 function bankIsCurrent(source,now,checking,feed) {
@@ -273,10 +297,10 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO, begi
     if(hook) {
       if(!state.notices.push.registered || state.access.itemId!==hook.itemId ||
         state.notices.hooks?.includes(hook.id)) return null;
-      state.notices.hooks=[hook.id,...(state.notices.hooks||[])].slice(0,40);
       if(hook.kind==='error') {
         state.readFailed=true;
         delete state.bankRetryUntil;
+        delete state.activityRetryAt;
         state.accounts=state.accounts.map(a=>({...a,observedAt:null,currentCents:null,availableCents:null}));
       }
     }
@@ -299,20 +323,31 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO, begi
   }
   if(!automatic) await limitRequests(db,'review/'+memberId,3600,60);
   if(state.planning.source==='sample') state.accounts=refreshSandbox(state.accounts,now);
+  const retryActivity=alertsOnly && state.notices?.push?.registered && state.activityRetryAt<=Date.parse(now);
   const {accounts,plan,feed}=await planSnapshot(env,memberId,state,now,{
-    refresh:!noticeOnly || hook?.kind==='sync',activityOnly:!!hook,
+    refresh:!noticeOnly || hook?.kind==='sync' || retryActivity,activityOnly:noticeOnly,
     retryWhileOpen:!automatic && !begin && !noticeOnly
   });
+  // A temporary provider failure is not a completed callback. Persist the hold
+  // before requesting redelivery, and let a later scheduled check retry it too.
+  const redeliver=hook?.kind==='sync' && !!state.activityRetryAt;
+  if(hook && !redeliver) state.notices.hooks=[hook.id,...(state.notices.hooks||[])].slice(0,40);
   recordPayday(state,feed,plan);
   state.decision=null;
   if(!noticeOnly) {
     addEvent(state,now,automatic?'Scheduled cash-flow review completed.':'Cash-flow review completed.');
-    await checkpoint(env,memberId,state,plan,plan.asOf||now,begin);
+    try { await checkpoint(env,memberId,state,plan,plan.asOf||now,begin); }
+    catch(error) {
+      if(begin==='live' && !state.history && error.code===409)
+        await saveBankUpdate(env,db,memberId,revision,state);
+      throw error;
+    }
   }
   const job=await reservePush(env,state,plan,feed);
-  if(!alertsOnly || job) await saveWorkspace(env,db,memberId,revision,state);
+  if(!alertsOnly || retryActivity || job) await saveBankUpdate(env,db,memberId,revision,state);
   // A push service outage must not turn a committed bank update into a failed sync.
-  if(job) await deliverReserved(env,memberId,origin,job).catch(()=>{});
+  if(job) await deliverReserved(env,memberId,origin,job,(latest,at)=>planSnapshot(env,memberId,latest,at)).catch(()=>{});
+  if(redeliver) throw new RequestError(503,'Update delayed.');
   return publicState({...state,decision:plan},accounts,feed);
 }
 async function selectPlan(env,id,state,f) {
@@ -340,6 +375,10 @@ async function dispatch(request,env) {
       await signOut(db,request);
       return json({user:null,mode:'advisory'},200,{'Set-Cookie':expireCookie()});
     }
+    if(path==='/api/auth/reset') {
+      await resetPassword(env,db,request,await payload(request));
+      return json({reset:true});
+    }
     if(path==='/api/auth/mfa') {
       const result=await finishChallenge(env,db,request,await payload(request));
       return json({user:result.user,mode:'advisory'},200,{'Set-Cookie':result.cookie});
@@ -354,7 +393,21 @@ async function dispatch(request,env) {
   // A shared session cookie may change while an older tab is still open.
   const expectedMember=request.headers.get('x-pennykeel-member');
   assertThat(expectedMember===null || expectedMember===user.id,401,'Your sign-in changed. Sign in again.');
+  if(path==='/api/security/password' && request.method==='POST') {
+    assertThat(expectedMember===user.id,401,'Reopen your account before changing sign-in settings.');
+    return json(await updatePassword(env,db,user,request,await payload(request)));
+  }
   if(path==='/api/account/profile') return handleIdentity(request,env,user,request.method==='POST'?await payload(request):undefined);
+  if(path==='/api/account/close') {
+    assertThat(expectedMember===user.id,401,'Reopen account settings after signing in.');
+    const result=await closeAccount(env,db,user,request,request.method==='POST'?await payload(request):null);
+    return json(result,200,result.closed?{'Set-Cookie':expireCookie()}:{});
+  }
+  if((path==='/api/account/permissions' && request.method==='GET') ||
+     (['/api/account/export','/api/account/withdraw'].includes(path) && request.method==='POST')) {
+    assertThat(expectedMember===user.id,401,'Reopen account settings after signing in.');
+    return json(await accountData(env,db,user,url,request.method==='POST'?await payload(request):null));
+  }
   if(path==='/api/security/mfa'||path.startsWith('/api/security/mfa/')) {
     if(path==='/api/security/mfa/disable' && request.method==='POST')
       assertThat(!(await getSnapshot(db,user.id)).state.privateBank,409,'Erase the private review in Accounts before disabling two-step sign-in.');
@@ -362,6 +415,9 @@ async function dispatch(request,env) {
     return json(status,200,sessionCookie?{'Set-Cookie':sessionCookie}:{});
   }
   if(path.startsWith('/api/billing/')) return handleBilling(request,env,user.id);
+  const demo=isSampleAccount(user.email);
+  if(demo && path.startsWith('/api/plaid/') && !['/api/plaid/status','/api/plaid/disconnect'].includes(path))
+    throw new RequestError(403,'Use a personal login to connect Plaid Sandbox.');
   if(['/api/mandate','/api/deposit'].includes(path)) throw new RequestError(410,'This planner supports read-only recommendations.');
   if(paidAccessRequired(env) && !await canUseFinance(env,user.id)) {
     const revoke=request.method==='POST' && ['/api/disconnect','/api/plaid/disconnect','/api/credit/disconnect','/api/pilot/erase'].includes(path);
@@ -446,8 +502,15 @@ async function dispatch(request,env) {
   if(live && path==='/api/bank/match') {
     const {feed}=await liveInputs(env,user.id,state,false,now);
     const row=feed.matches.find(m=>m.billId===f.billId);
-    assertThat(typeof f.transactionId==='string' && row?.reviewIds.includes(f.transactionId),400,'Choose a flagged bank transaction for this bill.');
-    state.feedCache.choices[f.transactionId]=f.billId;
+    assertThat(feed.connected && feed.historyStatus==='HISTORICAL_UPDATE_COMPLETE',409,'Refresh bank activity before changing a match.');
+    if(f.undo===true) {
+      assertThat(row?.assignedIds?.includes(f.transactionId) && state.feedCache.choices[f.transactionId]===f.billId,
+        409,'This match changed. Check the latest activity.');
+      delete state.feedCache.choices[f.transactionId];
+    } else {
+      assertThat(typeof f.transactionId==='string' && row?.reviewIds.includes(f.transactionId),400,'Choose a flagged bank transaction for this bill.');
+      state.feedCache.choices[f.transactionId]=f.billId;
+    }
     await saveWorkspace(env,db,user.id,revision,state);
     return json({ok:true});
   }
@@ -472,13 +535,16 @@ async function dispatch(request,env) {
       break;
     }
     case '/api/coach': {
+      assertThat(!demo || f.tab!=='about',403,'Use a personal login to save personal details.');
+      if(demo && f.tab==='income' && f.income && typeof f.income==='object') f.income.label='';
       assertThat(expectedMember===user.id,401,'Your sign-in changed. Reopen your plan.');
       if(f.tab==='income' && f.income!==null) {
         const {plan,feed}=await planSnapshot(env,user.id,state,now);
         assertThat(feed?.connected && feed.asOf && feed.asOf===f.expectedAsOf && feed.payday?.accountId===state.planning.primaryAccountId &&
-          feed.payday.newIds.length===0 && bankLifetime(plan,feed)>0 && !plan.paydayReview && !plan.creditHoldReasons.length,
+          feed.payday.newIds.length===0 && bankLifetime(plan,feed)>0 && (!plan.paydayReview || plan.paydayOverlap) && !plan.creditHoldReasons.length,
           409,'Refresh your bank data and review any posted pay in Payday manager before saving an estimate.');
       }
+      if(f.tab==='income')delete state.separatePay;
       saveCoach(state,f,now);
       message=f.tab==='income'?(f.income?'Paycheck estimate saved.':'Paycheck estimate removed.'):
         f.tab==='essentials'?'Essentials budget updated.':'Personal preferences updated.';
@@ -490,7 +556,8 @@ async function dispatch(request,env) {
       const {source,primaryAccountId}=state.planning;
       const conflict='Your plan or bank activity changed. Reload Payday and check the date again.';
       assertThat(source && source===f.source && primaryAccountId===f.primaryAccountId &&
-        (state.profile.nextPayday??null)===f.expectedPayday,409,conflict);
+        (state.profile.nextPayday??null)===f.expectedPayday &&
+        (f.coachVersion===undefined || f.coachVersion===(state.coach?.version??0)),409,conflict);
       const date=calendar(f.nextPayday,'payday'), today=householdDay(now,state.profile.timeZone);
       assertThat(date>today && Date.parse(date)-Date.parse(today)<=365*86400000,400,
         'Choose a future payday within the next 365 days.');
@@ -498,12 +565,27 @@ async function dispatch(request,env) {
       assertThat(feed?.connected && feed.asOf && feed.asOf===f.asOf && feed.payday.accountId===primaryAccountId &&
         Array.isArray(f.reviewIds) && f.reviewIds.length===feed.payday.newIds.length &&
         f.reviewIds.every((id,i)=>id===feed.payday.newIds[i]),409,conflict);
+      if(f.separatePay===true) {
+        // An old form must never dismiss a new deposit. Bind confirmation to
+        // the same verified feed, calendar, stored check and account.
+        assertThat(expectedMember===user.id && f.coachVersion===(state.coach?.version??0) &&
+          !feed.payday.newIds.length && date===state.profile.nextPayday && state.coach?.income?.date===date,409,conflict);
+        const credit=live?null:await creditPlanContext(env,user.id,now);
+        const current=await buildAdvice({state,accounts,feed,credit,now});
+        const overlap=current.paydayOverlap;
+        const prior=feed.payday.sources[0]?.deposits[0];
+        assertThat(current.status==='ready' && bankLifetime(current,feed)>0 && !current.creditHoldReasons?.length &&
+          overlap?.date===date && prior?.id && prior.date===overlap.lastDate &&
+          prior.id===f.previousDepositId && prior.date===f.previousDate,409,conflict);
+        state.separatePay={source,accountId:primaryAccountId,date,lastDate:prior.date,depositId:prior.id,amountCents:prior.amountCents};
+      }
       if(live) {
         const checking=accounts.find(a=>a.id===primaryAccountId);
         assertThat(bankIsCurrent(source,now,checking,feed),
           409,'The bank data changed or expired. Wait for the update before confirming payday.');
         if(feed.payday.newIds.length)recordPayday(state,feed,null,true);
         state.feedCache.paydayIds=[];
+        state.feedCache.paydayCorrections=[];
       }
       if(feed.payday.newIds.length || date!==state.profile.nextPayday) clearExpectedPay(state);
       state.profile.nextPayday=date;
@@ -512,11 +594,18 @@ async function dispatch(request,env) {
     }
     case '/api/profile': {
       const zone=state.profile.timeZone;
+      if(f.previousSettings) {
+        const prior=f.previousSettings;
+        assertThat(f.coachVersion===(state.coach?.version??0) &&
+          ['name','timeZone','goal','horizonDays','essentialsCents','cushionCents'].every(key=>
+            (state.profile[key]??null)===(prior[key]??null)),409,'Settings changed in another tab. Reload before saving.');
+      }
       if(Object.hasOwn(f,'expectedPayday')) {
         assertThat(f.expectedPayday===(state.profile.nextPayday??null) &&
           f.expectedSource===(state.planning.source??null) && f.expectedChecking===(state.planning.primaryAccountId??null),
           409,'Your payday or account changed. Reload your plan before saving settings.');
       }
+      if(demo) f.name='Sample household';
       saveProfile(state,f);
       assertThat(!(state.reviewTrial||state.history)||zone===state.profile.timeZone,409,'End this review before changing the household time zone.');
       message='Household budget updated.';break;
@@ -560,19 +649,34 @@ async function dispatch(request,env) {
       message='Sample account access revoked.';break;
     case '/api/bills':
     case '/api/templates': {
-      const {feed}=await planningInputs(env,user.id,state,{now});
-      state.evidenceBillIds=(feed?.matches||[]).filter(m=>m.status!=='open').map(m=>m.billId);
-      if(f.remove) assertThat(!state.evidenceBillIds.includes(f.id),409,'This bill has associated bank activity and cannot be deleted. Refresh the register to review it.');
-      message=path==='/api/templates'?updateTemplate(state,f,now,false):f.recurrence==='monthly'?updateTemplate(state,f,now,true):updateBill(state,f);
-      delete state.evidenceBillIds;break;
+      const {accounts,feed}=await planningInputs(env,user.id,state,{now});
+      const {source,primaryAccountId}=state.planning;
+      const checking=accounts.find(a=>a.id===primaryAccountId);
+      const complete=feed?.connected && feed.source===source &&
+        (source==='sample' || bankIsCurrent(source,now,checking,feed));
+      const matches=new Map((feed?.matches||[]).map(m=>[m.billId,m]));
+      const canRemove=id=>{
+        const row=matches.get(id);
+        assertThat(complete && row,409,
+          'Refresh your bank activity before removing bills or changing future entries. Payment history is incomplete.');
+        return row.status==='open' && !row.matches?.length && !row.reviewIds?.length && !row.assignedIds?.length;
+      };
+      if(f.remove && state.bills.some(b=>b.id===f.id))
+        assertThat(canRemove(f.id),409,'This bill has associated bank activity and cannot be deleted. Refresh the register to review it.');
+      message=path==='/api/templates'?updateTemplate(state,f,now,false,canRemove):
+        f.recurrence==='monthly'?updateTemplate(state,f,now,true,canRemove):updateBill(state,f);
+      break;
     }
     default:throw new RequestError(404,'Route not found.');
   }
+  if(state.separatePay && (state.separatePay.date!==state.profile.nextPayday ||
+      !state.coach?.income || state.separatePay.source!==state.planning.source ||
+      state.separatePay.accountId!==state.planning.primaryAccountId)) delete state.separatePay;
   if(state.analystPrivacy?.mode!=='off' && JSON.stringify(originalPlanning)!==JSON.stringify(state.planning))
     delete state.analystPrivacy;
   if(originalSource!==state.planning.source || originalAccount!==state.planning.primaryAccountId ||
     (state.coach?.income && state.coach.income.date!==state.profile.nextPayday)) clearExpectedPay(state);
-  projectBills(state,now);
+  projectBills(state,now,{allowRepair:!!state.billProjectionBlocked && (path!=='/api/bills' || !!f.id)});
   state.decision=null;
   addEvent(state,now,message);
   if(path==='/api/payday' && live && state.history?.reviews.at(-1)?.date===householdDay(now,state.profile.timeZone)) {

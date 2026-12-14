@@ -67,7 +67,7 @@ function incomeFields(state,plan,bank,{esc,check,when}) {
   const today=plan?.forecast?.days?.[0]?.date ||
     new Date(plan?.asOf||Date.now()).toLocaleDateString("sv-SE",{timeZone:state.profile.timeZone||"UTC"});
   const last=plus(today,89), date=p.date||state.profile.nextPayday;
-  const hold=plan?.paydayReview || bank?.payday?.newIds?.length
+  const hold=(plan?.paydayReview && !plan.paydayOverlap) || bank?.payday?.newIds?.length
     ? "Review your posted pay in Payday manager before adding another check."
     : plan?.creditHoldReasons?.length ? "Resolve the credit hold on your plan before estimating pay."
     : !state.planning?.confirmed || !bank?.connected || !bank.asOf || !bankLifetime(plan,bank) ||

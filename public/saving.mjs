@@ -15,7 +15,9 @@ export function goalPace({targetCents,savedCents,dueDate},today) {
   let whole=(y-year)*12+m-month;
   if(addMonths(today,whole)>dueDate)whole--;
   const from=stamp(addMonths(today,whole)), to=stamp(addMonths(today,whole+1));
-  const monthlyCents=Math.ceil(remainingCents/Math.max(1,whole+(stamp(dueDate)-from)/(to-from)));
+  // Count in calendar days before dividing to avoid ceil(31000.000000000004).
+  const length=(to-from)/86400000;
+  const monthlyCents=Math.ceil(remainingCents*length/Math.max(length,whole*length+(stamp(dueDate)-from)/86400000));
   const weeklyCents=Math.ceil(remainingCents*7/Math.max(7,days));
   return {remainingCents,days,monthlyCents,weeklyCents,overdue:remainingCents>0 && days<0,complete:remainingCents===0};
 }
@@ -43,7 +45,9 @@ export function goalEditor(state,goal,ui) {
     ${moneyField('saved','Already set aside ($)',goal?.savedCents||0)}
     <small class="muted">Enter only savings earmarked for this goal. Update this amount when you put money away.</small>
     <output class="sg-rate" aria-live="polite"></output>
-    <small class="muted">This is a target. It won’t move money or change your spending limit.</small>
+    <label class="check"><input type="checkbox" name="protect" ${goal?.budget?'checked':''}>Protect this goal in my budget</label>
+    <small class="muted">When on, reserve the first month’s share now, then another each month until your target date. This uses suggested savings first, then investments and extras. Bills, essentials and your cushion come first.</small>
+    <small class="muted">You move the money and update your progress. Leave this off to track the goal only.</small>
     ${btns(goal?.id?'Save changes':'Save goal')}
     ${goal?.id?action('goal-remove','Remove goal','quiet sg-remove'):''}
   </form>`;
@@ -84,5 +88,5 @@ export function goalFields(form,cents,remove=false) {
   if(remove)return {...base,action:'remove',id};
   const data=new FormData(form);
   if(form.id==='reserve-targets')return {...base,action:'reserves',emergencyCents:cents(data.get('emergency')),months:Number(data.get('months'))};
-  return {...base,id,action:'save',label:data.get('label'),targetCents:cents(data.get('target')),savedCents:cents(data.get('saved')),dueDate:data.get('dueDate')};
+  return {...base,id,action:'save',label:data.get('label'),targetCents:cents(data.get('target')),savedCents:cents(data.get('saved')),dueDate:data.get('dueDate'),protect:data.has('protect')};
 }

@@ -1,4 +1,5 @@
 export const pages = {
+  '/spending-chat.mjs': {file:'spending-chat.mjs',type:'text/javascript; charset=utf-8'},
   '/household-chat.mjs': {file:'household-chat.mjs',type:'text/javascript; charset=utf-8'},
   '/goal-chat.mjs': {file:'goal-chat.mjs',type:'text/javascript; charset=utf-8'},
   '/priority-chat.mjs': {file:'priority-chat.mjs',type:'text/javascript; charset=utf-8'},

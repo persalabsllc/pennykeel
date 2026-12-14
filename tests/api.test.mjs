@@ -412,6 +412,85 @@ test('sample bank observations update both available balance and reserved cash o
   await good(send('bank/sample-event',{billId:bill.id,eventId:'rest',kind:'post',amountCents:bill.amountCents-partial}));
   assert.equal((await good(send('plan'))).actions.find(a=>a.billId===bill.id).decision,'paid');
 });
+test('an older edit cannot reopen a paid bill or save an unpaid debit as reflected',async t=>{
+  const {send,connected}=await setup(lab(t));
+  const original=connected.bills[0];
+  assert.equal((await send('bills',{...original,reflected:true})).status,400);
+  const receipt=await good(send('bills',{...original,status:'paid',reflected:true,expected:original}));
+  const stale={...original,priority:'normal'};
+  assert.equal((await send('bills',{...stale,expected:original})).status,409);
+  assert.equal((await send('bills',stale)).status,409);
+  const current=await good(send('state'));
+  assert.deepEqual(current.bills,receipt.bills);
+  assert.equal(current.decision.actions.find(a=>a.billId===original.id).decision,'paid');
+});
+test('a paused monthly schedule retains edits and refuses older revisions',async t=>{
+  const {send,connected}=await setup(lab(t));
+  const bill={...connected.bills[0],id:undefined,label:'Utility',recurrence:'monthly',amountMode:'fixed',
+    dueDate:new Date(Date.now()+5*86400000).toISOString().slice(0,10)};
+  const created=await good(send('bills',bill));
+  const template=created.billTemplates[0];
+  const paused=await good(send('templates',{...template,amountCents:22303,enabled:false}));
+  assert.equal(paused.billTemplates[0].amountCents,22303);
+  assert.equal(paused.bills.some(b=>b.templateId===template.id),false);
+  assert.equal((await send('templates',{...template,enabled:true})).status,409);
+  assert.equal((await send('templates',{...template,revision:undefined,enabled:true})).status,409);
+  const edited=await good(send('templates',{...paused.billTemplates[0],label:'City utility'}));
+  const active=await good(send('templates',{...edited.billTemplates[0],enabled:true}));
+  assert.equal(active.bills.find(b=>b.templateId===template.id).label,'City utility');
+  assert.equal(active.bills.find(b=>b.templateId===template.id).amountCents,22303);
+});
+test('monthly schedules and one-time bills cannot hide each other, including beyond the register',async t=>{
+  const {send,connected}=await setup(lab(t));
+  const one={...connected.bills[0],id:undefined,label:'Water',amountCents:2000};
+  const monthly={...one,label:'  water  ',amountCents:15000,recurrence:'monthly',amountMode:'fixed'};
+  await good(send('bills',one));
+  assert.equal((await send('bills',monthly)).status,409);
+  const dueDate=new Date(Date.now()+110*86400000).toISOString().slice(0,10);
+  await good(send('bills',{...monthly,label:'Cable',dueDate}));
+  assert.equal((await send('bills',{...one,label:'cable',dueDate})).status,409);
+  assert.equal((await good(send('state'))).billTemplates.length,1);
+});
+test('a missing bank feed cannot authorize bill removal or future schedule pruning',async t=>{
+  const {send,connected}=await setup(lab(t));
+  const dueDate=new Date(Date.now()+5*86400000).toISOString().slice(0,10);
+  const before=await good(send('bills',{...connected.bills[0],id:undefined,label:'Utility',recurrence:'monthly',amountMode:'fixed',dueDate}));
+  await good(send('disconnect',{}));
+  assert.equal((await send('bills',{id:before.bills[0].id,remove:true})).status,409);
+  assert.equal((await send('templates',{...before.billTemplates[0],enabled:false})).status,409);
+  const after=await good(send('state'));
+  assert.deepEqual(after.bills,before.bills);
+  assert.deepEqual(after.billTemplates,before.billTemplates);
+});
+test('a full register remains readable and repairable without showing a partial spending plan',async t=>{
+  const env=lab(t),{send,connected,user}=await setup(env);
+  const row=connected.bills[0];
+  const before=await good(send('bills',{...row,id:undefined,label:'Monthly power',recurrence:'monthly',amountMode:'fixed'}));
+  const template=before.billTemplates[0];
+  const {revision,state}=await getSnapshot(env.DB,user.id);
+  // Reproduce a saved register whose next projection would cross the cap.
+  state.bills=Array.from({length:500},(_,i)=>({...row,label:'Entry '+i,id:'monthly-fixture-'+i,amountCents:1}));
+  await saveSnapshot(env.DB,user.id,revision,state);
+  const blocked=await good(send('state'));
+  assert.equal(blocked.bills.length,500);
+  assert.equal(blocked.billProjectionBlocked,true);
+  assert.equal(blocked.decision.status,'hold');
+  assert.equal(blocked.decision.safeToSpendCents,0);
+  assert.equal(blocked.decision.forecast,null);
+  assert.equal((await good(send('plan'))).actions.some(a=>a.decision==='pay'),false);
+  const partial=await good(send('bills',{id:blocked.bills[0].id,remove:true}));
+  assert.equal(partial.bills.length,499);
+  assert.equal(partial.decision.status,'hold');
+  assert.equal((await good(send('state'))).bills.length,499);
+  const repaired=await good(send('templates',{id:template.id,enabled:false,expectedRevision:template.revision}));
+  assert.equal(repaired.bills.length,499);
+  assert.equal(repaired.billProjectionBlocked,undefined);
+  assert.equal(repaired.decision.status,'ready');
+  const removed=await good(send('bills',{id:repaired.bills[0].id,remove:true}));
+  assert.equal(removed.bills.length,498);
+  assert.equal((await send('bills',{...row,id:undefined,label:'Impossible',recurrence:'monthly',amountMode:'fixed',dueDate:'1900-01-01'})).status,409);
+  assert.equal((await good(send('state'))).billTemplates.length,1);
+});
 test('monthly sources, due date corrections and variable statement verification survive materialization',async t=>{
   const {send,connected}=await setup(lab(t));
   const bill=connected.bills[0];

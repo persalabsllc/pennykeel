@@ -64,13 +64,14 @@ function recoveryHash(factorId,code) {
   return digest('PennyKeel/recovery/'+factorId+'/'+code);
 }
 
-export async function createChallenge(db,memberId) {
+export async function createChallenge(db,memberId,verifiedHash) {
   const challenge=randomHex(32), now=Date.now();
   const result=await db.batch([
     db.prepare('DELETE FROM mfa_challenges WHERE expires_at<=?').bind(now),
     db.prepare(`INSERT INTO mfa_challenges(challenge_hash,factor_id,expires_at)
-      SELECT ?,factor_id,? FROM mfa_factors WHERE member_id=? AND active=1`)
-      .bind(await digest(challenge),now+minutes(5),memberId)
+      SELECT ?,factor_id,? FROM mfa_factors WHERE member_id=? AND active=1
+        AND EXISTS (SELECT 1 FROM members WHERE id=? AND password_hash=?)`)
+      .bind(await digest(challenge),now+minutes(5),memberId,memberId,verifiedHash)
   ]);
   assertThat(result[1].meta.changes>0,409,'Account security changed. Sign in again.');
   return challenge;
@@ -97,6 +98,13 @@ async function consumeProof(env,db,factor,code,now,nonce,guard,guardArgs) {
     guard:'EXISTS (SELECT 1 FROM mfa_recovery_codes WHERE factor_id=? AND code_hash=? AND used_nonce=?)',
     args:[factor.factor_id,hash,nonce]
   };
+}
+// For an authenticated account change. The caller must batch the proof
+// statement and the write gated by its fresh nonce in the same transaction.
+export async function prepareMfaProof(env,db,factor,input,guard,guardArgs) {
+  assertThat(factor?.active===1 && factor.member_id,409,'Two-step verification changed. Start again.');
+  await limitRequests(db,'mfa/manage/'+factor.member_id,900,12);
+  return consumeProof(env,db,factor,normalCode(input),Date.now(),randomHex(16),guard,guardArgs);
 }
 export async function finishChallenge(env,db,request,form) {
   await limitRequests(db,'mfa/login-ip/'+(request.headers.get('CF-Connecting-IP')||'local'),900,100);

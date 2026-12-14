@@ -26,4 +26,4 @@ For a fresh installation, set `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` in the
 
 ## Verify a release
 
-Open the production URL, choose **Explore a sample household**, and confirm the plan, bills, transactions and credit views load. A personal signup starts with empty accounts. Check that signing out blocks access. Confirm the scheduled refresh route rejects requests without the cron secret. The included Vercel schedule runs at 13:00 UTC daily. Manual refresh remains available in the app.
+Open the production URL, choose **Explore a sample household**, and confirm the plan, bills, transactions and credit views load. A personal signup starts with empty accounts. Check that signing out blocks access. Confirm the scheduled refresh route rejects requests without the cron secret. The included Vercel schedule runs at 18:00 UTC daily, outside the default quiet hours in all US states. Manual refresh remains available in the app.

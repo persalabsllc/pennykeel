@@ -90,7 +90,8 @@ function checking(p,state,breakdown,ui) {
     cushion:note('The minimum balance you want to keep in checking.')+action('settings','Plan settings',link),
     later:(p.futureReserveCents?label('Later bills',usd(p.futureReserveCents)):'')+
       (lateExtras?label('Extras after payday',usd(lateExtras)):'')+
-      label('Suggested savings',usd(p.savingsCents))+label('Suggested investments',usd(p.investingCents))+
+      (p.goalFunding?.protectedCents?label('Protected for goals',usd(p.goalFunding.protectedCents))+
+        label('Other suggested savings',usd(p.savingsCents-p.goalFunding.protectedCents)):label('Suggested savings',usd(p.savingsCents)))+label('Suggested investments',usd(p.investingCents))+
       label('Suggested debt payments',usd(p.debtCents))+nav('details','See full plan',link),
     extras:note('Your share of the monthly allowance through '+when(p.periodEnd)+'. Expected pay stays out until it posts.')+
       nav('forecast','Test a purchase',link)
@@ -207,7 +208,7 @@ export function wireBudget(root,p,ui) {
 
 function shortcuts({nav}) {
   return `<section class="bp-card bp-links"><h2>Explore</h2>${[
-    ['outlook','Breathing room'],['roadmap','Recovery plan & savings goals'],['payday','Payday report card'],
+    ['outlook','Breathing room'],['roadmap','Goals & savings'],['payday','Payday report card'],
     ['forecast','90-day forecast'],['spending','Spending & subscriptions'],
     ['activity','Transactions'],['details','Full cash plan']
   ].map(([dest,title])=>nav(dest,title,'bp-row')).join('')}</section>`;
@@ -228,7 +229,7 @@ export function budgetPage(p,state,ui) {
   if(!breakdown) {
     const first=p?.issues?.[0] || p?.creditHoldReasons?.[0];
     const reason=!source?'Choose a checking account to see your budget.':
-      first?.message || first || (review?'Confirm your next payday to avoid counting a deposit twice.':
+      first?.message || first || p?.paycheckHold || (review?'Confirm your next payday to avoid counting a deposit twice.':
         'Check your bank connection and cash plan before relying on an amount.');
     return heading+`<div class="bp-layout"><section class="bp-card bp-hold">
       <h2>${source?'Budget on hold':'Set up your budget'}</h2>
@@ -237,6 +238,11 @@ export function budgetPage(p,state,ui) {
         p?.creditHoldReasons?.length?nav('credit','Check credit',link):nav('details','Review cash plan',link)}
       </section>${source?shortcuts(ui):''}</div>`;
   }
+  // Keep a deposit-free timeline available during a possible overlap. An
+  // unresolved check must never appear as a spendable allowance.
+  if(p.paycheckHold) return heading+`<div class="bp-layout">
+    <section class="bp-card bp-hold"><h2>Spending on hold</h2>${payOutlook(p,ui)}</section>
+    ${forecastCard(p,ui)}${shortcuts(ui)}</div>`;
   return heading+`<div class="bp-layout">
     ${checking(p,state,breakdown,ui)}
     ${forecastCard(p,ui)}

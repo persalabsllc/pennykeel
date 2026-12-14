@@ -59,23 +59,27 @@ function row({to,action='nav',attrs='',shape,tone='blue',label,note='',value=''}
 export function morePage(state,ui) {
   const {esc}=ui;
   const mode=state.analyst?.mode;
+  const sample=ui.demo;
   const group=(heading,items)=>`<section><h2>${heading}</h2><div class="pk-group">${items.filter(Boolean).map(row).join('')}</div></section>`;
+  const fold=(heading,items)=>`<details class="pk-fold"><summary>${heading}</summary><div class="pk-group">${items.map(row).join('')}</div></details>`;
   return `<div class="pk-more"><h1>More</h1><div class="pk-more-grid"><div>${group('Money',[
-    {to:'outlook',shape:'trend',tone:'blue',label:'Breathing room',note:'Compare the next 30, 60 and 90 days'},
-    {to:'roadmap',shape:'target',tone:'purple',label:'Recovery plan',note:'Reserves and savings goals'},
+    {to:'payday',shape:'calendar',tone:'teal',label:'Payday manager',note:'Expected pay, deposits and history'},
+    {to:'roadmap',shape:'target',tone:'purple',label:'Goals &amp; savings',note:'Plan a purchase or build your reserves'},
     {to:'activity',shape:'list',label:'Transactions',note:'Search bank activity'},
-    {to:'payday',shape:'calendar',tone:'teal',label:'Payday manager',note:'Report card and next paycheck'},
+    {to:'spending',shape:'budget',tone:'amber',label:'Spending',note:'Categories and subscriptions'}
+  ])}${fold('Cash plan & forecasts',[
+    {to:'outlook',shape:'trend',tone:'blue',label:'Breathing room',note:'Compare the next 30, 60 and 90 days'},
     {to:'forecast',shape:'trend',tone:'purple',label:'90-day forecast'},
-    {to:'spending',shape:'budget',tone:'amber',label:'Spending',note:'Categories and subscriptions'},
-    {to:'details',shape:'bills',label:'Full cash plan',note:'Reserves, savings and debt'},
-    {to:'autopay',shape:'payment',tone:'purple',label:'Payment practice',note:'Fictional payments only'}
+    {to:'details',shape:'bills',label:'Full cash plan',note:'Reserves, savings and debt'}
   ])}</div><div>${group('Preferences',[
     mode&&{to:'privacy',shape:'lock',tone:'purple',label:'AI privacy',note:esc({remember:'Allow when I ask',ask:'Ask each time',off:'Off'}[mode])},
-    state.planning?.confirmed&&{action:'coach',attrs:'data-tab="about"',shape:'user',label:'About me',note:'Name, tone, income and essentials'},
+    state.planning?.confirmed&&{action:'coach',attrs:'data-tab="about"',shape:'user',label:sample?'Practice budget':'About me',note:sample?'Practice with pay and essentials':'Name, tone, income and essentials'},
     {action:'settings',shape:'settings',label:'Plan settings',note:'Goals, payday and cushion'},
     {to:'accounts',shape:'bank',tone:'teal',label:'Accounts & security',note:'Bank connections, contact info and sign-in'},
+    {to:'credit',shape:'card',tone:'purple',label:'Credit'}
+  ])}${fold('Review & payment practice',[
     {to:'pilot',shape:'review',label:'60-day review'},
-    {to:'credit',shape:'card',tone:'purple',label:'Credit'},
+    {to:'autopay',shape:'payment',tone:'purple',label:'Payment practice',note:'Fictional payments only'}
   ])}${row({action:'signout',label:'Sign out',shape:'signout',tone:'red'})}</div></div></div>`;
 }
 
@@ -90,11 +94,60 @@ export function greeting(now,profile,me) {
   return {day,title:text+(me?.nickname?', '+me.nickname:'')};
 }
 
+// Only plain, open bills are added together. A partial, disputed or
+// in-flight payment needs its own explanation, never a prompt to pay twice.
+export function dueNow(rows,today) {
+  return rows.filter(({bill,status})=>status.key==='open' && bill.dueDate<=today)
+    .sort((a,b)=>a.bill.dueDate.localeCompare(b.bill.dueDate));
+}
+export function dueSheet(rows,{action,esc,when,usd}) {
+  return '<p class="muted">Check for payments already on the way before paying a bill.</p><div class="pk-group">'+
+    rows.map(({bill})=>row({action:'bill',attrs:'data-id="'+esc(bill.id)+'"',shape:'bills',
+      label:esc(bill.label),note:esc('Open · Due '+when(bill.dueDate)),value:usd(bill.amountCents)})).join('')+
+    '</div>'+action('nav','All bills','quiet','data-view="bills"');
+}
+
+function checkIn(p,bank,report,task,due,today,{usd,when}) {
+  const valid=report && report.asOf===bank?.asOf && report.accountId===bank?.payday?.accountId &&
+    report.through===bank?.payday?.through && report.through===today;
+  if(valid && report.status==='changed')return {text:'The bank updated a paycheck you reviewed. Let’s check what changed before planning around it.',to:'payday',label:'Review paycheck'};
+  if(task && ['reversed','returned','partial','review'].includes(task.status.key))return {
+    text:task.bill.label+' needs a closer look. '+task.status.detail,billId:task.bill.id,label:'Check payment'};
+  const posted=valid && report.status==='confirmed' && report.deposits?.at(-1)?.date===today && report.postedCents>0;
+  const difference=posted && report.comparable && Number.isSafeInteger(report.deltaCents) ?
+    (!report.deltaCents?' That matches your estimate.':' That’s '+usd(Math.abs(report.deltaCents))+(report.deltaCents>0?' more':' less')+' than expected.'):'';
+  const split=posted && report.deposits.some(d=>d.date!==today);
+  const intro=posted?(split?'Your latest deposits total '+usd(report.postedCents)+'.':'Payroll of '+usd(report.postedCents)+' posted today.')+difference+' ':'';
+  if(due.length) {
+    const amount=due.reduce((n,r)=>n+r.bill.amountCents,0);
+    const overdue=due.some(r=>r.bill.dueDate<today);
+    const actions=new Map((p.actions||[]).map(a=>[a.billId,a]));
+    const covered=!p.shortfallCents && due.every(({bill})=>{
+      const a=actions.get(bill.id);
+      return a?.decision==='pay' && a.reservedCents===bill.amountCents;
+    });
+    const title=due.length===1?due[0].bill.label+' is '+(overdue?'past due':'due today'):
+      due.length+' bills are '+(overdue?'due or past due':'due today');
+    const amountText=covered?'Your plan has '+usd(amount)+' set aside.':
+      'They total '+usd(amount)+'. Let’s check what’s covered first.';
+    return {text:intro+title+'. '+(covered?amountText+' Check for payments already in progress.':due.length===1?'Let’s check if the '+usd(amount)+' is covered.':amountText),
+      label:due.length===1?'Review bill':due.length===2?'Review both bills':'Review '+due.length+' bills',due:true};
+  }
+  if(posted)return {text:intro+(p.shortfallCents?'We still have a '+usd(p.shortfallCents)+' gap after protecting bills, essentials and your cushion.':
+      'After bills, essentials and your cushion, you have '+usd(p.safeToSpendCents)+' for extras through '+when(p.periodEnd)+'.'),
+    to:'payday',label:'See payday breakdown'};
+  if(task)return {text:'Let’s check '+task.bill.label+'. '+task.status.detail,billId:task.bill.id,label:'Check bill'};
+  if(p.goalFunding?.gapCents)return {text:'We’re '+usd(p.goalFunding.gapCents)+' short of this period’s savings target. Let’s check your timeline.',to:'roadmap',label:'Review goals'};
+  if(p.goalFunding?.protectedCents)return {text:'Your plan reserves '+usd(p.goalFunding.protectedCents)+' for your goals. You’ll still need to move the money and update your progress.',to:'roadmap',label:'See goals'};
+  return null;
+}
+
+
 export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,canBrief,now=new Date()},ui) {
   const {esc,usd,when,nav,action}=ui;
   const me=state.coach?.personal;
   const {day,title}=greeting(now,state.profile,me);
-  const review=!!(p.paydayReview || p.forecast?.confirmPayday || bank?.payday?.newIds?.length);
+  const review=!!(p.paycheckHold || p.paydayReview || p.forecast?.confirmPayday || bank?.payday?.newIds?.length);
   const credit=!!p.creditHoldReasons?.length;
   const paycheck=ready?p.paycheck:null;
   const expected=paycheck?.date||state.profile?.nextPayday;
@@ -111,6 +164,11 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
   const billRow=next?row({action:'bill',attrs:'data-id="'+esc(next.bill.id)+'"',shape:'bills',
     tone:task?'amber':'blue',label:esc(next.bill.label),note:esc(next.status.label+' · Due '+when(next.bill.dueDate)),value:usd(next.bill.amountCents)}):'';
   const report=state.paydayReport;
+  const today=p.forecast?.days?.[0]?.date||bank?.payday?.through;
+  const due=ready && today?dueNow(billRows,today):[];
+  const focus=ready?checkIn(p,bank,report,task,due,today,ui):null;
+  const checking=report && report.asOf===bank?.asOf && report.accountId===bank?.payday?.accountId &&
+    report.through===bank?.payday?.through && report.status==='review' && report.postedCents>0;
   const checkPay=ready && report && report.accountId===bank?.payday?.accountId &&
     report.asOf===bank.asOf && report.through===bank.payday?.through && ['check','changed'].includes(report.status);
   const payRow=row({to:'payday',shape:'calendar',tone:review||checkPay?'amber':'teal',
@@ -120,8 +178,10 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
     value:cash&&!checkPay?'~'+cash:''});
   const amountSize=amount.length>12?'small':amount.length>8?'medium':'large';
   const reason=p.issues?.[0];
-  const tip=!ready ?
+  const tip=focus?focus.text:!ready ?
     (waiting?'':
+      p.paycheckHold?p.paycheckHold:
+      review&&checking?'I found '+usd(report.postedCents)+' in posted payroll. Let’s confirm which check it belongs to.':
       review?'Let’s check the latest deposit before we count another paycheck.':
       credit?'Let’s review the credit alert before we set a spending limit.':
       (typeof reason==='string'?reason:reason?.message)||'Let’s check the full plan to see what needs attention.') :
@@ -130,32 +190,37 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
     !p.safeToSpendCents?(paycheck?'We’re expecting about '+cash+' on '+whenPaid+', with '+usd(paycheck.billsCents)+' in bills through '+when(paycheck.followingDate)+'. ':'')+'Let’s protect gas and groceries before extras.':
     task?'Let’s check '+task.bill.label+' before counting on the full amount for extras.':
     paycheck?.marginCents<0?'Your next paycheck may leave us '+usd(-paycheck.marginCents)+' short of the cushion. Let’s look at the forecast.':
-    paycheck?'We’re expecting about '+cash+' on '+whenPaid+'. I’ll count it when it posts.':
+    paycheck?'Your extras cover the time through '+whenPaid+'. I’ll keep expected pay separate until it posts.':
     next?.status.key==='open'?'Next up is '+next.bill.label+' for '+usd(next.bill.amountCents)+', due '+when(next.bill.dueDate)+'. Want to test a purchase?':
     next?'Let’s check the status of '+next.bill.label+' before paying again.':
     'Your spending estimate uses the bills on file. Let’s check for anything missing.';
   const detail=waiting?'accounts':review?'payday':credit?'credit':'details';
-  return `<div class="pk-today"><div class="pk-greeting"><span>${esc(day)}</span><h1>${esc(title)}</h1></div>
-    <div class="pk-dashboard"><div class="pk-focus">
-    ${link(ready?'budget':detail,`${sunset}<span class="pk-label">Safe to spend</span>
+  const mainAction=focus && (focus.to?nav(focus.to,focus.label,'pk-query pk-priority'):
+    action(focus.due?'due-now':'bill',focus.label,'pk-query pk-priority',focus.billId?'data-id="'+esc(focus.billId)+'"':''));
+  const card=`${link(ready?'budget':detail,`${sunset}<span class="pk-label">Safe to spend</span>
       <strong class="pk-money pk-${amountSize}">${esc(amount)}</strong>
       <span class="pk-period">${esc(date)}</span>
       <span class="pk-cardbase"><b>${ready?'See breakdown':'Take a look'} ${icon('next',14)}</b>
-      <span>${p.observedAt?(waiting?'Last ':'Updated ')+esc(when(p.observedAt,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):'No balance yet'}</span></span>`,'pk-cash')}
-    <section class="pk-prompt">
+      <span>${p.observedAt?(waiting?'Last ':'Updated ')+esc(when(p.observedAt,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):'No balance yet'}</span></span>`,'pk-cash')}`;
+  const prompt=`<section class="pk-prompt">
       <div class="pk-prompthd">${orb}<h2>Penney</h2>${canBrief?`<button type="button" data-action="analyst" class="pk-brief" aria-haspopup="dialog">${icon('sparkle',16)}My briefing</button>`:''}</div>
       ${tip?`<p>${esc(tip)}</p>`:''}
       <form id="ask-penney" class="pk-ask"><input type="text" aria-label="Ask Penney" placeholder="Ask Penney…" maxlength="320" name="question" enterkeyhint="send" autocomplete="off"><button type="submit" aria-label="Ask Penney">${icon('arrow',23)}</button></form>
       <div class="pk-queries">${waiting?nav('payday','Payday manager','pk-query')+nav('bills','Show my bills','pk-query'):
-        (ready?['Can I spend $40?', 'Any bills due?']:['What needs attention?', 'Show my bills']).map(q=>action('ask',q,'pk-query')).join('')}</div>
-    </section></div><div class="pk-upcoming">
+        focus?mainAction+action('ask','What can I spend?','pk-query'):
+        review?nav('payday','Review payday','pk-query pk-priority')+nav('bills','Show my bills','pk-query'):
+        (ready?['Can I spend $40?', 'Any bills due?']:['What needs attention?', 'Show my bills']).map(q=>action('ask',q,'pk-query')).join('')}</div></section>`;
+  const upcoming=focus?.due ? (task?billRow:'')+payRow:review?payRow+billRow:billRow+payRow;
+  return `<div class="pk-today"><div class="pk-greeting"><span>${esc(day)}</span><h1>${esc(title)}</h1></div>
+    <div class="pk-dashboard"><div class="pk-focus">
+    ${focus||checking&&!waiting?prompt+card:card+prompt}</div><div class="pk-upcoming">
       <div class="pk-section"><h2>Up next</h2>${nav('bills','All bills')}</div>
       <div class="pk-group">${updating?row({to:'payday',shape:'calendar',tone:'teal',label:'Payday manager',
         note:expected?'Saved payday · '+esc(whenPaid):'Review your pay schedule'}):
-        waiting?row({to:'accounts',shape:'bank',tone:'amber',label:'Check your connection',note:'View bank status in Accounts'}):review?payRow+billRow:billRow+payRow}</div>
+        waiting?row({to:'accounts',shape:'bank',tone:'amber',label:'Check your connection',note:'View bank status in Accounts'}):upcoming}</div>
       <div class="pk-planning">
         ${link('outlook',chip('trend','blue')+'<span>Breathing room</span>')}
-        ${link('roadmap',chip('target','purple')+'<span>Recovery plan</span>')}
+        ${link('roadmap',chip('target','purple')+'<span>Goals &amp; savings</span>')}
       </div>
       <div class="pk-footer">${nav('details','Full cash plan')}${action('sync','Check now')}</div>
     </div></div></div>`;

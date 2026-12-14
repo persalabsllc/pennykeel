@@ -75,6 +75,13 @@ test('ambiguous observations require an explicit assignment and persist across r
   assert.equal(first.matches[2].status,'matched');
   assert.equal((await getBankFeed(env,'a',a,{nowISO})).matches[2].status,'matched');
   await assert.rejects(setBankMatch(env,'a',a,{billId:a.bills[0].id,transactionId:tx,nowISO}),{code:400});
+  const undo={source:'sample',billId:'second-bill',transactionId:tx,undo:true,nowISO};
+  await assert.rejects(setBankMatch(env,'a',a,{...undo,billId:a.bills[1].id}),{code:409});
+  const restored=await setBankMatch(env,'a',a,undo);
+  assert.equal(restored.matches[2].status,'review');
+  assert.deepEqual(restored.matches[2].assignedIds,[]);
+  assert.deepEqual(restored.matches[1].reviewIds,[tx]);
+  await assert.rejects(setBankMatch(env,'a',a,undo),{code:409});
 });
 
 function delta(added=[],opts={}) {

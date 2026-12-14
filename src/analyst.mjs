@@ -84,7 +84,7 @@ export async function analystStatus(env,user,context) {
   const scope=await digest(JSON.stringify([audience,revision,mode,chatPolicy,chatEnabled,planChatPolicy,planChatEnabled]));
   const preferences={mode,scope,chatEnabled,planChatEnabled};
   if(!env.OPENAI_API_KEY?.trim()) return {...preferences,status:'unconfigured'};
-  if(!state.planning.confirmed || !plan.forecast || plan.status!=='ready' || plan.paydayReview ||
+  if(!state.planning.confirmed || !plan.forecast || plan.status!=='ready' || plan.paycheckHold || plan.paydayReview ||
     plan.creditHoldReasons.length || !bankLifetime(plan,feed)) return {...preferences,status:'hold'};
   // Bind the consent to this view, including the account, synced data and plan
   // terms. The advancing wall clock alone does not change a current snapshot.

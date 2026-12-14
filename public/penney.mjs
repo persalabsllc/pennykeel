@@ -3,11 +3,13 @@
 // come from the local plan. Briefings are a separate permission.
 import {householdAnswer,payReportAnswer} from './household-chat.mjs';
 import {orb} from './mobile.mjs';
-import {purchaseAmount,datedPurchase,paycheckMention,project as projectPurchase} from './purchase.mjs';
+import {purchaseAmount,datedPurchase,paycheckMention,project as projectPurchase,oneCheck,absentPay,priceEdit,revisedPrice} from './purchase.mjs';
 import {simulate} from './projection.mjs';
 import {bankAligned} from './bank-refresh.mjs';
 import {billStatus} from './bill-status.mjs';
-import {categoryGroups} from './spending.mjs';
+import {spendingAnswer,billWindow} from './spending-chat.mjs';
+import {outlookData} from './outlook.mjs';
+import {purchaseCalendar} from './forecast.mjs';
 import {address} from './coach-voice.mjs';
 
 const money = new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -33,22 +35,49 @@ function bankHold(c) {
   return null;
 }
 
-function planHold({plan:p,bank,state}) {
+function planHold({plan:p,bank,state,ready}) {
   if(p.paydayReview || bank.payday?.newIds?.length || p.forecast?.confirmPayday)
     return reply('A deposit may already be in your balance. Let’s check payday before counting it again.','payday','Review payday');
+  if(p.paycheckHold || p.forecast?.incomeHold)
+    return reply(p.paycheckHold || 'Check deposits before including another paycheck.','payday','Review payday');
   if(p.creditHoldReasons?.length)
     return reply('We need to review a credit item before planning any extras.','credit','Review credit');
-  if(p.status!=='ready' || !p.forecast || !state.planning.confirmed || !Number.isSafeInteger(p.safeToSpendCents) || p.safeToSpendCents<0)
+  if(ready===false || p.status!=='ready' || p.issues?.length || !p.forecast?.days?.length || !state.planning.confirmed || !Number.isSafeInteger(p.safeToSpendCents) || p.safeToSpendCents<0)
     return reply(p.issues?.[0] || 'Let’s finish your plan before we talk about extra spending.','details','Review plan');
   return null;
 }
 
-function purchase(p,n) {
+// A saved form is a record, never evidence of a posted deposit. On a hold
+// only answer direct lookups of that record, with no forecast or advice.
+function recordedPay(c,q,hold) {
+  const income=c.state.coach?.income, selected=c.state.planning;
+  if(!hold || !income || !selected?.confirmed || !selected.primaryAccountId ||
+    !c.source || c.source!==selected.source || c.plan?.source!==c.source || c.bank?.source!==c.source ||
+    c.bank?.payday?.accountId!==selected.primaryAccountId || income.date!==c.state.profile?.nextPayday ||
+    !/^\d{4}-\d\d-\d\d$/.test(income.date) || !Number.isFinite(Date.parse(income.date)) ||
+    !/\b(?:how much|what|when|saved|on file|entered|input)\b/.test(q) ||
+    !/\b(?:paycheck|pay check|payday|take home|my pay|next check|income|salary)\b/.test(q) ||
+    /\b(?:if|late|miss|missed|no|without|spent|spend|buy|afford|left|budget|save|bills?|last|post|posted|received|cleared|arrived|hit|paid|pending)\b/.test(q))return;
+  const parts=[income.baseCents,income.commissionCents,income.otherCents];
+  const amount=parts.reduce((sum,n)=>sum+n,0);
+  if(!parts.every(n=>Number.isSafeInteger(n)&&n>=0) || !Number.isSafeInteger(amount) || amount<=0 || amount>1e10)return;
+  const reason=hold.view==='accounts'?'Refresh checking to verify the latest bank activity.':hold.text;
+  return reply('You saved a take-home estimate of '+usd(amount)+' for '+billDate.format(new Date(income.date))+
+    '. '+reason+' I’m leaving it out of projections until review. This entry doesn’t confirm a deposit.',
+    hold.view,hold.cta);
+}
+
+function protection(calendar) {
+  return calendar.goalReserveCents?{note:'Balances exclude '+usd(calendar.goalReserveCents)+' protected for savings goals.'}:{};
+}
+
+function purchase(p,n,prior={}) {
+  const f=purchaseCalendar(p);
   const left=p.safeToSpendCents-n;
   const lower=p.paycheck?.lowBalanceCents;
-  const low=Number.isSafeInteger(lower) && !p.paycheckHold ? lower-n : null;
+  const low=Number.isSafeInteger(lower) && !p.paycheckHold ? lower-n-(f.goalReserveCents||0) : null;
   const short=low!=null && low<p.cushionCents;
-  const context={amount:n};
+  const context={amount:n,...oneCheck(prior,p.forecast)};
   const statement=!p.safeToSpendCents
     ? `I’d wait on the ${usd(n)}. There’s no room for extras through ${day(p.periodEnd)}. Want to try a later date?`
     : left<0
@@ -56,11 +85,31 @@ function purchase(p,n) {
     : `Spending ${usd(n)} would leave ${usd(left)} for extras through ${day(p.periodEnd)}.`;
   const warning=short && p.safeToSpendCents ? ` I’d hold off. Checking could dip ${usd(p.cushionCents-low)} below your cushion on ${day(p.paycheck.lowDate)}.` :
     p.actions?.some(a=>a.decision==='verify') ? ' Some bills still need a check.' : '';
-  return budget(statement+warning,{context,next:['late','explain','bills']});
+  return budget(statement+warning,{context,next:['late','explain','bills'],...(short?protection(f):{})});
 }
 
-function paycheck(p,scenario,amount=0) {
+function paycheck(p,scenario,amount=0,prior={}) {
   const pay=p.paycheck;
+  const f=amount?purchaseCalendar(p):p.forecast;
+  const trial=oneCheck(prior,f);
+  if(trial.testPay && !p.paycheckHold && trial.testPayday===p.periodEnd){
+    const late=scenario==='late';
+    const through=pay?.followingDate || p.protectThrough || f.days.at(-1).date;
+    const days=f.days.filter(d=>d.date<=through);
+    if(!days.length || !Number.isInteger(f.delayDays))
+      return reply('Let’s check the forecast dates before testing pay.','payday','Review payday');
+    const result=simulate({...f,days},{cadence:'once',amountCents:trial.testPay,scenario:late?'stress':'expected',purchaseCents:amount});
+    const deposit=result.series.find(r=>r.payCents);
+    const gap=result.headroomCents;
+    const when=deposit?'I tested '+usd(deposit.payCents)+' once on '+day(deposit.date)+'.':'No deposits land in this window.';
+    const risk=gap===0?'right at your cushion':usd(Math.abs(gap))+(gap<0?' below':' above')+' your cushion';
+    return reply('Using your '+usd(trial.testPay)+' chat estimate'+(late?' with a smaller, delayed check':'')+', '+when+
+      ' Through '+day(days.at(-1).date)+(amount?', after that '+usd(amount)+' purchase':'')+
+      ', checking could reach a low of '+usd(result.low.lowCents)+' on '+day(result.low.date)+', '+risk+'.',
+      'forecast','See this forecast',{...protection(f),context:{...trial,amount,late,
+        preview:{through:days.at(-1).date,deposit:deposit?.payCents||0,date:deposit?.date}},next:[late?'onTime':'late','noPay','math'],
+        projection:{amount,date:days[0].date,scenario:late?'stress':'expected',testPay:trial.testPay}});
+  }
   if(!pay && !p.paycheckHold && scenario==='late') {
     const index=(p.forecast.days||[]).findIndex(d=>d.date===p.periodEnd);
     const delay=p.forecast.delayDays;
@@ -71,7 +120,7 @@ function paycheck(p,scenario,amount=0) {
     `Your next payday is set for ${day(p.periodEnd)}. I need a take-home estimate and the following payday to test how far it’ll stretch.`,'payday','Review payday');
   const late=scenario==='late';
   const when=late?pay.stressDate:pay.date, income=late?pay.stressIncomeCents:pay.incomeCents;
-  const low=(late?pay.stressLowCents:pay.lowBalanceCents)-amount;
+  const low=(late?pay.stressLowCents:pay.lowBalanceCents)-amount-(f.goalReserveCents||0);
   const lowDate=late?pay.stressLowDate:pay.lowDate;
   const gap=low-pay.cushionCents;
   const lead=late ? (when>pay.followingDate ?
@@ -82,21 +131,37 @@ function paycheck(p,scenario,amount=0) {
   const detail=amount?`With that ${usd(amount)} purchase, checking`:'Checking';
   const costs=!late && !amount ? ` We’ve planned for ${usd(pay.billsCents)} in bills and ${usd(pay.essentialsCents)} in essentials through ${day(pay.followingDate)}.` : '';
   return reply(`${lead}${costs} ${detail} could reach a low of ${usd(low)} on ${day(lowDate)}, ${risk}.`,
-    'payday','See paycheck preview',{context:{amount,late},next:[late?'buy':'late','food','bills']});
+    'payday','See paycheck preview',{...protection(f),context:{amount,late,
+      preview:{through:pay.followingDate,deposit:when>pay.followingDate?0:income,date:when}},next:[late?'buy':'late','food','bills']});
 }
 
-function missedPay(p,amount=0,delayThrough) {
+function missedPay(p,amount=0,delayThrough,prior={}) {
   const end=delayThrough || p.paycheck?.followingDate || p.protectThrough;
   const days=(p.forecast.days||[]).filter(d=>d.date<=end);
   if(!days.length)return reply('Test the no-income scenario in your forecast.','forecast','View forecast');
-  const {low,headroomCents}=simulate({...p.forecast,days},{scenario:'none',cadence:'once',amountCents:0,purchaseCents:amount});
+  const f=amount?purchaseCalendar(p):p.forecast;
+  const {low,headroomCents}=simulate({...f,days},{scenario:'none',cadence:'once',amountCents:0,purchaseCents:amount});
   const cost=amount?' after that '+usd(amount)+' purchase':'';
   const risk=headroomCents?' '+usd(Math.abs(headroomCents))+(headroomCents<0?' below':' above'):' right at';
   const note=delayThrough ? 'Payday is set for '+day(p.periodEnd)+'. Let’s allow '+p.forecast.delayDays+' extra days. ' : '';
-  return reply(note+'With no deposits through '+day(days.at(-1).date)+cost+', checking could drop to '+usd(low.lowCents)+' on '+day(low.date)+','+risk+' your cushion.','forecast','View forecast',{context:{amount,late:!!delayThrough}});
+  return reply(note+'With no deposits through '+day(days.at(-1).date)+cost+', checking could drop to '+usd(low.lowCents)+' on '+day(low.date)+','+risk+' your cushion.','forecast','View forecast',{
+    ...protection(f),context:{amount,late:!!delayThrough,noPay:!delayThrough,preview:{through:days.at(-1).date,deposit:0},...oneCheck(prior,p.forecast)},
+    projection:{amount,date:days[0].date,scenario:'none'},next:['onTime','late','bills']});
 }
 
-function essentials({plan:p,state}) {
+function essentials(c,q) {
+  const {plan:p,state}=c;
+  if(/\b(?:payday|paycheck|paid|enough|cover)\b/.test(q)){
+    const e=outlookData(c,'none')?.essentials;
+    if(e && e.through===p.periodEnd){
+      const amounts=e.gasCents!==null && e.groceriesCents!==null?
+        usd(e.gasCents)+' for gas and '+usd(e.groceriesCents)+' for groceries':usd(e.totalCents)+' for essentials';
+      const covered=e.totalCents-e.coveredCents;
+      return budget('Through '+day(e.through)+', the plan includes '+amounts+'. '+
+        (covered?'After bills and your cushion, you’re short '+usd(covered)+' for essentials.':
+        'Current funds cover those planned amounts after bills and your cushion.'),{next:['spend','pay','dining']});
+    }
+  }
   const split=state.coach?.essentials, profile=state.profile;
   if(!split || !profile || ![split.gasCents,split.groceriesCents,split.otherCents].every(Number.isSafeInteger) ||
     split.gasCents+split.groceriesCents+split.otherCents!==profile.essentialsCents)
@@ -105,32 +170,8 @@ function essentials({plan:p,state}) {
     {next:['spend','pay','dining']});
 }
 
-const categories=[
-  [/\b(eating out|dining|restaurants?|fast food|dinner|takeout|coffee|drinks?)\b/,'Dining & drinks'],
-  [/\b(grocer\w*|supermarket)\b/,'Groceries'],[/\b(gas|fuel|gasoline)\b/,'Fuel'],
-  [/\bsubscriptions?\b/,'Memberships & subscriptions'],[/\bshopping\b/,'Shopping'],
-  [/\bentertainment\b/,'Entertainment'],[/\binsurance\b/,'Insurance']
-];
-function spending(bank,label,prior) {
-  const report=bank.spending, months=report?.months || [];
-  const i=months.findIndex(m=>m.month===report.currentMonth);
-  const m=months[i-(prior?1:0)];
-  if(!m?.transactionCount || !m.byCategory)
-    return reply('I don’t see enough posted activity for that month to give you a total.','activity','Check transactions',{context:{label,prior}});
-  const title=new Date(m.month+'-01T12:00Z').toLocaleDateString('en-US',{month:'long',timeZone:'UTC'});
-  const groups=categoryGroups(m);
-  const entry=groups.find(g=>g.label===label);
-  if(label && !entry) return reply(`I don’t see posted charges under “${label}” for ${title}. The bank may have grouped them differently.`,
-    'spending','Check categories',{context:{label,prior}});
-  const n=label?entry.amountCents:m.spendingCents;
-  const explanation=!label && groups[0]?.amountCents>0 ? ` The largest category was ${groups[0].label} at ${usd(groups[0].amountCents)}.` : '';
-  return reply(`${title}${prior?'':' so far'} · ${label||'All categories'}\n${usd(Math.abs(n))} in ${n<0?'net refunds':'posted spending'} across selected accounts.${explanation} Pending charges and transfers are excluded.`,
-    'spending','See spending',{context:{label,prior},next:prior?['dining','spend','food']:['month','dining','spend']});
-}
-
-
-// Offer all matching occurrences rather than inferring which month a user
-// meant or conflating the user's record, bank posting and biller receipt.
+// Keep every match in the requested window. A bank posting and a biller
+// receipt are still different facts.
 function billAnswer(c,q,prior) {
   const cash=c.state.planning.primaryAccountId;
   const bills=(c.bills||[]).filter(b=>(!b.bankAccountId||b.bankAccountId===cash) &&
@@ -157,12 +198,13 @@ function billAnswer(c,q,prior) {
     const status=billStatus(b,m,actions.get(b.id));
     return {id:b.id,label:b.label,due:b.dueDate,amount:b.amountCents,status,match:m};
   });
+  items=billWindow(items,q,c.plan);
   if(!named && (/\b(rent|mortgage|electric|utility|utilities|insurance|phone|internet)\b/.test(q) ||
     /\b(clear|come out|go through|pay my|pay the)\b/.test(q)))
     return reply('I couldn’t match that name to a bill in this checking account. Try the name from your register.','bills','Find a bill');
   if(!named) {
     if(items.length && items.every(x=>x.status.group==='posted') && /\b(due|all paid|bills paid|my bills|any bills)\b/.test(q))
-      return reply('Every bill in this checking register has a posted bank match. Check with the billers if you need confirmation they credited the payments.','bills','See all bills');
+      return reply('Every matching bill has a posted bank match. Check with the billers if you need confirmation they credited the payments.','bills','See all bills');
     if(/\b(pending|in progress)\b/.test(q)) items=items.filter(x=>x.status.group==='pending'||x.match?.pendingCents>0);
     else if(/\b(returned|reversed)\b/.test(q)) items=items.filter(x=>['returned','reversed'].includes(x.status.key));
     else if(/\b(posted|cleared)\b/.test(q)) items=items.filter(x=>x.status.group==='posted');
@@ -174,101 +216,144 @@ function billAnswer(c,q,prior) {
   const dates=(first.match?.matches||[]).filter(tx=>!tx.pending && tx.amountCents>0 && tx.date).map(tx=>tx.date).sort();
   const detail=first.status.key==='matched' && dates.length ?
     `The latest matching debit posted on ${day(dates.at(-1))}. Check with the biller to confirm they credited it.` : first.status.detail;
-  const text=single?detail:named?'I found a few possible matches. Open one to check the payment history.':
+  const text=single?(/\bdue\b/.test(q)?first.label+' is due '+day(first.due)+'. ':'')+detail:named?'I found a few possible matches. Open one to check the payment history.':
     `I found ${items.length} bills. ${items.length>3?'Here are the first three. ':''}${first.status.group==='review'?'Let’s start with the ones that need a check.':''}`;
   return reply(text,'bills','All bills',{items:items.slice(0,3).map(({match,...summary})=>summary),context:single?{billId:first.id}:{},next:['spend','pay','bills']});
 }
 
-function breakdown(p) {
+function breakdown(p,prior) {
+  if(prior.preview){
+    const {through,deposit,date}=prior.preview;
+    const amount=prior.amount||0;
+    const calendar=amount?purchaseCalendar(p):p.forecast;
+    const days=calendar.days.filter(d=>d.date<=through);
+    const sum=k=>days.reduce((n,d)=>n+d[k],0);
+    const goals=calendar.goalReserveCents||0;
+    const close=calendar.openingCents+deposit-sum('billsCents')-sum('essentialsCents')-amount;
+    return reply('By '+day(through)+', the projected close is '+usd(close)+
+      (deposit?' with one check of '+usd(deposit)+' on '+day(date)+'.':' with no deposits.')+
+      ' The low during this period can be lower than the closing balance.','forecast','View forecast',
+      {context:prior,...protection(calendar),parts:[['Starting cash',p.forecast.openingCents],
+        ['Expected deposits',deposit],['Bills',-sum('billsCents')],['Essentials',-sum('essentialsCents')],
+        ...(goals?[['Protected goals',-goals]]:[]),...(amount?[['Purchase',-amount]]:[]),['Projected close',close]],
+        next:['onTime','late','noPay']});
+  }
+  if(prior.amount && !prior.date){
+    const left=p.safeToSpendCents-prior.amount;
+    return budget('Your funded extras through '+day(p.periodEnd)+' are '+usd(p.safeToSpendCents)+
+      '. After '+usd(prior.amount)+', '+(left>=0?usd(left)+' would remain.':'you’d be '+usd(-left)+' over.')+
+      ' Expected pay is separate from this allowance.',{context:prior,
+      parts:[['Funded extras',p.safeToSpendCents],['Purchase',-prior.amount],['Remainder',left]],next:['late','noPay','bills']});
+  }
   const parts=[['Available checking',p.availableCents],['Bills reserved',p.billsReservedCents],
     ['Unreflected pending debits',p.pendingOutflowCents],['Collections in transit',p.creditPaymentsReservedCents],
     ['Living costs',p.essentialsCents],['Checking cushion',p.cushionCents],['Later bills',p.futureReserveCents],
     ['Gap including cushion',p.shortfallCents]];
   return reply(`We protect bills, essentials and your cushion through ${day(p.protectThrough)}. Your goals and monthly spending also limit extras to ${usd(p.safeToSpendCents)} through ${day(p.periodEnd)}.`,
-    'details','See full plan',{parts:parts.filter(([_,n],i)=>i===0||n>0),next:['bills','food','late']});
+    'details','See full plan',{context:prior,parts:parts.filter(([_,n],i)=>i===0||n>0),next:['bills','food','late']});
 }
 
 export function answerPenney(question,c,prior={},intent='',analysis={}) {
+  // An optional classification can help with unfamiliar wording. It cannot
+  // override a local date, a negative scenario, a ledger match or a hold.
+  const local=resolveQuestion(question,c,prior,'',{});
+  if(!intent || !local.clarify || intent==='conversation' || intent==='unknown')return local;
+  return resolveQuestion(question,c,prior,intent,analysis);
+}
+
+function resolveQuestion(question,c,prior,intent,analysis) {
   const raw=String(question||'').trim().slice(0,320), q=norm(raw), p=c.plan;
   const checkHistory=/\b(did i|did we|have i|have we|did you|was|were)\b/.test(q);
   const describingPay=/\b(?:my|our|next|expected|take home) pay\b|\bpay (?:is|comes|will be|ends up)\b/.test(q);
-  if(!checkHistory && (/\b(send|submit|transfer|wire|move money|make a payment|set up autopay|schedule a|autopay|cancel|pay (my|the|this|it|now))\b/.test(q) ||
-    /\bschedule\b.*\d/.test(q) || !describingPay && (/^pay\b/.test(q) || /\bpay\b.*\d/.test(q))))
+  const checkingCost=/\b(?:can|could|should) (?:i|we) (?:afford to )?pay\b|\b(?:enough|on track|afford) to pay\b/.test(q);
+  if(!checkHistory && (/\b(send|submit|transfer|wire|move money|make a payment|set up autopay|schedule a|autopay|cancel)\b/.test(q) ||
+    /\bschedule\b.*\d/.test(q) || !checkingCost && (/\bpay (my|the|this|it|now)\b/.test(q) ||
+      !describingPay && (/^pay\b/.test(q) || /\bpay\b.*\d/.test(q)))))
     return reply('I can check a payment or show you a bill. I can’t send, schedule or change payments here.','bills','View bills');
   if(/\b(privacy|share|openai|sharing)\b/.test(q))
     return reply(c.askAI?'With chat enabled, OpenAI gets your message, up to two earlier shared questions and your tone.'+
       (c.state.analyst?.planChatEnabled?' You also enabled a summary of plan totals, dates, pay estimates and risks.':' Your plan totals stay here.')+
       ' I calculate the numbers here.':'Your questions stay in this tab. Chat sharing and OpenAI briefings have separate controls.','privacy','AI privacy');
   const offline=bankHold(c);
-  if(offline)return offline;
-  const payroll=/\b(paycheck|payday|payroll|direct deposit|my check|my deposit)\b/.test(q);
+  if(offline)return recordedPay(c,q,offline) || offline;
+  const payroll=/\b(paycheck|payday|payroll|direct deposit|my check|my deposit|last check|last pay)\b/.test(q);
+  const previousPay=payroll && /\b(last|previous|most recent)\b/.test(q) || /\bwhen (?:was i|did i get) paid\b/.test(q);
+  const absence=absentPay(raw);
   if(!/\b(rent|mortgage|electricity|phone|bills?|payment)\b/.test(q) && (intent==='pay_report' || payroll &&
       /\b(posted|post|come in|hit|landed|arrived|report|compared|compare|received)\b/.test(q) && !/\b(will|if|expected to)\b/.test(q))) {
     const receipt=payReportAnswer(c);
     if(receipt)return receipt;
   }
   const held=planHold(c);
+  const fact=recordedPay(c,q,held);
+  if(fact)return fact;
+  const spending=spendingAnswer(c,q,prior,intent);
+  if(spending)return spending;
+  if(/\bpending\b/.test(q) && /\b(?:anything|what s|transactions?|charges?|debits?|activity)\b/.test(q) &&
+      !/\b(?:bill|payment|payroll|paycheck|deposit|rent|mortgage)\b/.test(q)){
+    const amount=p.pendingOutflowCents;
+    return reply(!held && amount>0?'The plan reserves '+usd(amount)+' for pending debits beyond the bill reserves. Open transactions for all pending activity.':
+      'Check transactions for pending charges, including any already reflected in your balance.','activity','See transactions');
+  }
   if(!held) {
-    const income=paycheckMention(raw,c,prior);
+    const goalSchedule=prior.perCheck && /\b(?:checks|paychecks|paydays|weekly|biweekly|monthly|every|twice)\b/.test(q);
+    const income=!goalSchedule && paycheckMention(raw,c,prior);
     if(income)return income;
     const planned=householdAnswer(raw,q,c,prior,intent,analysis);
     if(planned)return planned;
-    const projected=datedPurchase(raw,p,prior,intent);
+    const untilPayday=/\b(?:before|until|through|by) (?:my |our |the )?(?:next )?(?:payday|paycheck|i get paid)\b/.test(q);
+    const generalLimit=untilPayday && !/\d/.test(q) && /\b(?:how much|what) (?:can|could|should) (?:i|we) (?:afford|spend)\b/.test(q);
+    const projected=!generalLimit && datedPurchase(raw,p,prior,intent);
     if(projected)return projected;
-  }
-  const spendCategory=categories.find(([rx])=>rx.test(q))?.[1];
-  const lastMonth=/\b(last|previous) month\b/.test(q);
-  const historical=/\b(spent|did i spend|have i spent|spending on|transactions|where did|where is my money going|eating out|how much went|spending by)\b/.test(q);
-  const period=lastMonth||/\bthis month\b/.test(q);
-  const changeCategory=spendCategory && Object.hasOwn(prior,'label') && /\b(what about|how about|and)\b/.test(q) && !/\b(budget|planned|left)\b/.test(q);
-  if(historical || intent==='spending' || changeCategory || period && (spendCategory || Object.hasOwn(prior,'label') || /\bspending\b/.test(q))){
-    if(/\b(at|from)\b/.test(q) || !spendCategory && /\b(on|for)\b/.test(q))
-      return reply('I can total spending by category. Search your transactions to check a specific merchant.','activity','Search transactions');
-    if(/\b(yesterday|today|week|daily|year|weekend)\b/.test(q))
-      return reply('I can compare posted spending by month. For specific days, check your transactions.','activity','See transactions',{next:['dining','month','spend']});
-    return spending(c.bank,spendCategory||(period && !historical?prior.label:null),lastMonth||!!(changeCategory && !period && prior.prior));
   }
   const pay=intent==='income_estimate' || /\b(paychecks?|payday|pay day|payroll|deposits?|income|salary|commission|pay check|get paid|got paid|my check|pay is|pay comes)\b/.test(q);
   const late=/\b(late|smaller|delayed|delay|slips)\b/.test(q);
-  if(pay && /\b(post|posted|cleared|arrive|arrived|come in|come through|hit|received|got paid|get paid|landed|show up)\b/.test(q) && !/\b(when|will|expect|next|if|late)\b/.test(q)) {
-    const last=(c.bank.payday.sources||[]).flatMap(s=>s.deposits).sort((a,b)=>b.date.localeCompare(a.date))[0];
+  if(!absence && (previousPay || pay && /\b(post|posted|cleared|arrive|arrived|come in|come through|hit|received|got paid|get paid|landed|show up)\b/.test(q) && !/\b(when|will|expect|next|if|late)\b/.test(q))) {
+    const last=(c.bank.payday.sources||[]).flatMap(s=>s.deposits||[]).filter(d=>d.date && !d.pending && Number.isSafeInteger(d.amountCents))
+      .sort((a,b)=>b.date.localeCompare(a.date))[0];
     return reply(last?`The latest payroll I could identify posted on ${day(last.date)} for ${usd(last.amountCents)}. Check the deposit to see whether it’s the one you expected.`:
       'I haven’t identified posted payroll yet. Your bank may label it differently.','payday','Check pay history');
   }
   const targetedBill=/\b(due|clear|cleared|payments?|paid|post|posted|bills?|pending|reversed|returned|mortgage|rent|go through|come out)\b/.test(q);
-  if((!pay || /\bbills?\b/.test(q)) && (targetedBill || prior.billId || !/\d/.test(q) && !spendCategory && !late)) {
+  if(!absence && (!pay || /\bbills?\b/.test(q)) && (targetedBill || prior.billId || !/\d/.test(q) && !late)) {
     const answer=billAnswer(c,q,prior);
     if(answer)return answer;
   }
   if(held)return held;
+  if(/\b(?:upcoming|future|next|planned)\b.*\bexpenses\b/.test(q))
+    return billAnswer(c,q+' bills due',prior);
   if(/\bneeds attention\b/.test(q))return billAnswer(c,'any bills due',{});
-  if(/\b(missed|miss|no paycheck|never arrives|never comes|doesn t come|no pay|without pay)\b/.test(q))
-    return missedPay(p,prior.amount);
+  if(absence || intent==='missed'){
+    const extra=/\b(?:spend|buy|afford|purchase)\b/.test(q) && /\d/.test(q)?purchaseAmount(raw):prior.amount;
+    if(extra===null)return budget('What is the single purchase amount to test without pay?');
+    return missedPay(p,extra,undefined,prior);
+  }
   if(pay && /\d/.test(q) && !/\b(spend|buy|afford)\b/.test(q))
     return reply('You can test a different take-home amount in Forecast. Your current spending limit stays based on funds already available.','forecast','Test a paycheck');
-  const testPurchase=/\d/.test(q) && (['purchase','purchase_amount'].includes(intent) || /\b(spend|buy|afford|purchase|dinner|what about|how about|instead|another|more|extra)\b/.test(q)||/^[\d$.,\s?]+$/.test(raw));
+  const testPurchase=/\d/.test(q) && (['purchase','purchase_amount'].includes(intent) || prior.amount && priceEdit.test(q) ||
+    /\b(spend|buy|afford|purchase|dinner|what about|how about|instead|another|more|extra)\b/.test(q)||/^[\d$.,\s?]+$/.test(raw));
   if(testPurchase){
     let amount=purchaseAmount(raw);
     if(!amount) return budget('Try one purchase amount in dollars, like “Can I spend $40.50?”');
-    if(/\b(another|more|extra)\b/.test(q) && prior.amount){
-      amount+=prior.amount;
-      if(amount>1e11)return budget('That’s outside the range I can test. Try a smaller purchase.');
-    }
-    if(late || prior.late && /\b(instead|what about|another|how about)\b/.test(q))
-      return paycheck(p,'late',amount);
-    return purchase(p,amount);
+    amount=revisedPrice(q,amount,prior.amount);
+    if(amount>1e11 || amount<=0)return budget('That’s outside the range I can test. Try a positive purchase amount.');
+    const correction=priceEdit.test(q) || /\b(instead|what about|another|how about)\b/.test(q);
+    if(late || prior.late && correction)return paycheck(p,'late',amount,prior);
+    if(prior.noPay && correction)return missedPay(p,amount,undefined,prior);
+    return purchase(p,amount,prior);
   }
+  if(prior.preview && /\b(left|remaining|after that|what s left|show the math|explain)\b/.test(q) &&
+    !/\b(gas|grocer\w*|bills?|budget|month)\b/.test(q))return breakdown(p,prior);
   if(prior.amount && /\b(left|remaining|after that|what s left|still afford|leaves)\b/.test(q) &&
-    !/\b(gas|grocer\w*|bills?|payday|budget|month)\b/.test(q))return purchase(p,prior.amount);
-  if(intent==='essentials' || !late && /\b(gas|fuel|grocer\w*|food|essentials|living costs)\b/.test(q))return essentials(c);
-  if(intent==='missed')return missedPay(p,prior.amount);
-  if(intent==='late')return paycheck(p,'late',prior.amount);
-  if(intent==='payday')return paycheck(p,'expected',prior.amount);
+    !/\b(gas|grocer\w*|bills?|payday|budget|month)\b/.test(q))return purchase(p,prior.amount,prior);
+  if(intent==='essentials' || !late && /\b(gas|fuel|grocer\w*|food|essentials|living costs)\b/.test(q))return essentials(c,q);
+  if(intent==='late')return paycheck(p,'late',prior.amount,prior);
+  if(intent==='payday')return paycheck(p,'expected',prior.amount,prior);
   if(intent==='bills')return billAnswer(c,q,prior) || billAnswer(c,'any bills due',{});
   if(late || (pay && !/\b(spend|afford|left|extras|budget|fun)\b/.test(q)) || /\b(on time|forecast)\b/.test(q))
-    return paycheck(p,late?'late':'expected',/\b(without|ignore|forget|start over)\b/.test(q)?0:prior.amount);
-  if(intent==='breakdown' || /\b(why|how come|breakdown|break down|show the math|math|broke|tight|zero|explain|cushion|details)\b/.test(q))return breakdown(p);
-  if(/\b(allowance|fun|extras|spend|spending)\b/.test(q) && period)
+    return paycheck(p,late?'late':'expected',/\b(without|ignore|forget|start over)\b/.test(q)?0:prior.amount,prior);
+  if(intent==='breakdown' || /\b(why|how come|breakdown|break down|show the math|math|broke|tight|zero|explain|cushion|details)\b/.test(q))return breakdown(p,prior);
+  if(/\b(allowance|fun|extras|spend|spending)\b/.test(q) && /\bthis month\b/.test(q))
     return budget(`You have ${usd(p.monthlyFunRemainingCents)} left in this month’s funded allowance. The amount for extras through ${day(p.periodEnd)} is ${usd(p.safeToSpendCents)}.`,{next:['explain','dining','bills']});
   if(/\b(savings|investing|debt|save)\b/.test(q))
     return reply('These are suggested amounts. Nothing has been moved.','details','Check set-asides',
@@ -315,7 +400,8 @@ export function recheckAfterPay(c) {
 function conversation(c) {
   // Reset after a fresh workspace load or a hold, even without navigation.
   const held=bankHold(c)||planHold(c);
-  const marker=JSON.stringify([c.key,!!c.askAI,!!c.state.analyst?.planChatEnabled,c.plan?.asOf,c.plan?.observedAt,c.plan?.transactionsSyncedAt,held?.text,c.canBrief]);
+  const marker=JSON.stringify([c.key,c.state.planning?.primaryAccountId,c.state.coach?.version,c.state.profile?.nextPayday,
+    !!c.askAI,!!c.state.analyst?.planChatEnabled,c.plan?.asOf,c.plan?.observedAt,c.plan?.transactionsSyncedAt,held?.text,c.canBrief]);
   if(!session || session.marker!==marker || session.plan!==c.plan || session.bank!==c.bank)
     session={marker,plan:c.plan,bank:c.bank,turns:[],held};
   return session;
@@ -461,8 +547,10 @@ export function wirePenney(app,getContext) {
   const suggestions=root.querySelector('.pn-choices');
   function scroll() {
     const turn=feed.lastElementChild;
-    if(turn?.classList.contains('pn-turn'))feed.scrollTop+=turn.getBoundingClientRect().top-feed.getBoundingClientRect().top-10;
-    else feed.scrollTop=0;
+    if(!turn?.classList.contains('pn-turn')){feed.scrollTop=0;return;}
+    const question=turn.querySelector('.pn-you');
+    const target=question?.offsetHeight>feed.clientHeight/2?turn.querySelector('.pn-who'):turn;
+    feed.scrollTop+=target.getBoundingClientRect().top-feed.getBoundingClientRect().top-10;
   }
   let active=conversation(getContext());
   const pending=()=>{form.querySelector('button').disabled=!!active.pending;};

@@ -1,5 +1,6 @@
 import {processPracticeSchedules} from './autopay.mjs';
 import {refreshCreditMonitors} from './credit.mjs';
+import {expireAbandonedDemos} from './store.mjs';
 
 const BATCH_SIZE = 8;
 const CONCURRENCY = 2;
@@ -49,6 +50,9 @@ export async function runScheduled(env, options = {}) {
       await privateTick(env,new Date(clock()).toISOString(),options.runTenant??(await import('./api.mjs')).runForTenant);
     } catch { pilotFailure=true; }
   }
+  let cleanupFailure=false;
+  try { await (options.expireDemos ?? expireAbandonedDemos)(env,clock()); }
+  catch { cleanupFailure=true; }
   await (options.refreshCredit ?? refreshCreditMonitors)(env,new Date(clock()).toISOString());
   const { results } = await db.prepare(
     `SELECT s.member_id, s.failures FROM agent_schedule s JOIN households h ON h.member_id=s.member_id
@@ -60,6 +64,7 @@ export async function runScheduled(env, options = {}) {
   await processPracticeSchedules(env,new Date(clock()).toISOString()).catch(()=>{});
   const counters = { selected: results.length, completed: 0, skipped: 0, failed: 0 };
   if(pilotFailure) counters.failed++;
+  if(cleanupFailure) counters.failed++;
   if (!results.length) return counters;
   const execute = options.runTenant ?? (await import('./api.mjs')).runForTenant;
   for (let i = 0; i < results.length; i += CONCURRENCY) {

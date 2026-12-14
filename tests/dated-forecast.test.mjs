@@ -163,3 +163,27 @@ test('a dated income test explains the posting assumption, supports edits, and r
   assert.doesNotMatch(refreshed.q('[data-caption]').textContent,/USD650000/);
   assert.deepEqual(p,before);
 });
+
+test('purchase tests protect funded goals once, including when all planned set-asides are selected',()=>{
+  const p=sample();
+  p.goalFunding={protectedCents:3000};
+  p.savingsCents=5000;
+  p.investingCents=2000;
+  p.debtCents=1000;
+  const original=structuredClone(p);
+  const {root,q}=render(p);
+  assert.match(q('[data-summary]').innerHTML,/USD100000/);
+  assert.match(forecastPage(p,ui),/USD3000 protected for your goals/);
+  assert.equal(applyPurchase(root,{amount:48000,date,scenario:'none'}),true);
+  assert.match(q('[data-summary]').innerHTML,/USD49000/);
+  assert.match(q('[data-check]').textContent,/below your cushion/);
+  q('[data-include]').checked=true;
+  q('[data-include]').onchange();
+  assert.match(q('[data-summary]').innerHTML,/USD44000/);
+  q('#fc-date').value='0';
+  q('#fc-date').oninput();
+  assert.match(q('[data-detail]').innerHTML,/Starting cash USD100000.*Protected for goals −USD3000.*Other planned set-asides −USD5000.*Projected close USD92000/);
+  q('[data-reset]').onclick();
+  assert.match(q('[data-summary]').innerHTML,/USD100000/);
+  assert.deepEqual(p,original);
+});
