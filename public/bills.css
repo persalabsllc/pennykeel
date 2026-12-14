@@ -1,0 +1,226 @@
+/* Keep the register scan-friendly. Schedule administration is one level deeper. */
+.bills-layout {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:1.5rem;
+  align-items:start;
+}
+@media(min-width:940px) {
+  .bills-layout { grid-template-columns:minmax(0,1.6fr) minmax(320px,1fr); gap:2rem; }
+}
+.bills-list, .bill-settings { min-width:0; }
+.bill-register {
+  --filter-height:44px;
+  position:relative;
+  display:grid;
+  grid-template-columns:minmax(44px,.72fr) repeat(4,minmax(0,1fr));
+  padding:4px 4px 0;
+  isolation:isolate;
+}
+.bill-register::before {
+  content:"";
+  z-index:-1;
+  position:absolute;
+  inset:0 0 auto;
+  height:calc(var(--filter-height) + 8px);
+  border-radius:19px;
+  background:rgba(106,124,160,.11);
+}
+.bill-register .bill-filter {
+  position:absolute;
+  width:1px;
+  height:1px;
+  clip-path:inset(50%);
+  overflow:hidden;
+}
+.bill-register .bill-filter + label {
+  display:grid;
+  place-items:center;
+  min-height:var(--filter-height);
+  border-radius:16px;
+  color:#516078;
+  cursor:pointer;
+  font-size:clamp(.75rem,3.35vw,.9rem);
+  font-weight:620;
+  letter-spacing:-.02em;
+  line-height:1.15;
+  overflow-wrap:anywhere;
+  transition:background-color .2s,box-shadow .2s;
+}
+.bill-register .bill-filter:checked + label {
+  color:#075fd3;
+  background:white;
+  box-shadow:0 2px 6px #10276415,0 0 0 1px #18345b06;
+}
+.bill-register .bill-filter:focus-visible + label {outline:2px solid #0067ef;outline-offset:1px}
+.bill-groups {grid-column:1/-1; margin:4px -4px 0; min-width:0}
+#bills-all:checked ~ .bill-groups .bill-none,
+#bills-review:checked ~ .bill-groups .bill-group:not(.bill-review),
+#bills-upcoming:checked ~ .bill-groups .bill-group:not(.bill-upcoming),
+#bills-pending:checked ~ .bill-groups .bill-group:not(.bill-pending),
+#bills-posted:checked ~ .bill-groups .bill-group:not(.bill-posted) {display:none}
+
+.bills-layout h2 {
+  display:flex;
+  align-items:center;
+  gap:.48rem;
+  font:680 1.16rem/1.28 var(--sans);
+  letter-spacing:-.035em;
+  margin:0 .3rem .7rem;
+}
+.bill-group {margin-top:1.45rem}
+.bill-upcoming {--status:#185ec7;--wash:#e8f2ff}
+.bill-pending {--status:#5c46bf;--wash:#efeaff}
+.bill-posted {--status:#047256;--wash:#daf8ed}
+.bill-review {--status:#a64906;--wash:#fff0d9}
+.bill-group h2 span, .bill-tool summary span:not(:empty) {
+  font-size:.78rem;
+  font-weight:660;
+  min-width:1.42rem;
+  padding:.15rem .4rem;
+  border-radius:25px;
+  color:var(--status,#435778);
+  background:var(--wash,#eff3fa);
+  text-align:center;
+}
+.bill-card, .bill-empty {
+  background:white;
+  border-radius:24px;
+  border:1px solid #1b37570d;
+  box-shadow:0 6px 22px #183b7009,0 1px 3px #193b6106;
+  padding:0 1rem;
+}
+.bill-empty {padding:1rem;color:var(--muted);font-size:.93rem}
+.bill-group ul {list-style:none;padding:0}
+.bill-group li + li, .bill-tool + *, .bill-link + .bill-tool, .bill-more {
+  border-top:1px solid #e7ebf2;
+}
+.bill-entry {
+  width:100%;
+  padding:1rem 0;
+  display:grid;
+  grid-template-columns:2.6rem minmax(0,1fr) fit-content(40%) 1rem;
+  grid-template-rows:auto auto;
+  align-items:center;
+  gap:.28rem .68rem;
+  text-align:left;
+  background:none;
+  border:0;
+  color:inherit;
+  letter-spacing:-.015em;
+  line-height:1.25;
+  overflow-wrap:anywhere;
+}
+.bill-entry b {font-weight:670}
+.bill-name, .bill-value {display:grid;gap:.24rem;min-width:0}
+.bill-name {grid-column:2;grid-row:1}
+.bill-name small, .bill-value small, .bill-timeline small {
+  display:block;
+  font-size:.81rem;
+  font-weight:450;
+  letter-spacing:normal;
+  color:var(--muted);
+  line-height:1.35;
+}
+.bill-value {grid-column:3;grid-row:1;text-align:right;font-variant-numeric:tabular-nums}
+.bill-state {grid-column:2/4;grid-row:2;color:var(--status);font-size:.84rem;font-weight:630}
+.bill-entry svg {
+  fill:none;
+  stroke:currentColor;
+  stroke-width:1.9;
+  stroke-linecap:round;
+  stroke-linejoin:round;
+}
+.bill-symbol {
+  grid-column:1;
+  grid-row:1/3;
+  width:2.6rem;
+  height:2.6rem;
+  display:grid;
+  place-items:center;
+  color:var(--status);
+  background:var(--wash);
+  border-radius:50%;
+}
+.bill-entry .bill-arrow {grid-column:4;grid-row:1/3;color:#8b96ad}
+.bill-entry:active, .bill-link:active, .bill-tool summary:active {opacity:.68}
+.bill-sync {font-size:.79rem;text-align:center;color:var(--muted);margin-top:.9rem}
+.bill-tool summary, .bill-more summary, .bills-layout .bill-link {
+  list-style:none;
+  cursor:pointer;
+  display:flex;
+  gap:.5rem;
+  align-items:center;
+  padding:.85rem 0;
+  min-height:3.45rem;
+  width:100%;
+  background:transparent;
+  text-align:left;
+  font-size:.97rem;
+  font-weight:590;
+  letter-spacing:-.02em;
+  color:inherit;
+  overflow-wrap:anywhere;
+}
+.bill-tool summary::-webkit-details-marker,.bill-more summary::-webkit-details-marker {display:none}
+.bill-tool summary span {margin-left:auto}
+.bill-tool summary::after,.bill-link::after {
+  content:"";
+  flex-shrink:0;
+  width:.46rem;
+  height:.46rem;
+  margin:0 .3rem;
+  border:solid #8390a6;
+  border-width:1.8px 1.8px 0 0;
+  transform:rotate(45deg);
+}
+.bill-tool[open] summary::after {transform:rotate(135deg)}
+.bills-layout .bill-link {color:#075fd3;justify-content:space-between;border:0}
+.bills-layout .bill-tool + .bill-link {border-top:1px solid #e7ebf2}
+.bill-tool[open] {padding-bottom:.8rem}
+.bill-tool .panelintro {margin:0 0 .6rem}
+.bill-tool .row {overflow-wrap:anywhere}
+.bill-more summary {color:#075fd3;justify-content:center;min-height:44px}
+.bill-timeline {overflow-wrap:anywhere;margin-top:.6rem}
+.bill-timeline h3 {font-size:1.18rem;letter-spacing:-.03em}
+.bill-timeline .bill-state {display:inline-block;border-radius:99px;background:var(--wash);margin-top:.55rem;padding:.34rem .7rem}
+.bill-timeline p {font-size:.93rem;margin-top:.65rem}
+.bill-timeline ol {margin:.95rem 0 1rem .4rem;list-style:none;padding:0}
+.bill-timeline li {padding:0 0 .95rem 1.2rem;position:relative;font-size:.93rem}
+.bill-timeline li:last-child {padding-bottom:0}
+.bill-timeline li::before {
+  content:"";
+  position:absolute;
+  left:-6px;
+  top:5px;
+  width:9px;
+  height:9px;
+  border-radius:50%;
+  background:#0067ef;
+  box-shadow:0 0 0 4px #e7f2ff;
+}
+.bill-timeline li:not(:last-child)::after {
+  content:"";
+  position:absolute;
+  left:-2px;
+  top:20px;
+  bottom:2px;
+  border-left:1px dashed #b0bdce;
+}
+.bill-timeline li.returned::before {background:#c66212;box-shadow:0 0 0 4px #fff0d9}
+.bill-timeline li.posted::before {background:#037e60;box-shadow:0 0 0 4px #daf8ed}
+.bill-timeline li.waiting::before {background:#7057d8;box-shadow:0 0 0 4px #efeaff}
+.bill-totals {padding:.6rem 1rem;border-radius:18px;margin:1rem 0 1.4rem;background:#f1f5fb}
+.bill-totals .value-line {font-size:.89rem;padding:.45rem 0}
+.bill-totals .evidence-list li {flex-wrap:wrap}
+.bill-totals .evidence-list li span {overflow-wrap:anywhere}
+@media (max-width:380px) {
+  .bill-card {padding:0 .8rem}
+  .bill-entry {grid-template-columns:2rem minmax(0,1fr) fit-content(37%) .75rem;gap:.25rem .48rem;font-size:.96rem}
+  .bill-symbol {width:2rem;height:2rem}
+  .bill-symbol svg {width:18px}
+  .bill-name small,.bill-value small {font-size:.775rem}
+}
+@media(prefers-reduced-motion:reduce) {
+  .bill-register .bill-filter + label {transition:none}
+}

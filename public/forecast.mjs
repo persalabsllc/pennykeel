@@ -15,7 +15,7 @@ export function restoreForecast(root,data) {
 
 // A saved check is only a starting point for the what-if calculator. Its
 // following payday defines the preview window, never another deposit.
-function initialPay(plan,calendar) {
+export function initialPay(plan,calendar) {
   const history=assumptions(calendar);
   const early=!!plan.paydayReview || history.early;
   const manual=plan.paycheck?.source==='manual' ? plan.paycheck : null;
@@ -25,6 +25,18 @@ function initialPay(plan,calendar) {
   if(early || plan.paycheckHold || calendar.manualPay || manual)
     return {amountCents:0,cadence:'once',early};
   return history;
+}
+
+// Both the compact budget graph and the detailed forecast respect the
+// user's lower estimate without applying the stress reduction twice.
+export function forecastScenario(calendar,pay,{scenario,amountCents=pay.amountCents,cadence=pay.cadence,purchaseCents=0}) {
+  const saved=pay.manual;
+  const useLow=scenario==='stress' && saved && cadence==='once' &&
+    amountCents===saved.incomeCents && saved.stressIncomeCents<Math.floor(amountCents*3/4);
+  const result=useLow ? simulate({...calendar,nextPayday:saved.stressDate},
+    {amountCents:saved.stressIncomeCents,purchaseCents,cadence:'once'}) :
+    simulate(calendar,{amountCents,purchaseCents,cadence,scenario});
+  return {result,useLow};
 }
 
 function payBasis(plan,calendar,pay,usd) {
@@ -122,7 +134,7 @@ function chart(result,cushion,when,usd) {
     <div class="fc-scale">${[top,Math.round((top+bottom)/2),bottom].map(v=>'<span>'+compact.format(v/100)+'</span>').join('')}</div>
     <div class="fc-area">
       <svg viewBox="0 0 600 188" preserveAspectRatio="none" aria-hidden="true">
-        <defs><linearGradient id="pk-wash" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#68b297" stop-opacity=".31"/><stop offset="1" stop-color="#68b297" stop-opacity=".02"/></linearGradient></defs>
+        <defs><linearGradient id="pk-wash" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#0067ef" stop-opacity=".25"/><stop offset="1" stop-color="#6852ff" stop-opacity=".01"/></linearGradient></defs>
         <path d="M2,10H598 M2,94H598 M2,178H598" stroke="var(--line)" stroke-width="1"/>
         <polygon points="2,178 ${points} 598,178" fill="url(#pk-wash)"/>
         <path d="M2,${guide}H598" stroke="var(--orange)" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
@@ -183,14 +195,11 @@ export function wireForecast(root,plan,{usd,when,line,esc}) {
       return;
     }
     const openingCents=f.openingCents-(include?.checked?extras:0);
-    // Mirror the paycheck preview when the user's own low estimate is
-    // smaller than the standard stress test. Never apply both reductions.
-    const saved=original.manual;
-    const useLow=scenario==='stress' && saved && frequency.value==='once' &&
-      amountCents===saved.incomeCents && saved.stressIncomeCents<Math.floor(amountCents*3/4);
-    result=useLow ? simulate({...f,openingCents,nextPayday:saved.stressDate},
-      {amountCents:saved.stressIncomeCents,purchaseCents,cadence:'once'}) :
-      simulate({...f,openingCents},{amountCents,purchaseCents,cadence:frequency.value,scenario});
+    const run=forecastScenario({...f,openingCents},original,{
+      scenario,amountCents,purchaseCents,cadence:frequency.value
+    });
+    const {useLow}=run;
+    result=run.result;
     const {low,breach,headroomCents,closingCents,series}=result;
     const first=series.find(d=>d.payCents);
     const next=first?'Next deposit of '+usd(first.payCents)+' on '+when(first.date)+'.':'No deposit in these 90 days.';

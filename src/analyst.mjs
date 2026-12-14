@@ -53,17 +53,47 @@ function factsFor({plan:p,state},includePreview=false) {
 }
 
 const eligible=(env,user)=>Boolean(user?.id && user.id===env.PENNYKEEL_LIVE_MEMBER_ID && !isSampleAccount(user.email));
+// Increment when the recipient, purpose or fields in factsFor expand. A saved
+// grant covers changing values for this plan only. It never covers chat text.
+const sharingPolicy='openai-briefing-v1';
+async function audienceFor(user,state) {
+  const {source,primaryAccountId,savingsAccountIds}=state.planning;
+  // Sandbox Plaid account IDs already incorporate the item. Live workspaces
+  // are created for one enrollment and sealed separately from the sample.
+  const connection=source==='live'?[state.access?.itemId,state.setupUntil]:source==='sample'?state.connection.consentedAt:null;
+  return digest(JSON.stringify([sharingPolicy,user.id,source,primaryAccountId,[...savingsAccountIds].sort(),connection]));
+}
+
 export async function analystStatus(env,user,context) {
   const {state,revision,plan,feed}=context;
   if(!eligible(env,user) || !plan.source || state.privateBank) return undefined;
-  if(!env.OPENAI_API_KEY?.trim()) return {status:'unconfigured'};
+  const audience=await audienceFor(user,state);
+  const grant=state.analystPrivacy;
+  const mode=grant?.mode==='off'?'off':grant?.mode==='remember' && grant.audience===audience?'remember':'ask';
+  // Reject a stale settings dialog, including one opened before a revocation.
+  const scope=await digest(JSON.stringify([audience,revision,mode]));
+  if(!env.OPENAI_API_KEY?.trim()) return {mode,scope,status:'unconfigured'};
   if(!state.planning.confirmed || !plan.forecast || plan.status!=='ready' || plan.paydayReview ||
-    plan.creditHoldReasons.length || !bankLifetime(plan,feed)) return {status:'hold'};
+    plan.creditHoldReasons.length || !bankLifetime(plan,feed)) return {mode,scope,status:'hold'};
   // Bind the consent to this view, including the account, synced data and plan
   // terms. The advancing wall clock alone does not change a current snapshot.
-  const snapshot=await digest(JSON.stringify([user.id,revision,plan.source,state.planning.primaryAccountId,
+  const snapshot=await digest(JSON.stringify([scope,
     plan.observedAt,plan.transactionsSyncedAt,plan.providerUpdatedAt,factsFor(context,true)]));
-  return {status:'ready',snapshot};
+  return {mode,scope,status:'ready',snapshot};
+}
+
+export async function setAnalystPrivacy(env,user,context,form) {
+  assertThat(eligible(env,user),403,'AI briefings are private to the invited account.');
+  const {mode,scope}=form;
+  assertThat(['ask','off','remember'].includes(mode) && typeof scope==='string',400,'Choose an AI privacy setting.');
+  const status=await analystStatus(env,user,context);
+  assertThat(status?.scope===scope,409,'Your plan or AI privacy setting changed. Reopen AI privacy.');
+  const {state}=context;
+  if(mode==='remember') {
+    assertThat(status.status==='ready',409,'Refresh your plan before allowing future briefings.');
+    state.analystPrivacy={mode,audience:await audienceFor(user,state)};
+  } else if(mode==='off') state.analystPrivacy={mode};
+  else delete state.analystPrivacy;
 }
 
 const dollars=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
@@ -131,15 +161,19 @@ function commentary(text) {
 
 export async function requestBriefing(env,db,user,form,readPlan) {
   assertThat(eligible(env,user),403,'AI briefings are private to the invited account.');
-  assertThat(form.consent===true && typeof form.focus==='string' && Object.hasOwn(focuses,form.focus) &&
+  const remembered=form.useRemembered===true && form.consent===undefined;
+  const once=form.consent===true && form.useRemembered===undefined;
+  assertThat((once||remembered) && typeof form.focus==='string' && Object.hasOwn(focuses,form.focus) &&
     typeof form.snapshot==='string' && ['sample','plaid','live'].includes(form.source),
-    400,'Choose a topic and confirm sharing this plan with OpenAI once.');
+    400,'Choose a topic and confirm how to share this plan with OpenAI.');
   assertThat(env.OPENAI_API_KEY?.trim(),503,'OpenAI is not connected. Your cash plan is unchanged.');
   const current=async()=>{
     const context=await readPlan();
     const status=await analystStatus(env,user,context);
     assertThat(status?.status==='ready' && status.snapshot===form.snapshot && context.plan.source===form.source,
       409,'Your plan changed or expired. Refresh it before requesting a briefing.');
+    assertThat(status.mode!=='off' && (!remembered || status.mode==='remember'),
+      403,'Check your AI privacy setting before requesting a briefing.');
     return context;
   };
   const context=await current();
@@ -154,6 +188,8 @@ export async function requestBriefing(env,db,user,form,readPlan) {
   let briefing;
   try {
     await limitRequests(db,'analyst/'+user.id,3600,6);
+    // The rate-limit write may have raced a revocation in another tab.
+    await current();
     const reply=await structuredReply(env,{name:'cash_plan_briefing',schema:briefingSchema(insights),
       maxOutputTokens:700,timeoutMs:22000,input:facts,
       instructions:instructions+' '+focuses[form.focus]+(facts.tone?

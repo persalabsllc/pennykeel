@@ -44,6 +44,7 @@ export async function getSnapshot(db, memberId) {
     if(primary) state.planning={source:'sample',primaryAccountId:primary.id,
       savingsAccountIds:state.accounts.filter(a=>a.kind==='savings').map(a=>a.id),confirmed:true};
   }
+  delete state.paymentPractice;
   delete state.mandate;
   for(const b of [...state.bills,...state.billTemplates]) if(!b.bankSource) b.bankSource='sample';
   return { revision: row.revision, state };
@@ -51,7 +52,15 @@ export async function getSnapshot(db, memberId) {
 export async function saveSnapshot(db, memberId, revision, state) {
   // Bank and credit projections have independent retention and consent. Never mirror their facts into household storage.
   const snapshot={...state,decision:null};
-  const update = await db.prepare('UPDATE households SET revision=revision+1,snapshot=? WHERE member_id=? AND revision=?')
+  delete snapshot.paymentPractice;
+  // Keep the independently versioned practice ledger as it exists at write time.
+  // A practice event must neither invalidate the plan nor be lost to a concurrent save.
+  const update = await db.prepare(`UPDATE households SET revision=revision+1,
+    snapshot=CASE WHEN json_type(snapshot,'$.paymentPractice')='object'
+      THEN json_set(incoming.plan,'$.paymentPractice',json_extract(snapshot,'$.paymentPractice'))
+      ELSE incoming.plan END
+    FROM (SELECT ? AS plan) AS incoming
+    WHERE member_id=? AND revision=?`)
     .bind(JSON.stringify(snapshot), memberId, revision).run();
   // D1 can include rows changed by the scheduling and bank-purge triggers.
   assertThat(update.meta.changes > 0, 409, 'The workspace changed during this operation. Refresh and try again.');

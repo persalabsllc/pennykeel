@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../local/database.mjs';
 import { api, runForTenant } from '../src/api.mjs';
+import { getSnapshot, saveSnapshot } from '../src/store.mjs';
 
 const origin='https://workspace.example';
 const credentials={email:'someone@example.invalid',password:'long password for private test'};
@@ -76,6 +77,94 @@ async function analystFixture(t,scenario='steady') {
   const ask=(changes={},extra={})=>request(env,'analyst',{cookie,headers,body:{...body,...changes},...extra});
   return {env,ask,send,body,before};
 }
+test('briefing privacy defaults to ask, survives routine refresh, and cannot be bypassed by a stale dialog or legacy client',async t=>{
+  const {env,ask,send,before}=await analystFixture(t);
+  const headers={'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID};
+  const save=(mode,scope,h=headers)=>send('analyst/privacy',{mode,scope},h);
+  const remembered={useRemembered:true,consent:undefined,includePreview:true};
+  const {scope}=before.analyst;
+  assert.equal(before.analyst.mode,'ask');
+  env.FETCH=t.mock.fn(async()=>responseWith({summary:'incomeTiming',watch:'Check whether your deposit posted.'}));
+  assert.equal((await ask(remembered)).status,403);
+  assert.equal((await save('remember',scope,{})).status,401);
+  assert.equal((await save('remember',scope,{'X-PennyKeel-Member':'wrong'})).status,401);
+  assert.equal((await save('remember','stale')).status,409);
+  assert.equal((await save('always',scope)).status,400);
+  const {analyst}=await good(save('remember',scope));
+  assert.equal(analyst.mode,'remember');
+  assert.notEqual(analyst.snapshot,before.analyst.snapshot);
+  assert.deepEqual((await good(send('state'))).analyst,analyst);
+  assert.equal((await ask()).status,409);
+  assert.equal((await ask({consent:undefined,snapshot:analyst.snapshot})).status,400);
+  assert.equal((await ask({consent:false,useRemembered:true,snapshot:analyst.snapshot})).status,400);
+  assert.equal((await ask({consent:true,useRemembered:true,snapshot:analyst.snapshot})).status,400);
+  assert.equal(env.FETCH.mock.callCount(),0);
+  await good(ask({...remembered,snapshot:analyst.snapshot,prompt:'Private typed words'}));
+  assert.doesNotMatch(env.FETCH.mock.calls[0].arguments[1].body,/Private typed words|Household|Housing|Internet service/);
+  await runForTenant(env,env.PENNYKEEL_LIVE_MEMBER_ID,{automatic:true});
+  const fresh=(await good(send('state'))).analyst;
+  assert.equal(fresh.mode,'remember');
+  assert.equal(env.FETCH.mock.callCount(),1);
+  assert.equal((await ask({...remembered,snapshot:analyst.snapshot})).status,409);
+  await good(ask({...remembered,snapshot:fresh.snapshot}));
+  const {analyst:off}=await good(save('off',fresh.scope));
+  assert.equal(off.mode,'off');
+  assert.equal((await save('remember',fresh.scope)).status,409);
+  assert.equal((await ask({snapshot:off.snapshot})).status,403);
+  assert.equal((await ask({...remembered,snapshot:off.snapshot})).status,403);
+  const {analyst:once}=await good(save('ask',off.scope));
+  assert.equal((await ask({...remembered,snapshot:once.snapshot})).status,403);
+  await good(ask({snapshot:once.snapshot}));
+  assert.equal(env.FETCH.mock.callCount(),3);
+  assert.equal((await good(send('state'))).analyst.mode,'ask');
+});
+
+test('a saved choice applies across sessions but a grant for different fields or another user cannot authorize sharing',async t=>{
+  const {env,send,before}=await analystFixture(t);
+  const id=env.PENNYKEEL_LIVE_MEMBER_ID;
+  const headers={'X-PennyKeel-Member':id};
+  env.FETCH=t.mock.fn(async()=>{throw Error('Unexpected model request');});
+  await good(send('analyst/privacy',{mode:'remember',scope:before.analyst.scope},headers));
+  await good(send('auth/signout',{}));
+  const signedIn=await request(env,'auth/signin',{body:credentials});
+  await good(signedIn);
+  const cookie=signedIn.headers.get('set-cookie').split(';')[0];
+  const view=async()=>good(request(env,'state',{cookie}));
+  assert.equal((await view()).analyst.mode,'remember');
+  const {revision,state}=await getSnapshot(env.DB,id);
+  const other=await signup(env,'other@example.test');
+  const cross=await request(env,'analyst/privacy',{cookie:other.cookie,headers:{'X-PennyKeel-Member':other.user.id},
+    body:{scope:before.analyst.scope,mode:'remember'}});
+  assert.equal(cross.status,403);
+  state.analystPrivacy.audience='old-policy';
+  await saveSnapshot(env.DB,id,revision,state);
+  const {analyst}=await view();
+  assert.equal(analyst.mode,'ask');
+  assert.equal((await request(env,'analyst',{cookie,headers,body:{focus:'today',source:'sample',
+    snapshot:analyst.snapshot,useRemembered:true}})).status,403);
+  assert.equal(env.FETCH.mock.callCount(),0);
+});
+
+test('changing selected accounts or reconnecting a sample bank drops the remembered grant',async t=>{
+  const {env,send,before}=await analystFixture(t);
+  const headers={'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID};
+  const allow=scope=>good(send('analyst/privacy',{mode:'remember',scope},headers));
+  env.FETCH=t.mock.fn(async()=>{throw Error('Unexpected model request');});
+  await allow(before.analyst.scope);
+  assert.ok(before.planning.savingsAccountIds.length);
+  await good(send('planning',{...before.planning,savingsAccountIds:[]}));
+  assert.equal((await good(send('state'))).analyst.mode,'ask');
+  await good(send('planning',before.planning));
+  const {analyst}=await good(send('state'));
+  assert.equal(analyst.mode,'ask');
+  await allow(analyst.scope);
+  await good(send('disconnect',{}));
+  assert.equal((await good(send('state'))).analyst,undefined);
+  await good(send('connect',{scenario:'steady',consent:true}));
+  assert.equal((await good(send('state'))).analyst.mode,'ask');
+  assert.equal(env.FETCH.mock.callCount(),0);
+});
+
 test('a signed-in pilot member can review this plan once per confirmation, with bounded API use',async t=>{
   const {env,ask,send,body,before}=await analystFixture(t);
   let sent;
@@ -480,6 +569,14 @@ test('personalized check-in keeps names and notes private, ties the check to con
   assert.equal(last.paycheckPreview,undefined);
   assert.equal(last.tone,undefined);
   const reply=await good(ask({...params,includePreview:true}));
+  // Expanding the input requires both updated disclosure and a sharingPolicy bump.
+  assert.deepEqual(Object.keys(last).sort(),['amountsInCents','goal','nextPayday','paycheckPreview',
+    'reservesThrough','stressScenario','today','tone']);
+  assert.deepEqual(Object.keys(last.amountsInCents).sort(),['checking','cushion','funThroughPayday','gap',
+    'heldForLater','livingCosts','pendingDebits','remainingMonthlyFun','reservedForBills','suggestedSavings']);
+  assert.deepEqual(Object.keys(last.paycheckPreview).sort(),['bills','expectedDate','expectedPay','gas','groceries',
+    'lateDate','lateLow','lateRemainingAboveCushion','livingCosts','lowBeforePay','remainingAboveCushion','smallerLatePay','through']);
+  if(last.stressScenario) assert.deepEqual(Object.keys(last.stressScenario).sort(),['fallsBelowCushion','lowDate']);
   assert.equal(last.tone,'casual');
   assert.equal(last.paycheckPreview.expectedPay,215000);
   assert.equal(last.paycheckPreview.gas,after.decision.paycheck.gasCents);

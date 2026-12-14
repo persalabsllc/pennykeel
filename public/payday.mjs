@@ -127,7 +127,7 @@ function cash(p,{esc,when,usd,nav,line,note,action,actionRow}) {
       <div class="month-value">${usd(p.safeToSpendCents)}</div>
       ${free?'<p class="small">Included in your monthly fun money.</p>':""}
     </div>
-    ${nav("plan","See the full payment plan →")}
+    ${nav("details","See the full payment plan →")}
     <p class="small">Balance as of ${when(p.observedAt,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</p>
     <p class="small">Read-only. You make all payments and transfers.</p>
   </section>`;

@@ -1,3 +1,10 @@
+import {dock,logo,todayPage,morePage,orb} from "./mobile.mjs";
+import {analystForm,privacyPage} from "./ai-privacy.mjs";
+import {activityPage,wireActivity} from "./activity.mjs";
+import {autopayPage,wireAutopay} from "./autopay.mjs";
+import {penneyPage,wirePenney,askPenney,clearPenney} from "./penney.mjs";
+import {budgetPage,wireBudget} from "./budget.mjs";
+import {billStatus,billRegister,billTimeline} from "./bill-status.mjs";
 import {alertBell,alertsPage,alertPrefs,alertPreview,deviceStatus,setupPush,sameDevice,subscribePush,unsubscribePush} from "./alerts.mjs";
 import {paydayPage,paydayPreview} from "./payday.mjs";
 import {coachEditor,wireCoachEditor,coachValues} from "./coach-editor.mjs";
@@ -5,7 +12,7 @@ import {paycheckPanel} from "./paycheck.mjs";
 import {address,paycheckBrief} from "./coach-voice.mjs";
 import {pilotPage} from "./pilot.mjs";
 import {livePanel,picker} from "./live-setup.mjs";
-import {canUpdate,bankLifetime,holdForUpdate,retryDelay,bankUpdateMessage} from "./bank-refresh.mjs";
+import {canUpdate,bankLifetime,bankAligned,holdForUpdate,retryDelay,bankUpdateMessage} from "./bank-refresh.mjs";
 import {forecastPage,wireForecast,captureForecast,restoreForecast} from "./forecast.mjs";
 import {spendingPage,wireSpending,alreadyTracked} from "./spending.mjs";
 
@@ -14,12 +21,18 @@ const app = document.getElementById("app");
 const editor = document.getElementById("editor");
 const notice = document.getElementById("notice");
 const views = {
-  plan: "Plan",
+  plan: "Today",
+  penney: "Penney",
+  budget: "Budget",
+  details: "Full cash plan",
+  more: "More",
+  privacy: "AI privacy",
+  autopay: "Payment practice",
   payday: "Payday manager",
   alerts: "Alerts",
   forecast: "Forecast",
   bills: "Bills",
-  pilot: "Review",
+  pilot: "60-day review",
   spending: "Spending",
   activity: "Transactions",
   credit: "Credit",
@@ -31,15 +44,6 @@ const statuses = {
   issued: "Check issued",
   submitted: "Submitted",
   paid: "Paid",
-};
-const evidence = {
-  open: "No match yet",
-  pending: "Pending debit",
-  partial: "Partially matched",
-  matched: "Matched to bank",
-  review: "Needs review",
-  returned: "Returned",
-  reversed: "Reversed",
 };
 const priorities = { essential: "Essential", normal: "Standard" };
 const goals = {
@@ -82,7 +86,7 @@ const action = (key, label, style = "quiet", attrs = "") =>
 const nav = (key, label, style = "quiet") =>
   action("nav", label, style, 'data-view="' + key + '"');
 const badge = (label) => `<span class="pill">${esc(label)}</span>`;
-const mark = `<span class="brand"><span class="mark" aria-hidden="true"></span>${esc(brandName)}</span>`;
+const mark = `<span class="brand">${logo}${esc(brandName)}</span>`;
 const section = (title, content) =>
   `<section class="panel"><h2>${esc(title)}</h2>${content}</section>`;
 const note = (text) => `<p class="panelintro">${esc(text)}</p>`;
@@ -130,7 +134,7 @@ let user = null,
   pilot = null,
   billing = null,
   view = "plan",
-  auth = location.hash==="#alerts"?"signin":"signup",
+  auth = Object.hasOwn(views,location.hash.slice(1))?"signin":"signup",
   busy = false,
   noticeTimer;
 let bankError = "",
@@ -156,7 +160,7 @@ function resetUpdates() {
 function holdPlan() {
   waiting = true;
   expiresAt = Infinity;
-  if (editor.querySelector("#analyst")) {
+  if (editor.querySelector("#analyst, [data-briefing-result]")) {
     closeEditor();
     announce("Your plan needs an update. Request a new briefing when the balance is current.");
   }
@@ -398,8 +402,10 @@ function openDialog(title, body, { showClose = true } = {}) {
     `<h2 id="dialog-title">${esc(title)}</h2>` +
     body;
   if (!editor.open) editor.showModal();
+  editor.scrollTop=0;
 }
 function navigate(key) {
+  if (editor.open) closeEditor();
   if (!Object.hasOwn(views, key)) key = "plan";
   view = key;
   if (key==="alerts") checkInbox();
@@ -416,25 +422,46 @@ function login() {
   return `<div class="login-wrap"><header class="login-top">${mark}<span class="mode"><i></i>Read-only planner</span></header><main id="main" class="login-grid"><section class="login-card"><h1>${create ? "What can I spend?" : "Welcome back."}</h1><p class="muted">${create ? "See which bills need your next dollar and what’s left for you." : "Sign in to see your latest cash plan."}</p><div class="auth-tabs">${action("signup-tab", "Create account", "tab", 'aria-current="' + create + '"')}${action("signin-tab", "Sign in", "tab", 'aria-current="' + !create + '"')}</div><form class="form" id="auth"><label>Email address<input type="email" name="email" autocomplete="email" maxlength="254" required></label><label>Password<input type="password" minlength="${create ? 12 : 1}" maxlength="128" name="password" autocomplete="${create ? "new-password" : "current-password"}" required>${create ? '<span class="fieldnote">Use at least 12 characters.</span>' : ""}</label>${err}<button class="btn" type="submit">${create ? "Create my planner" : "Sign in"}</button></form><div class="demo-box">${action("demo", "Explore a sample household →", "quiet")}<p class="muted small">Try the full planner with fictional accounts in this browser.</p></div></section><aside class="poster" aria-label="Example household plan"><div><p class="eyebrow">A sample payday plan</p><h2>Room to breathe.</h2><p class="sub">Bills first. A cushion in checking. Then a spending allowance you can actually use.</p></div><div class="preview-slip"><div class="preview-total"><span class="small">Available in checking</span><b>$3,250</b></div><div class="meter" aria-hidden="true"><i style="width:54%"></i><i style="width:25%"></i><i style="width:21%"></i></div>${line("Bills coming due", "$1,750")}${line("Everyday needs and cushion", "$800")}${line("Left for spending and goals", "$700")}</div></aside></main></div>`;
 }
 function shell(content) {
-  return `<header class="app-top"><div class="bar">${mark}<div class="actions"><span class="mode"><i></i>${esc(originLabel())}</span>${alertBell(state.alerts,view==="alerts")}${action("signout", "Sign out")}</div></div></header><div class="shell"><nav class="nav" aria-label="Planner views">${Object.entries(
-    views,
-  )
-    .filter(([key]) => key !== "payday" && key !== "alerts")
-    .map(([key, label]) =>
-      action(
-        "nav",
-        label,
-        "navitem",
-        'data-view="' +
-          key +
-          '" ' +
-          (view === key || (key === "plan" && view === "payday") ? 'aria-current="page"' : ""),
-      ),
-    )
-    .join("")}</nav><main id="main" tabindex="-1"><p class="bank-update" role="status" data-update-status hidden></p>${content}</main></div>`;
+  return `<header class="pk-header"><div class="pk-headinner">
+    <button type="button" data-action="nav" data-view="plan" aria-label="PennyKeel Today" class="pk-brand">${mark}</button>
+    <button type="button" data-action="nav" data-view="accounts" class="pk-source">${esc(originLabel())}</button>
+    ${alertBell(state.alerts,view==="alerts")}</div></header>
+    <main class="pk-main" data-page="${view}" id="main" tabindex="-1">
+      <p class="bank-update" role="status" data-update-status hidden></p>${content}
+    </main>${dock(view,views)}`;
 }
-const actionRow = (item) =>
-  `<li class="row action-row"><div>${badge(recommendations[item.decision] || "Review")}<h3>${esc(item.label)}</h3><p class="small">${esc(when(item.dueDate))} · ${esc(item.reason || "Review the amount and due date.")}</p></div><div class="amount-side"><strong>${usd(item.remainingCents ?? item.amountCents)}</strong>${action("bill", "Details", "quiet", idAttr(item.billId))}</div></li>`;
+const currentBank=()=>!waiting && !bankError && Date.now()<expiresAt && bankAligned(plan,bank,state?.planning);
+const canBrief=()=>!!(!temporarySampleLogin() && state?.analyst?.status==="ready" &&
+  state.analyst.snapshot && state.analyst.mode!=="off" && currentBank());
+const penneyContext=()=>({
+  key:accountKey(), state,plan,bank,bills:visibleBills(),bankError,source:source(),canBrief:canBrief(),
+  waiting:waiting || Date.now()>=expiresAt,
+});
+function talkToPenney(text) {
+  if(text?.trim()) askPenney(text.trim(),penneyContext());
+  navigate("penney");
+  if(!text?.trim()) app.querySelector("#main input, #main textarea")?.focus();
+}
+function today() {
+  if (!source() || !plan) return planPage();
+  const current=currentBank();
+  const ready=current && state.planning.confirmed && plan.status==="ready" && plan.forecast && !plan.forecast.confirmPayday && !plan.paydayReview &&
+    !bank?.payday?.newIds?.length && !plan.creditHoldReasons?.length && Number.isSafeInteger(plan.safeToSpendCents) && plan.safeToSpendCents>=0;
+  const byId=matches(), actions=new Map(plan.actions?.map(item=>[item.billId,item]));
+  const billRows=visibleBills().filter(b=>!b.bankAccountId || b.bankAccountId===state.planning.primaryAccountId)
+    .map(bill=>({bill,status:billStatus(bill,byId.get(bill.id),actions.get(bill.id))}))
+    .sort((a,b)=>a.status.rank-b.status.rank || a.bill.dueDate.localeCompare(b.bill.dueDate));
+  return todayPage({state,plan,bank,billRows,ready,waiting:!current,canBrief:canBrief()},coachUI);
+}
+const actionRow = (item) => {
+  const bill = state.bills?.find(b => b.id === item.billId);
+  const match = bank?.matches?.find(m => m.billId === item.billId);
+  const current = bill && billStatus(bill, match, item);
+  const label = current && current.key !== "open" ? current.label : recommendations[item.decision] || "Review";
+  const reason = current?.group === "review" && current.key !== "unverified"
+    ? current.detail : item.reason || "Review the amount and due date.";
+  return `<li class="row action-row"><div>${badge(label)}<h3>${esc(item.label)}</h3><p class="small">${esc(when(item.dueDate))} · ${esc(reason)}</p></div><div class="amount-side"><strong>${usd(item.remainingCents ?? item.amountCents)}</strong>${action("bill", "Details", "quiet", idAttr(item.billId))}</div></li>`;
+};
 function forecastPreview(p) {
   if (p.previewForecast) return section("Saved forecast",note("Explore what-if scenarios using your last saved balance.")+nav("forecast","Preview 90-day forecast →"));
   if (!p.forecast || p.paydayReview) return "";
@@ -503,12 +530,13 @@ function briefingPanel(ready) {
   const personal=state.coach?.personal;
   const current=ready && !waiting && !plan.previewOnly && bankLifetime(plan,bank)>0;
   if (!current && !analyst) return "";
-  const enabled = current && analyst?.status === "ready" && analyst.snapshot;
+  const enabled = current && canBrief();
   const review=plan.paydayReview && !waiting;
   const description = review
     ? address(personal,bank?.payday?.newIds?.length
       ? "Let’s review the new deposit in Payday manager before we count another check."
       : "The next payday is close to a recent deposit. Let’s check the date in Payday manager so we don’t count your pay twice.")
+    : analyst?.mode === "off" ? "OpenAI briefings are off. Change this in More → AI privacy."
     : analyst?.status === "unconfigured"
     ? "OpenAI isn’t connected yet. PennyKeel still calculates your cash plan."
     : analyst && !enabled ? "AI briefings will be available once your balance is current and any plan holds are resolved." : "";
@@ -517,31 +545,37 @@ function briefingPanel(ready) {
       (personal.changeDate?" · "+when(personal.changeDate):"")+". Your old pay schedule won’t be used for estimates." : "";
   return `<section class="panel briefing" aria-labelledby="briefing-title">
     <div class="between"><h2 id="briefing-title">Your briefing</h2>
-      ${enabled ? action("analyst", "Review my plan", "smallbtn", 'aria-haspopup="dialog"') : ""}</div>
+      ${enabled ? action("analyst", "AI briefing", "smallbtn", 'aria-haspopup="dialog"') : ""}</div>
     <div data-briefing aria-live="polite">
       ${current?`<p>${esc(personalSummary())}</p>`:""}
       ${transition?`<p class="small muted">${esc(transition)}</p>`:""}
       ${description ? `<p class="small muted">${esc(description)}</p>` : ""}
       ${review ? nav("payday","Review payday →") : ""}
-      ${enabled?'<p class="small muted">Written from your plan. Choose “Review my plan” for an AI briefing.</p>':""}
+      ${enabled?'<p class="small muted">Written from your plan. Choose “AI briefing” for an AI briefing.</p>':""}
     </div>
   </section>`;
 }
-function briefingDialog() {
-  if (waiting || state.analyst?.status !== "ready") return;
-  const label = source() === "live" ? "Live bank data" : originLabel();
-  openDialog("Review my plan", `
-    <form class="form" id="analyst" data-source="${esc(source())}" data-snapshot="${esc(state.analyst.snapshot)}">
-      <label>Briefing focus<select name="focus">${entries(briefingTopics, "today")}</select></label>
-      <div class="briefing-details">
-        <h3>${esc(label)}</h3>
-        <p>PennyKeel will send OpenAI your checking balance, selected plan totals, planning dates, goal and forecast risk. This includes your briefing style and, when available, estimated pay, gas and grocery totals, and a late paycheck scenario.</p>
-        <p class="small muted">Your name, employer, commute, notes, login details, individual bills, bill counts, transactions and credit reports stay private.</p>
-        <p class="small muted">This can use OpenAI API credits. If AI is unavailable, PennyKeel will summarize your plan. Neither option can move money.</p>
-      </div>
-      ${check("consent", "I agree to share this information with OpenAI once.", false, true)}
-      ${btns("Get AI briefing")}
-    </form>`);
+async function savePrivacy(mode,scope) {
+  const before=state;
+  if (!scope || scope!==before.analyst?.scope) throw Error("Your plan changed. Reopen AI privacy.");
+  const {analyst}=await api("analyst/privacy",{mode,scope});
+  if (before!==state || !analyst || analyst.mode!==mode)
+    throw Error("Your plan changed. Refresh to check your AI privacy setting.");
+  state.analyst=analyst;
+}
+async function briefingDialog(button) {
+  if (!canBrief()) return;
+  const label=source()==="live"?"Live bank data":originLabel();
+  openDialog("AI briefing",analystForm(state.analyst,source(),label,briefingTopics,coachUI));
+  const form=editor.querySelector("#analyst");
+  if (state.analyst.mode==="remember" && !button.dataset.topics) {
+    // Only run after an explicit tap. The chat transcript never enters this request.
+    try { await requestBriefing(form); }
+    catch(e) {
+      if(e.status===401 || !form.isConnected) throw e;
+      form.querySelector("[data-form-error]").textContent=e.message;
+    }
+  }
 }
 function planSummaryNotice(reason) {
   switch (reason) {
@@ -561,9 +595,7 @@ function briefingBills() {
   const bills = new Map(visibleBills().map(b => [b.id, b]));
   const row = item => {
     const bill = bills.get(item.billId);
-    const status = item.pendingCents > 0 ? "Pending debit"
-      : bill?.status === "paid" ? "Marked paid by you"
-      : item.inFlight && bill && bill.status !== "open" ? statuses[bill.status] : "";
+    const status = bill ? billStatus(bill, bank?.matches?.find(m => m.billId === bill.id), item).label : "";
     const partial = item.postedCents > 0 && item.remainingCents < item.amountCents;
     const reason = item.reason || "Check the statement amount and due date.";
     const button = bill
@@ -583,48 +615,53 @@ function briefingBills() {
     </div>`;
 }
 async function requestBriefing(form) {
-  const {snapshot, source: selected} = form.dataset;
-  const slot = app.querySelector("[data-briefing]");
-  const {focus, consent} = form.elements;
-  const current = () => slot?.isConnected && form.isConnected && view === "plan" && !waiting && state?.analyst?.status === "ready" &&
-    Date.now() < expiresAt && source() === selected && snapshot && snapshot === state?.analyst?.snapshot;
-  if (!current()) throw Error("Your plan changed. Reopen the briefing to review the current plan.");
-  if (!consent.checked) throw Error("Confirm sharing for this briefing.");
-  const button = form.querySelector('button[type="submit"]');
-  const dismissal = editor.querySelectorAll('[data-action="close"]');
-  for (const control of dismissal) control.disabled = true;
-  focus.disabled = consent.disabled = true;
-  button.textContent = "Preparing briefing…";
+  let {snapshot,source:selected,scope}=form.dataset;
+  const {focus,remember}=form.elements;
+  const current=()=>form.isConnected && canBrief() && source()===selected &&
+    snapshot===state.analyst.snapshot && scope===state.analyst.scope;
+  if(!current()) throw Error("Your plan changed. Reopen the briefing to review it.");
+  const button=form.querySelector('button[type="submit"]');
+  const controls=editor.querySelectorAll("button, input, select");
+  controls.forEach(control=>control.disabled=true);
+  button.textContent="Preparing briefing…";
   try {
-    const result = await api("analyst", {consent: true, source: selected, snapshot, focus: focus.value, allowPlanSummary: true, includePreview: true});
-    if (!form.isConnected) return;
-    if (!current() || result.snapshot !== snapshot || result.focus !== focus.value)
+    if(remember?.checked) {
+      await savePrivacy("remember",scope);
+      ({snapshot,scope}=state.analyst);
+      form.dataset.snapshot=snapshot;
+      form.dataset.scope=scope;
+      if(!current()) throw Error("Your permission was saved. Refresh your plan for a current briefing.");
+    }
+    const choice=state.analyst.mode==="remember"?{useRemembered:true}:{consent:true};
+    const result=await api("analyst",{...choice,source:selected,snapshot,focus:focus.value,allowPlanSummary:true,includePreview:true});
+    if(!form.isConnected)return;
+    if(!current() || result.snapshot!==snapshot || result.focus!==focus.value)
       throw Error("Your plan changed. Refresh it before requesting a new briefing.");
-    // Keep the explanation only in this view. Reloading, navigating or expiring the plan removes it.
-    closeEditor();
-    const local = result.engine === "plan";
-    document.getElementById("briefing-title").textContent = local ? "Plan summary" : "AI briefing";
-    slot.innerHTML = `<h3>${esc(briefingTopics[result.focus])}</h3>
+    const local=result.engine==="plan";
+    openDialog(local?"Plan summary":"AI briefing",`<section data-briefing-result class="pk-answer" aria-live="polite">
+      <h3>${orb}${esc(briefingTopics[result.focus])}</h3>
       ${local ? `<p class="small muted">${esc(planSummaryNotice(result.reason))} This summary comes from your current PennyKeel plan.</p>` : ""}
-      <p>${esc(result.summary)}</p>
-      ${personalReminder(result.focus)}
+      <p>${esc(result.summary)}</p>${personalReminder(result.focus)}
       <p class="briefing-watch"><strong>What to watch</strong> ${esc(result.watch)}</p>
-      ${local ? "" : '<p class="small muted">AI can make mistakes. Check your plan and bank records before acting.</p>'}
-      ${briefingBills()}`;
-  } catch (error) {
-    if (error.status === 409 && form.isConnected) {
+      ${local?"":'<small class="muted">AI can make mistakes. Check your plan and bank records before acting.</small>'}
+      ${briefingBills()}
+      <div class="between">${action('analyst','Other topics','quiet','data-topics="yes"')}${action('privacy','AI privacy')}</div>
+    </section>`);
+    editor.scrollTop=0;
+  } catch(error) {
+    if([403,409].includes(error.status) && form.isConnected) {
       closeEditor();
-      render();
       await load();
       render();
-      announce("Your plan changed. Review it before requesting another briefing.");
-    } else if (error.status === 429) {
-      throw Error("You’ve reached the hourly briefing limit. Try again later. Your cash plan hasn’t changed.");
+      announce("Your plan or sharing choice changed. Please review it first.");
+    } else if(error.status===429) {
+      throw Error("You’ve reached the hourly briefing limit. Try again later.");
     } else throw error;
   } finally {
-    for (const control of dismissal) control.disabled = false;
-    button.textContent = "Get AI briefing";
-    focus.disabled = consent.disabled = consent.checked = false;
+    for(const control of controls)control.disabled=false;
+    button.textContent=state?.analyst?.mode==="remember"?"Get AI briefing":"Share once & get briefing";
+    if(remember)remember.checked=false;
+    if(remember && state?.analyst?.mode==="remember")remember.closest("label").hidden=true;
   }
 }
 function planPage() {
@@ -690,14 +727,8 @@ function billPage() {
       (t) =>
         !source() || t.bankSource === source() || (isSample() && !t.bankSource),
     );
-  const register = list(
-    bills.map((b) => {
-      const m = lookup.get(b.id);
-      const status = m?.status === "matched" ? "Observed paid" : m?.status === "returned" ? "Check with biller" : statuses[b.status] || b.status;
-      return `<li class="row"><div><h3>${esc(b.label)}</h3><span class="small">${esc(billDate(b))} · ${b.templateId ? "Monthly" : "One time"}</span><span class="small">${esc(status)}</span>${m ? badge(evidence[m.status] || "Needs review") : ""}</div><div class="amount-side bill-actions"><strong>${usd(b.amountCents)}</strong>${action("bill", "Review bill", "quiet", idAttr(b.id))}</div></li>`;
-    }),
-    "Add the first bill you want to track.",
-  );
+  const selected = app.querySelector('input[name="bill-filter"]:checked')?.value;
+  const register = billRegister(bills, lookup, plan?.actions, selected, {esc, usd, when});
   const candidateRows = list(
     candidates.map(
       (c) =>
@@ -712,10 +743,25 @@ function billPage() {
     ),
     "Add a bill with monthly frequency to start a schedule.",
   );
-  return (
-    intro("Bill register", action("new-bill", "Add a bill", "btn")) +
-    `<div class="panels"><div class="stack">${section("Bills by due date", register)}${section("Monthly schedules", schedules)}</div><div class="stack">${section("Possible recurring bills", note("Confirm the due date and amount before adding a pattern from your bank.") + candidateRows)}${isSample() ? section("Try a bank update", note("Add a fictional bank event and see its effect on a bill and the spending plan.") + action("event", "Show a sample event", "smallbtn secondary")) : ""}</div></div>`
-  );
+  const time = bank?.asOf && when(bank.asOf, {month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
+  const stamp = bankError || (time ? (waiting || !bank.connected ? "Saved bank activity · " : "Last sync · ") + time
+    : source() ? "Bank activity unavailable" : "Connect an account to track bills.");
+  const tools = (title, count, content) => `<details class="bill-tool"><summary>${title}<span>${count}</span></summary>${content}</details>`;
+  return intro("Bills", action("new-bill", "Add a bill", "btn")) +
+    `<div class="bills-layout">
+      <div class="bills-list">${register}
+        <p class="bill-sync">${esc(stamp)}</p>
+      </div>
+      <div class="bill-settings">
+        <h2>Manage bills</h2>
+        <div class="bill-card">
+          ${tools("Monthly schedules", templates.length, note("Schedules add bills to your plan. You make the payments.") + schedules)}
+          ${tools("Possible recurring bills", candidates.length, note("Confirm the due date and amount before adding a pattern from your bank.") + candidateRows)}
+          ${nav("autopay","Payment practice","bill-link")}
+          ${isSample() ? tools("Try a bank update", "", note("Add a fictional bank event and see its effect on a bill and the spending plan.") + action("event", "Show a sample event", "smallbtn secondary")) : ""}
+        </div>
+      </div>
+    </div>`;
 }
 function spendingContext() {
   const templates = (state.billTemplates || []).filter(t =>
@@ -724,65 +770,13 @@ function spendingContext() {
     primary:state.planning?.primaryAccountId, tracked:[...visibleBills(), ...templates]};
 }
 function txPage() {
-  const tx = bank?.transactions || [],
-    spending = bank?.spending || {};
-  const months = (spending.months || [])
-    .slice()
-    .sort((a, b) => String(b.month).localeCompare(a.month));
-  const rows = list(
-    tx
-      .slice()
-      .sort((a, b) => String(b.date).localeCompare(a.date))
-      .map(
-        (t) =>
-          `<li class="row"><div><h3>${esc(t.merchant || "Bank transaction")}</h3><span class="small">${esc(when(t.date))} · ${esc(accountName(t.accountId))} · ${esc(t.transfer ? "Transfer" : t.category || "Uncategorized")}${t.pending ? " · Pending" : ""}</span></div><strong class="tx-amount">${t.amountCents < 0 ? "+" : "−"}${usd(Math.abs(t.amountCents))}</strong></li>`,
-      ),
-    bankError ||
-      (source() ? "Activity will appear here as it comes in." : "Connect a supported account to see transactions."),
-  );
-  const clock = {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  };
-  const freshness = [
-    bank?.providerUpdatedAt &&
-      "Latest bank update " + when(bank.providerUpdatedAt, clock),
-    bank?.asOf && "Last planner sync " + when(bank.asOf, clock),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return (
-    intro(
-      "Transactions",
-      source() ? action("sync", "Refresh bank data", "smallbtn secondary") + nav("spending","View spending →") : "",
-    ) +
-    `<div class="panels"><div>${section("Bank activity", (freshness ? note(freshness) : "") + rows)}</div><div class="stack">${section(
-      "Spending by month",
-      list(
-        months.map(
-          (m) =>
-            `<li class="row"><div><h3>${esc(when(m.month + "-01", { month: "long", year: "numeric" }))}</h3><span class="small">Income ${usd(m.incomeCents)}</span></div><strong>${usd(m.spendingCents)}</strong></li>`,
-        ),
-        "Spending trends need posted transaction history.",
-      ) +
-        note(
-          spending.coverageNote ||
-            "Only observed bank activity appears in this view.",
-        ),
-    )}${isSample() ? section("Try a bank update", note("Simulate what the planner sees when a payment appears or is returned.") + action("event", "Show a sample event", "smallbtn secondary")) : ""}</div></div>`
-  );
+  return activityPage(bank,bankError,spendingContext());
 }
 function evidenceHtml(b) {
   const m = matches().get(b.id);
-  if (!m) return note("Bank matching evidence is unavailable for this bill.");
-  const observed = (m.matches || [])
-    .map(
-      (t) =>
-        `<li><span>${esc(t.merchant || "Bank debit")} · ${esc(when(t.date))}${t.pending ? " · Pending" : ""}</span><strong>${usd(t.amountCents)}</strong></li>`,
-    )
-    .join("");
+  const item = plan?.actions?.find(a => a.billId === b.id);
+  const timeline = billTimeline(b, m, item, {esc, usd, when, accountName});
+  if (!m) return timeline;
   const reviews = (m.reviewIds || [])
     .map((id) => {
       const t = bank?.transactions?.find((x) => x.id === id);
@@ -791,7 +785,9 @@ function evidenceHtml(b) {
         : "";
     })
     .join("");
-  return `<div class="inset"><h3>Bank evidence</h3>${badge(evidence[m.status] || "Needs review")}${line("Posted toward this bill", usd(m.postedCents))}${line("Pending", usd(m.pendingCents))}${line("Still owed in this register", usd(m.remainingCents))}${observed ? '<ul class="evidence-list">' + observed + "</ul>" : ""}${reviews ? '<p class="small">Choose a transaction only if it belongs to this bill.</p><ul class="evidence-list">' + reviews + "</ul>" : ""}<p class="small muted">A posted match tracks cash leaving checking. Your biller can confirm how it applied the payment.</p></div>`;
+  return timeline + `<div class="bill-totals">${line("Net posted", usd(m.postedCents))}${line("Pending", usd(m.pendingCents))}${line(m.status === "review" ? "Amount under review" : "Still unmatched", usd(m.remainingCents))}
+    ${reviews ? '<p class="small">Choose a transaction only if it belongs to this bill.</p><ul class="evidence-list">' + reviews + "</ul>" : ""}
+    </div>`;
 }
 function billRemoval(b) {
   const match = matches().get(b.id);
@@ -1247,7 +1243,13 @@ function render() {
     month: app.querySelector('[data-month][aria-pressed="true"]')?.dataset.month,
   } : null;
   app.innerHTML = shell({
-      plan: planPage,
+      plan: today,
+      details: planPage,
+      more: () => morePage(state,coachUI),
+      budget: () => budgetPage(plan,state,{intro,action,nav,esc,when,usd,bank}),
+      penney: () => penneyPage(penneyContext()),
+      privacy: () => privacyPage(state.analyst,coachUI),
+      autopay: () => autopayPage(coachUI),
       alerts: () => alertsPage(state.alerts,source(),waiting,{intro,action,nav,section,note,esc}),
       payday: () => paydayPage(plan,bank,state,{intro,action,nav,section,note,when,usd,esc,line,err,actionRow}),
       forecast: () => forecastPage(plan,{intro,action,nav,section,note,entries,when,usd,esc}),
@@ -1260,6 +1262,10 @@ function render() {
     }[view](),
   );
   updateStatus();
+  if(view==="activity") wireActivity(app,bank,spendingContext());
+  if(view==="budget") wireBudget(app,plan,{esc,when,usd});
+  if(view==="penney") wirePenney(app,penneyContext);
+  if(view==="autopay") wireAutopay(app,api,coachUI);
   const forecast = app.querySelector("[data-forecast]");
   if (forecast) {
     forecast.dataset.account=accountKey();
@@ -1421,6 +1427,7 @@ async function changeAlert(fields,message) {
   announce(result.cleanupPending?"Push is off. PennyKeel will ignore further bank notices.":message);
 }
 function clearUser() {
+  clearPenney();
   clearTimeout(noticeTimer);
   notice.hidden = true;
   notice.textContent = "";
@@ -1449,6 +1456,8 @@ const commands = {
     openDialog("Personalize your plan", coachEditor(state,plan,bank,b.dataset.tab,coachUI));
     wireCoachEditor(editor.querySelector("#coach"));
   },
+  ask: b=>talkToPenney(b.textContent),
+  privacy: ()=>navigate("privacy"),
   analyst: briefingDialog,
   "account-profile": openContactProfile,
   "security-settings": openSecuritySettings,
@@ -1732,6 +1741,23 @@ async function saveForm(form) {
       else if (payload.income && plan?.paycheckHold) announce(plan.paycheckHold);
       break;
     }
+    case "ask-penney":
+      talkToPenney(get("question"));
+      break;
+    case "ai-privacy": {
+      const choice=get("mode");
+      try {
+        if(choice!==state.analyst.mode) await savePrivacy(choice,form.dataset.scope);
+        render();
+        announce(choice==="off"?"AI sharing is off.":"AI privacy saved.");
+      } catch(e) {
+        if(e.status!==409) throw e;
+        await load();
+        render();
+        announce("Your plan changed. Check your AI privacy setting and try again.");
+      }
+      break;
+    }
     case "analyst":
       await requestBriefing(form);
       break;
@@ -1744,7 +1770,7 @@ async function saveForm(form) {
         { email: get("email"), password: get("password") },
         auth === "signup",
       );
-      if (user) navigate(location.hash==="#alerts"?"alerts":location.hash==="#payday" ? "payday" : "plan");
+      if (user) navigate(location.hash.slice(1));
       break;
     case "signin-factor": {
       const result = await api("auth/mfa", {challenge: signInChallenge, code: get("code").trim()});
@@ -1753,7 +1779,7 @@ async function saveForm(form) {
       useRecoveryCode = false;
       user = result.user;
       await load();
-      navigate(location.hash==="#alerts"?"alerts":location.hash==="#payday" ? "payday" : "plan");
+      navigate(location.hash.slice(1));
       break;
     }
     case "contact-profile":
@@ -2004,6 +2030,8 @@ document.addEventListener("submit", (e) => {
 document.addEventListener("change", (e) => {
   const f = e.target.form;
   if (!f) return;
+  if(f.id==="analyst" && e.target.name==="remember")
+    f.querySelector('[type="submit"]').textContent=e.target.checked?"Remember & get AI briefing":"Share once & get briefing";
   if (f.id === "bill" && e.target.name === "recurrence") {
     setBillFrequency(f);
   }

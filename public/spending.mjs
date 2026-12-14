@@ -84,10 +84,19 @@ function breakdown(month, context) {
       </summary>${charges(g.ids, context)}
     </details>`;
   }).join("");
+  const scale=Math.max(1,month.incomeCents,Math.abs(month.spendingCents));
+  const strip=n=>'<div class="bp-spend-strip" aria-hidden="true"><i style="width:'+(100*Math.abs(n)/scale).toFixed(3)+'%"></i></div>';
   const summary = `<section class="hero">
-      <span class="eyebrow">${name} · ${isCurrent ? "Month to date" : "Posted spending"}</span>
-      <h2>${month.transactionCount ? usd(month.spendingCents) : "No activity"}</h2>
-      <p>${month.transactionCount ? countText(count,"spending transaction") + "<br>Identified income · " + usd(month.incomeCents) : "No eligible posted transactions for this month."}</p>
+      <span class="eyebrow">${name} · ${isCurrent ? "Month to date" : "Posted activity"}</span>
+      ${month.transactionCount?`<div class="bp-spend-compare">
+        <span>${month.spendingCents<0?'Net refunds':'Net spending'}</span>
+        <strong>${usd(Math.abs(month.spendingCents))}</strong>
+        ${strip(month.spendingCents)}
+        <span>Identified income</span>
+        <strong>${usd(month.incomeCents)}</strong>
+        ${strip(month.incomeCents)}
+      </div>`:'<h2>No activity</h2>'}
+      <p class="small">${month.transactionCount ? countText(count,"spending transaction") : "No eligible posted transactions for this month."}</p>
     </section>`;
   return `<div class="sp-grid"><div class="stack">${summary}
     <p class="small muted sp-method">Includes bills across the selected accounts. Recognized refunds reduce spending when received. Transfers and pending charges are excluded.</p></div>

@@ -24,7 +24,7 @@ test('standalone HTTP entry serves the app and an isolated household without pro
   assert.equal(start.status,200);
   assert.match(await start.text(),/PennyKeel/i);
   assert.ok(start.headers.get('content-security-policy'));
-  for (const asset of ['app.js','forecast.mjs','projection.mjs','spending.mjs','payday.mjs','bank-refresh.mjs',
+  for (const asset of ['app.js','mobile.mjs','bill-status.mjs','penney.mjs','autopay.mjs','activity.mjs','budget.mjs','ai-privacy.mjs','forecast.mjs','projection.mjs','spending.mjs','payday.mjs','bank-refresh.mjs',
       'coach-editor.mjs','coach-voice.mjs','paycheck.mjs','alerts.mjs','push-client.mjs','alerts-sw.js']) {
     const response=await fetch(location+'/'+asset);
     assert.equal(response.status,200);

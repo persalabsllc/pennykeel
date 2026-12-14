@@ -1,8 +1,9 @@
+import {paymentPracticeRequest} from './autopay.mjs';
 import {loadWorkspace,saveWorkspace,liveInputs,checkpoint,pilotRequest} from './pilot.mjs';
 import {alertCenter,alertRequest,receiveBankNotice,reservePush,deliverReserved} from './alerts.mjs';
 import {finishChallenge, manageMfa} from './mfa.mjs';
 import {handleIdentity} from './identity.mjs';
-import { analystStatus, requestBriefing } from './analyst.mjs';
+import { analystStatus, requestBriefing, setAnalystPrivacy } from './analyst.mjs';
 import { buildAdvice } from './advisory.mjs';
 import { paycheckPlan } from './paycheck.mjs';
 import { bankLifetime } from '../public/bank-refresh.mjs';
@@ -365,12 +366,17 @@ async function dispatch(request,env) {
   }
   if(path==='/api/pilot'||path.startsWith('/api/pilot/'))
     return json(await pilotRequest(env,db,user,url,request.method==='POST'?await payload(request):null,runForTenant));
+  if(path==='/api/autopay/practice') {
+    assertThat(expectedMember===user.id,401,'Reopen payment practice after signing in.');
+    return json(await paymentPracticeRequest(db,user.id,request.method==='POST'?await payload(request):null));
+  }
   if(path.startsWith('/api/credit/')) return handleCredit(request,env,user.id);
   if(path.startsWith('/api/plaid/')) {
     if(path==='/api/plaid/disconnect' && request.method==='POST') {
       const {revision,state}=await getSnapshot(db,user.id);
       if(state.planning.source==='plaid') {
         clearExpectedPay(state);
+        if(state.analystPrivacy?.mode==='remember') delete state.analystPrivacy;
         state.planning={source:null,primaryAccountId:null,savingsAccountIds:[],confirmed:false};
         state.decision=null;
         await saveSnapshot(db,user.id,revision,state);
@@ -384,18 +390,29 @@ async function dispatch(request,env) {
     await runForTenant(env,user.id,{origin:url.origin,background:{source,primaryAccountId}});
     return json({ok:true});
   }
-  if(path==='/api/analyst' && request.method==='POST') {
+  if((path==='/api/analyst'||path==='/api/analyst/privacy') && request.method==='POST') {
     assertThat(expectedMember===user.id,401,'Reopen your plan before requesting a briefing.');
     const form=await payload(request);
     // Rebuild from saved data, including after the network round trip. A concurrent
     // disconnect, source change or expired balance invalidates this request.
-    return json(await requestBriefing(env,db,user,form,async()=>{
+    const readPlan=async()=>{
       const at=new Date().toISOString();
       const current=await loadWorkspace(env,db,user.id,at,url.origin);
+      // Evaluating a plan projects recurring bills in memory. Saving a privacy
+      // preference must not change the bill register.
+      const bills=current.state.bills;
       const {plan,feed}=await planSnapshot(env,user.id,current.state,at);
+      current.state.bills=bills;
       assertThat((await currentUser(db,request))?.id===user.id,401,'Your session ended. Please sign in again.');
       return {...current,plan,feed};
-    }));
+    };
+    if(path==='/api/analyst/privacy') {
+      const context=await readPlan();
+      await setAnalystPrivacy(env,user,context,form);
+      await saveWorkspace(env,db,user.id,context.revision,context.state);
+      return json({analyst:await analystStatus(env,user,{...context,revision:context.revision+1})});
+    }
+    return json(await requestBriefing(env,db,user,form,readPlan));
   }
   const now=new Date().toISOString();
   const {revision,state}=await loadWorkspace(env,db,user.id,now,url.origin);
@@ -442,7 +459,8 @@ async function dispatch(request,env) {
     throw new RequestError(404,'Route not found.');
   }
   let message;
-  const originalSource=state.planning.source, originalAccount=state.planning.primaryAccountId;
+  const originalPlanning=state.planning;
+  const originalSource=originalPlanning.source, originalAccount=originalPlanning.primaryAccountId;
   switch(path) {
     case '/api/coach': {
       assertThat(expectedMember===user.id,401,'Your sign-in changed. Reopen your plan.');
@@ -540,6 +558,8 @@ async function dispatch(request,env) {
     }
     default:throw new RequestError(404,'Route not found.');
   }
+  if(state.analystPrivacy?.mode==='remember' && JSON.stringify(originalPlanning)!==JSON.stringify(state.planning))
+    delete state.analystPrivacy;
   if(originalSource!==state.planning.source || originalAccount!==state.planning.primaryAccountId ||
     (state.coach?.income && state.coach.income.date!==state.profile.nextPayday)) clearExpectedPay(state);
   projectBills(state,now);

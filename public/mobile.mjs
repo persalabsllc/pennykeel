@@ -1,0 +1,143 @@
+// The same tab bar stays in reach while secondary tools have stable deep links.
+const paths = {
+  plan:'M3 10 12 2.5 21 10v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',
+  bills:'M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21ZM9 8h6m-6 4h5',
+  budget:'M10 3a9 9 0 1 0 11 11H10Zm4-1v8h8a9 9 0 0 0-8-8Z',
+  more:'M5 10.8a1.2 1.2 0 1 0 .01 0m7 0a1.2 1.2 0 1 0 .01 0m7 0a1.2 1.2 0 1 0 .01 0',
+  bank:'m2 9 10-6 10 6H2Zm3 3v6m5-6v6m4-6v6m5-6v6M2 21h20',
+  card:'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM2 10h20M5 15h4',
+  user:'M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21a8 7 0 0 1 16 0Z',
+  review:'M20 12a8 8 0 1 1-2-5M8 11l4 4 9-10',
+  lock:'M5 10h14v11H5Zm3 0V7a4 4 0 1 1 8 0v3m-4 4v3',
+  calendar:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2Zm3-3v5m8-5v5M3 11h18m-13 5h4',
+  trend:'M4 4v16h17M7 14l4-5 4 3 6-8',
+  list:'M8 6h13M8 12h13M8 18h13M3 6h.2M3 12h.2M3 18h.2',
+  payment:'M4 7h15l-4-4m4 14H4l4 4',
+  settings:'M4 7h7m5 0h4M4 17h3m5 0h8M11 5h5v4h-5Zm-4 10h5v4H7Z',
+  arrow:'M12 20V4m-7 7 7-7 7 7',next:'m9 6 6 6-6 6',check:'M4 12l5 5 11-11',
+  sparkle:'M10 4q0 8-8 9 8 1 8 9 1-8 9-9-8-1-9-9Zm9-2v6m-3-3h6',
+  refresh:'M4 7v5h5M4 12a8 8 0 1 1 2 6',
+  signout:'M9 4H4v16h5m6-13 5 5-5 5m-6-5h11',
+};
+export const icon=(key,size=22)=>`<svg class="pk-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[key]}"/></svg>`;
+export const orb=`<span class="pk-orb" aria-hidden="true"><svg width="62%" height="62%" viewBox="0 0 26 26" fill="white"><path d="M10.5 3Q12 12 21 13.5Q12 15 10.5 24Q9 15 0 13.5Q9 12 10.5 3ZM20 0Q21 5 26 6Q21 7 20 12Q19 7 14 6Q19 5 20 0Z"/></svg></span>`;
+export const logo=`<span class="pk-logo" aria-hidden="true"><svg width="29" height="29" viewBox="0 0 32 32" fill="white"><path d="M15 3Q13 13 4 20H15Z"/><path d="M17 8Q20 16 27 20H17Z" opacity=".81"/><path d="M3 22H29L24 26H8Z"/></svg></span>`;
+export function dock(view,views) {
+  const active=({activity:'budget',details:'budget',spending:'budget',forecast:'budget',payday:'budget',
+    autopay:'bills',pilot:'more',accounts:'more',credit:'more',privacy:'more'})[view]||view;
+  return `<nav class="pk-tabs" aria-label="Planner views">${['plan','bills','penney','budget','more'].map(k=>
+    `<button type="button" data-action="nav" data-view="${k}" ${active===k?'aria-current="page"':''}>
+      ${k==='penney'?orb:icon(k,23)}<span>${views[k]}</span></button>`).join('')}</nav>`;
+}
+
+// Decorative only. No plotted shapes on the cash card represent financial data.
+export const sunset=`<svg class="pk-sunset" viewBox="0 0 400 200" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
+<defs>
+ <linearGradient id="pksea" x1="0" x2="1" y1="0" y2="0.6"><stop stop-color="#2056df"/><stop offset=".57" stop-color="#3489ff"/><stop offset="1" stop-color="#66efff"/></linearGradient>
+ <linearGradient id="pkwave" x1="0" x2=".9" y1=".45" y2=".8"><stop stop-color="#3230ac"/><stop offset="1" stop-color="#2067e7"/></linearGradient>
+ <radialGradient id="pkglow"><stop stop-color="#efffff"/><stop offset=".46" stop-color="#d6faff" stop-opacity=".55"/><stop offset="1" stop-color="#6cddff" stop-opacity="0"/></radialGradient>
+</defs>
+<circle cx="342" cy="78" r="86" fill="url(#pkglow)"/><circle cx="342" cy="78" r="31" fill="#d6fcff"/>
+<path fill="#d0fcff" opacity=".35" d="M226 123Q318 78 354 87T440 61V203H226Z"/>
+<path fill="#619eff" opacity=".8" d="M155 158Q245 82 341 98T429 59V204H144Z"/>
+<path d="M152 143C259 155 287 104 344 109Q395 116 429 87V204H147Z" fill="url(#pksea)"/>
+<path d="M139 112C251 183 329 102 428 140V206H0V100Z" fill="#4074ed" opacity=".55"/>
+<path d="M253 144h52m12-22h33m-7 5h29m-80 22h28m34-31h11" fill="none" stroke="#c0f6ff" opacity=".7" stroke-width="1.6" stroke-linecap="round"/>
+<path d="M0 99C68 79 153 192 254 163Q347 136 414 148V203H0Z" fill="url(#pkwave)" opacity=".72"/>
+<path d="M-6 141Q60 117 154 147T308 173T429 140V203H-6Z" fill="#1a3696" opacity=".5"/>
+<path d="M-4 143Q60 117 154 147T308 173T429 140M150 109Q248 174 351 104" fill="none" stroke="#a0faff" opacity=".36"/>
+<g transform="translate(259 57)"><path d="M25 4V67H-3Q18 46 25 4Z" fill="#fff"/><path d="M29 19Q32 47 54 67H29Z" fill="#bcf2ff"/><path d="M-9 70H61L50 78H2Z" fill="#e8fdff"/><path fill="#ffc590" d="M25 2v9L8 7Z"/></g>
+<path d="M242 43q7 0 10 5 3-6 10-7m-40 15q4-1 8 3 2-5 7-6" stroke="#e8fcff" opacity=".9" fill="none" stroke-width="1.7" stroke-linecap="round"/></svg>`;
+
+const link=(to,contents,cls='')=>`<button type="button" data-action="nav" data-view="${to}" class="${cls}">${contents}</button>`;
+const chip=(type,color)=>`<span class="pk-tile pk-${color}">${icon(type,20)}</span>`;
+function row({to,action='nav',attrs='',shape,tone='blue',label,note='',value=''}) {
+  return `<button type="button" class="pk-row" data-action="${action}" ${to?'data-view="'+to+'"':''} ${attrs}>
+    ${chip(shape,tone)}<span class="pk-rowtext"><b>${label}</b>${note?'<small>'+note+'</small>':''}</span>${value?'<b class="pk-rowvalue">'+value+'</b>':''}${icon('next',16)}</button>`;
+}
+export function morePage(state,ui) {
+  const {esc}=ui;
+  const mode=state.analyst?.mode;
+  const group=(heading,items)=>`<section><h2>${heading}</h2><div class="pk-group">${items.filter(Boolean).map(row).join('')}</div></section>`;
+  return `<div class="pk-more"><h1>More</h1><div class="pk-more-grid"><div>${group('Money',[
+    {to:'activity',shape:'list',label:'Transactions',note:'Search bank activity'},
+    {to:'payday',shape:'calendar',tone:'teal',label:'Payday manager'},
+    {to:'forecast',shape:'trend',tone:'purple',label:'90-day forecast'},
+    {to:'spending',shape:'budget',tone:'amber',label:'Spending',note:'Categories and subscriptions'},
+    {to:'details',shape:'bills',label:'Full cash plan',note:'Reserves, savings and debt'},
+    {to:'autopay',shape:'payment',tone:'purple',label:'Payment practice',note:'Fictional payments only'}
+  ])}</div><div>${group('Preferences',[
+    mode&&{to:'privacy',shape:'lock',tone:'purple',label:'AI privacy',note:esc({remember:'Allow when I ask',ask:'Ask each time',off:'Off'}[mode])},
+    state.planning?.confirmed&&{action:'coach',attrs:'data-tab="about"',shape:'user',label:'About me',note:'Name, tone, income and essentials'},
+    {action:'settings',shape:'settings',label:'Plan settings',note:'Goals, payday and cushion'},
+    {to:'accounts',shape:'bank',tone:'teal',label:'Accounts & security',note:'Bank connections, contact info and sign-in'},
+    {to:'pilot',shape:'review',label:'60-day review'},
+    {to:'credit',shape:'card',tone:'purple',label:'Credit'},
+  ])}${row({action:'signout',label:'Sign out',shape:'signout',tone:'red'})}</div></div></div>`;
+}
+
+export function greeting(now,profile,me) {
+  const zone=profile?.timeZone||'UTC';
+  let hour,day;
+  try {
+    hour=Number(now.toLocaleTimeString('en-US',{timeZone:zone,hour:'2-digit',hourCycle:'h23'}));
+    day=now.toLocaleDateString('en-US',{timeZone:zone,weekday:'long',month:'long',day:'numeric'});
+  } catch { return {day:'Today',title:'Welcome back'}; }
+  const text=hour<12?'Good morning':hour<18?'Good afternoon':'Good evening';
+  return {day,title:text+(me?.nickname?', '+me.nickname:'')};
+}
+
+export function todayPage({state,plan:p,bank,billRows,ready,waiting,canBrief,now=new Date()},ui) {
+  const {esc,usd,when,nav,action}=ui;
+  const me=state.coach?.personal;
+  const {day,title}=greeting(now,state.profile,me);
+  const review=!!(p.paydayReview || p.forecast?.confirmPayday || bank?.payday?.newIds?.length);
+  const credit=!!p.creditHoldReasons?.length;
+  const paycheck=ready?p.paycheck:null;
+  const expected=paycheck?.date||state.profile?.nextPayday;
+  const amount=ready?usd(p.safeToSpendCents):'On hold';
+  const date=ready?'Extras through '+when(p.periodEnd):review?'Review the latest deposit':credit?'Check your credit alerts':waiting?'Waiting for a current balance':'Review the plan before spending';
+  const task=billRows.find(b=>b.status.group==='review');
+  const next=waiting?null:task||billRows.find(b=>b.status.group==='upcoming')||billRows.find(b=>b.status.group==='pending');
+  const whenPaid=expected?when(expected):'Set a date';
+  const cash=paycheck?usd(paycheck.incomeCents):'';
+  const billRow=next?row({action:'bill',attrs:'data-id="'+esc(next.bill.id)+'"',shape:'bills',
+    tone:task?'amber':'blue',label:esc(next.bill.label),note:esc(next.status.label+' · Due '+when(next.bill.dueDate)),value:usd(next.bill.amountCents)}):'';
+  const payRow=row({to:'payday',shape:'calendar',tone:review?'amber':'teal',
+    label:review?'Review payday':'Next paycheck',note:review?'Check recent deposits':(expected?'Expected ':'')+esc(whenPaid),
+    value:cash?'~'+cash:''});
+  const amountSize=amount.length>12?'small':amount.length>8?'medium':'large';
+  const reason=p.issues?.[0];
+  const tip=!ready ?
+    (waiting?'I’ll hold off on a spending estimate until we have a current bank update.':
+      review?'Let’s check the latest deposit before we count another paycheck.':
+      credit?'Let’s review the credit alert before we set a spending limit.':
+      (typeof reason==='string'?reason:reason?.message)||'Let’s check the full plan to see what needs attention.') :
+    task&&['returned','reversed'].includes(task.status.key)?'A payment came back. Open '+task.bill.label+' to check what happened before paying again.':
+    paycheck?.beforePayCents<0?'This one looks tight. Checking could come up '+usd(-paycheck.beforePayCents)+' short before payday. Let’s review what’s due first.':
+    !p.safeToSpendCents?(paycheck?'We’re expecting about '+cash+' on '+whenPaid+', with '+usd(paycheck.billsCents)+' in bills through '+when(paycheck.followingDate)+'. ':'')+'Let’s protect gas and groceries before extras.':
+    task?'Let’s check '+task.bill.label+' before counting on the full amount for extras.':
+    paycheck?.marginCents<0?'Your next paycheck may leave us '+usd(-paycheck.marginCents)+' short of the cushion. Let’s look at the forecast.':
+    paycheck?'We’re expecting about '+cash+' on '+whenPaid+'. I’ll count it when it posts.':
+    next?.status.key==='open'?'Next up is '+next.bill.label+' for '+usd(next.bill.amountCents)+', due '+when(next.bill.dueDate)+'. Want to test a purchase?':
+    next?'Let’s check the status of '+next.bill.label+' before paying again.':
+    'Your spending estimate uses the bills on file. Let’s check for anything missing.';
+  const detail=waiting?'accounts':review?'payday':credit?'credit':'details';
+  return `<div class="pk-today"><div class="pk-greeting"><span>${esc(day)}</span><h1>${esc(title)}</h1></div>
+    <div class="pk-dashboard"><div class="pk-focus">
+    ${link(ready?'budget':detail,`${sunset}<span class="pk-label">Safe to spend</span>
+      <strong class="pk-money pk-${amountSize}">${esc(amount)}</strong>
+      <span class="pk-period">${esc(date)}</span>
+      <span class="pk-cardbase"><b>${ready?'See breakdown':'Take a look'} ${icon('next',14)}</b>
+      <span>${p.observedAt?(waiting?'Last ':'Updated ')+esc(when(p.observedAt,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):'No balance yet'}</span></span>`,'pk-cash')}
+    <section class="pk-prompt">
+      <div class="pk-prompthd">${orb}<h2>Penney</h2>${canBrief?`<button type="button" data-action="analyst" class="pk-brief" aria-haspopup="dialog">${icon('sparkle',16)}AI briefing</button>`:''}</div>
+      <p>${esc(tip)}</p>
+      <form id="ask-penney" class="pk-ask"><input type="text" aria-label="Ask Penney" placeholder="Ask Penney…" maxlength="320" name="question" enterkeyhint="send" autocomplete="off"><button type="submit" aria-label="Ask Penney">${icon('arrow',23)}</button></form>
+      <div class="pk-queries">${(ready?['Can I spend $40?', 'Any bills due?']:['What needs attention?', 'Show my bills']).map(q=>action('ask',q,'pk-query')).join('')}</div>
+    </section></div><div class="pk-upcoming">
+      <div class="pk-section"><h2>Up next</h2>${nav('bills','All bills')}</div>
+      <div class="pk-group">${waiting?row({to:'accounts',shape:'bank',tone:'amber',label:'Check your connection',note:'Pay and bill updates are on hold'}):review?payRow+billRow:billRow+payRow}</div>
+      <div class="pk-footer">${nav('details','Full cash plan')}${action('sync','Check now')}</div>
+    </div></div></div>`;
+}

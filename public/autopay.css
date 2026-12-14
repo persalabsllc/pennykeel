@@ -1,0 +1,58 @@
+.practice-page {
+  width:min(100%, 640px);
+  margin-inline:auto;
+}
+.practice-page header, .practice-page [data-practice], .practice-page .panel {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:14px;
+}
+.practice-page header {margin:0 0 18px;position:static; text-align:left}
+.practice-page [data-practice] {scroll-margin-block-start:100px}
+.practice-page .panel {margin:0;align-content:start}
+.practice-page p, .practice-page small {color:var(--muted);overflow-wrap:anywhere}
+.practice-page small {display:block;line-height:1.4;font-size:.84rem}
+.practice-label {
+  justify-self:start;
+  padding:6px 12px;
+  background:#e0ecff;
+  color:#114fb6;
+  font-size:.8rem;
+  font-weight:700;
+  border-radius:99px;
+}
+.practice-page .practice-balance {
+  background:radial-gradient(120% 120% at 95% 0,#cceaff,transparent 75%),linear-gradient(135deg,#eef3ff,#f4fcff);
+  color:#112e53;
+  box-shadow:0 10px 36px #0067ef12;
+  gap:8px;
+}
+.practice-page .practice-balance small,.practice-page .practice-balance .value-line span {color:#405977}
+.practice-amount {font-size:clamp(2rem,7vw,2.6rem);letter-spacing:-.045em;line-height:1.25}
+.practice-page .practice-warning {color:#a13610}
+.practice-row,.practice-actions {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:10px;
+}
+.practice-list .practice-row {border-top:1px solid var(--line);padding:11px 0}
+.practice-list .practice-row strong {font-size:.9rem;color:#037359}
+.practice-list .practice-row .practice-warning {color:#a13610}
+.practice-page .practice-row h2 {margin:0}
+.practice-actions:empty {display:none}
+.practice-page .btn,.practice-page .smallbtn {border-radius:999px;min-height:46px}
+.practice-page .btn {background:#0063de;color:#fff;box-shadow:0 4px 14px #0067ef25}
+.practice-page .practice-actions > button {flex:auto}
+.practice-page .practice-balance .btn {margin-top:8px}
+.practice-page input,.practice-page select {min-width:0;max-width:100%}
+.practice-page h1,.practice-page h2 {font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-weight:700;letter-spacing:-.033em}
+.practice-page .panel {border-radius:25px}
+.practice-page .form select,.practice-page .form input[type=date] {font-size:16px;border-radius:14px}
+.practice-page .form input[type=checkbox] {width:22px;height:22px;margin:1px 0 0;accent-color:#0063de}
+.practice-page .btn {border-color:transparent}
+.practice-page .practice-balance .practice-warning .value-line span {color:inherit}
+
+.practice-history summary {font-weight:600;font-size:.95rem;color:#105ab3;cursor:pointer;padding:10px 0}
+.practice-history .practice-row {padding:8px 0;font-size:.88rem}

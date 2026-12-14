@@ -1,3 +1,4 @@
+import {processPracticeSchedules} from './autopay.mjs';
 import {refreshCreditMonitors} from './credit.mjs';
 
 const BATCH_SIZE = 8;
@@ -55,6 +56,8 @@ export async function runScheduled(env, options = {}) {
      ORDER BY CASE WHEN json_extract(h.snapshot,'$.reviewUntil') >= ? THEN 0 ELSE 1 END,
               s.next_due_ms, s.member_id LIMIT ?`
   ).bind(clock(), new Date(clock()-86400000).toISOString().slice(0,10), BATCH_SIZE).all();
+  // The practice ledger has its own due dates and never drives a bank review.
+  await processPracticeSchedules(env,new Date(clock()).toISOString()).catch(()=>{});
   const counters = { selected: results.length, completed: 0, skipped: 0, failed: 0 };
   if(pilotFailure) counters.failed++;
   if (!results.length) return counters;

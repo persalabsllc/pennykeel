@@ -30,26 +30,44 @@ The customer can also model skipping one check or all deposits. A purchase or se
 
 ## Personal plan and paycheck preview
 
-Under **Plan → About me**, save each section separately. Profile notes appear as reminders in PennyKeel. Enter amounts in Bills or Essentials for them to affect the budget. The three essentials amounts replace the previous combined living expense for the same number of days. Each preview prorates the existing total and allocates rounding pennies across categories so they add up exactly.
+Under **More → About me**, save each section separately. Profile notes appear as reminders in PennyKeel. Enter amounts in Bills or Essentials for them to affect the budget. The three essentials amounts replace the previous combined living expense for the same number of days. Each preview prorates the existing total and allocates rounding pennies across categories so they add up exactly.
 
 **Income** records an estimate of net pay on one date. Enter the draw, commission and other pay expected that day, optional bounds and the following payday. A manual estimate disables automatic income projections. During a job change or irregular pay, historical checks remain visible, but PennyKeel waits for an estimate. Otherwise a single reliable payroll pattern that agrees with the saved date can supply the estimate. Existing early-pay checks and conservative limits on current funds remain in effect.
 
 The preview starts with current checking after outstanding debits and runs through the following payday’s expenses. It credits the expected check once, after that day’s expenses. The following check is excluded. The alternative scenario delays pay three days and uses the smaller of 75% of expected pay or a user-entered low estimate. No pay is counted if the delay extends beyond the window. A possible deposit match pauses the preview. Changing checking accounts, changing the payday outside Income or confirming new pay clears the estimate. Estimates never add to the current allowance. A date or budget change recalculates what needs protection.
 
-See [the future recurring payment design](scheduled-payments.md) for approval, reservation and confirmation requirements. This release does not submit payments.
+Open **More → Payment practice** to try [scheduled payments](scheduled-payments.md) with fictional payees and a separate practice balance. PennyKeel cannot submit real payments.
+
+## Ask Penney
+
+On **Today**, type a question or open the **Penney** tab. The browser uses the same checking account, bill matches and plan as the other views. Try “Can I spend $40?” followed by “What if pay is late?” or ask about a bill by name. Open the linked bill to inspect its bank evidence. A posted debit does not prove the biller credited the payment.
+
+Penney uses local rules for supported questions. The current conversation stays in the tab and resets when the plan reloads. Use **Full cash plan** for the underlying calculations, **Budget → Payday manager** for income and **More → Transactions** for individual bank entries.
 
 ## AI briefing
 
-PennyKeel calculates the plan in integer cents. On a current plan the invited member can choose **Plan → Review my plan**, select a focus and consent to one request. The briefing explains the plan and suggests an item to check. It cannot change a bill, defer a payment, alter a spending limit or move money. Automatic bank updates, ordinary refreshes, scheduled checks and Plaid previews run without OpenAI.
+The invited member can request an **AI briefing** from **Today** or **Penney** when the plan is current. The briefing explains the plan and suggests an item to check. It cannot edit a bill, change a spending limit or move money.
 
-The server sends OpenAI the selected focus, planning dates, goal, available checking, reserves, living costs, checking cushion, pending debit total, shortfall, remaining spending allowances, suggested savings and a summary of the paycheck stress test. With the expanded one-time consent, the request includes the briefing style and available paycheck scenario totals, including dates, gas, groceries, bills and estimated take-home pay. It excludes nicknames, employers, pay labels, commute details, notes, account identifiers, credentials, individual bills, bill counts, transaction history, credit reports and unsaved forecast experiments. These totals are still sensitive financial information.
+Choose a setting under **More → AI privacy**.
 
-The request uses the Responses API with `store: false`. [OpenAI's data controls](https://developers.openai.com/api/docs/guides/your-data) describe provider retention. PennyKeel keeps the response in the current Plan view only. Leaving the view, reloading or letting the balance expire clears it. The server checks that the same plan is current before sending and after receiving the response. PennyKeel writes the amounts and dates directly from the plan. OpenAI selects a relevant explanation from the facts that apply and suggests one check. The browser lists each bill marked for review once, including any payment in progress on the same row. **Review** opens the existing bill details and bank evidence. If the model times out, the response fails validation or the hourly limit is reached, the page shows a **Plan summary** based on the same current figures. This does not retry the request or change the plan. The server logs the failure category without recording the request, response or financial data.
+| Setting | When OpenAI receives data |
+| --- | --- |
+| Ask each time | The default. Confirm sharing for a single briefing. |
+| Allow when I ask | PennyKeel remembers permission for future briefings you request for this plan. |
+| Off | PennyKeel blocks OpenAI requests. Local questions and forecasts remain available. |
+
+Changing the setting, asking a local question, signing in, refreshing the bank or running a scheduled check never calls OpenAI. The server checks the signed-in member, selected accounts, approved fields, current plan and data freshness for each request. Changing the account selection or reconnecting a bank requires a fresh opt-in. Live review preferences are stored inside the encrypted review. Switch to **Off** to block further requests. A request already sent cannot be withdrawn. If the plan or permission changes while a response is pending, PennyKeel discards it.
+
+The server sends the selected focus, dates, goal, briefing style, checking balance, reserves, living costs, cushion, pending debit total, shortfall, remaining allowances, suggested savings and forecast risk. When available, the paycheck preview adds estimated take-home pay, bills, gas and grocery totals, dates and the smaller late-paycheck scenario. These are sensitive financial figures. The request excludes the conversation, nickname, employers, pay labels, commute, notes, identifiers, credentials, individual bills, bill counts, transaction history, credit reports and unsaved forecast experiments.
+
+The request uses the Responses API with `store: false`. [OpenAI's data controls](https://developers.openai.com/api/docs/guides/your-data) describe provider retention. PennyKeel supplies the figures and dates directly from the plan. OpenAI chooses an explanation from applicable facts and suggests one check. A timeout, invalid response or hourly limit can trigger a local **Plan summary**. This does not retry the request or change the plan. PennyKeel logs the failure category without recording the request, response or financial data.
+
+When expanding the recipient, purpose or shared fields, update the disclosure and increment `sharingPolicy` in `src/analyst.mjs`. This invalidates older permissions. Keep the field checks in `tests/api.test.mjs` aligned with the approved disclosure.
 
 ### Set up on Vercel
 
 1. Use the existing invited account's `PENNYKEEL_LIVE_MEMBER_ID` from [private review setup](private-review.md). This limits paid calls to that member, including when using sample balances. The disposable demo always runs without AI.
 2. Use a dedicated [OpenAI project](https://platform.openai.com/settings/organization/projects) and a key that can create Responses. Review billing controls. Set `OPENAI_API_KEY` as a sensitive Production variable in [PennyKeel settings](https://vercel.com/persa-labs/pennykeel/settings/environment-variables). The default is [gpt-5.4-mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini). An optional `OPENAI_MODEL` override must support strict structured output on the Responses API. Redeploy after changing settings.
-3. On the invited login with a current plan, open **Plan → Review my plan**. Confirm the source and sharing notice before requesting the briefing. Check that the bill decisions and spending allowance stay the same. The server accepts up to six briefing attempts per clock hour. Requests can use API credits even if the response is discarded.
+3. On the invited login with a current plan, open **Today → AI briefing**. Confirm the source and sharing notice before requesting the briefing. Check that the bill decisions and spending allowance stay the same. The server accepts up to six briefing attempts per clock hour. Requests can use API credits even if the response is discarded.
 
 Run `npm test` to exercise the flow with simulated providers. The tests need no project key and never send bank information to OpenAI.

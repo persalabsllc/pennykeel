@@ -20,11 +20,12 @@ The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an e
 
 ## What to try
 
-1. Open a sample household and review the cash that must stay in checking through payday. Change a bill, cushion or payday and recalculate.
-2. Inspect a suggested recurring bill and confirm the payee, due date and amount. Use a fictional bank event to observe a pending debit, a posted payment or a return. Check the monthly bill and activity views after each change.
-3. Open Credit and consent to the fictional monitor. Review the report date, then load a sample update to see a reported delinquency and collection. Verify, dispute or leave a collection for review. Disconnect to remove the sample projection.
-4. For an integration test, configure the Plaid Sandbox secrets and connect test accounts. Select a checking account and approve the planning inputs. Activity loads automatically. The sample and Plaid connections have separate sources.
-5. Open Forecast and compare a typical paycheck with a smaller late check, a missed check or no deposits. Try a purchase and include the suggested set-asides. Tap the chart or move the slider to check each day's math. Changes here are temporary and never initiate payments.
+1. Open a sample household. **Today** shows the spending estimate through payday, the balance timestamp and what needs attention. Open **Full cash plan** to see how PennyKeel calculated the estimate.
+2. Ask **Penney** “Can I spend $40?” and follow up with “What if pay is late?” Try “Did Housing clear?” using a bill from the register. Questions use the current plan in your browser. No API key is needed.
+3. In **Bills**, inspect a suggested recurring bill and confirm the payee, due date and amount. Use a fictional bank event to observe a pending debit, a posted payment or a return. Check the monthly bill and activity views after each change.
+4. Open **More → Credit** and consent to the fictional monitor. Review the report date, then load a sample update to see a reported delinquency and collection. Verify, dispute or leave a collection for review. Disconnect to remove the sample projection.
+5. For an integration test, configure the Plaid Sandbox secrets and connect test accounts under **More → Accounts & security**. Select a checking account and approve the planning inputs. Activity loads automatically. The sample and Plaid connections have separate sources.
+6. Open **Budget → 90-day forecast** and compare a typical paycheck with a smaller late check, a missed check or no deposits. Try a purchase and include the suggested set-asides. Tap the chart or move the slider to check each day's math. Changes here are temporary and never initiate payments.
 
 ## Integrations
 
@@ -34,10 +35,11 @@ The default SQLite database is `data/pennykeel.sqlite`. An upgrade will use an e
 | Alerts | Open the bell for current reminders and cash-flow warnings. Choose categories and quiet hours, preview a generic lock screen message or opt into push during a private review. [Notification roadmap](docs/notification-roadmap.md) covers future SMS, email and native apps. |
 | Bank data | Optional Plaid Sandbox Link, balance reads, transaction sync, pending-to-posted updates, returns, monthly matches and recurring-bill suggestions. See [Plaid setup](docs/plaid.md). |
 | Spending | Review posted spending for the current and two preceding calendar months. Expand a category for the underlying charges and refunds. Subscriptions shows likely monthly services separately from other recurring charges. Estimates never create bills without confirmation. |
-| Payday manager | Open Plan → Payday manager to review likely posted pay by source and confirm the next expected date. During a live review, newly detected pay pauses extras until reviewed. Test one low or median check in Forecast without changing actual funding. |
+| Payday manager | Open **Budget → Payday manager** to review likely posted pay by source and confirm the next expected date. During a live review, newly detected pay pauses extras until reviewed. Test one low or median check in Forecast without changing actual funding. |
 | Planning | Integer-cent reserve checks, payroll pattern detection, a 90-day cash forecast and temporary purchase simulations. See [Planning rules](docs/decision-engine.md). |
+| Payments | **More → Payment practice** simulates recurring mortgage, rent, car and insurance payments with a fictional checking account. It cannot send money or change your household plan. See [Scheduled payments](docs/scheduled-payments.md). |
 | Credit | Fictional opt-in enrollment and reports with periodic refresh, account alerts and revocation. A typed data boundary supports development of the approved bureau integration. See [Credit provider selection and requirements](docs/credit-partner.md). |
-| AI briefing | The invited member can request a one-time explanation of a current plan on the Plan page. Choose today’s priorities, spending room or payday risk. [Setup and privacy](docs/decision-engine.md#ai-briefing) |
+| AI briefing | The invited member can request an OpenAI explanation from **Today** or **Penney**. **More → AI privacy** offers Ask each time (default), Allow when I ask and Off. [Setup and privacy](docs/decision-engine.md#ai-briefing) |
 | Account billing | Optional Stripe test-mode billing infrastructure. See [Test configuration](docs/billing.md). |
 | Deployment | Local SQLite server and a Cloudflare Worker entry point with D1. See [Pilot and deployment](docs/production.md). |
 
@@ -45,7 +47,7 @@ The packaged app has read access only. The private preview uses fictional data u
 
 ## Account security
 
-Personal accounts can save a full name, phone number and US mailing address in Accounts. The fields are optional. The contact profile is separate from the budget, credit-report enrollment and model inputs. Authenticator-app MFA is available in Accounts. Save the one-time recovery codes somewhere you can reach if you lose your authenticator.
+Personal accounts can save a full name, phone number and US mailing address under **More → Accounts & security**. The fields are optional. The contact profile is separate from the budget, credit-report enrollment and model inputs. Choose **Manage security** to enable two-step sign-in with an authenticator app. Save the one-time recovery codes somewhere you can reach if you lose your authenticator.
 
 Set `PENNYKEEL_IDENTITY_KEY` as a server secret to enable encrypted account settings. Use 32 cryptographically random bytes, encoded as unpadded base64url. Keep this value stable across restarts and releases.
 

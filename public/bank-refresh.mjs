@@ -19,6 +19,17 @@ export function bankLifetime(plan, feed) {
   return Math.min(balance, remaining(feed.asOf), provider);
 }
 
+// The plan and feed arrive in separate requests. They must refer to the same
+// account and bank update, even if another tab is refreshing the workspace.
+export function bankAligned(plan,feed,selection) {
+  return !!(selection?.primaryAccountId && feed?.connected && !plan?.previewOnly &&
+    selection.source===plan?.source && feed.source===selection.source &&
+    feed.payday?.accountId===selection.primaryAccountId &&
+    (feed.asOf??null)===(plan?.transactionsSyncedAt??null) &&
+    (feed.providerUpdatedAt??null)===(plan?.providerUpdatedAt??null) &&
+    bankLifetime(plan,feed)>0);
+}
+
 export function canUpdate(state, pilot) {
   const p = state?.planning;
   if (!p?.confirmed || !p.primaryAccountId || pilot?.disconnectPending) return false;

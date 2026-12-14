@@ -700,6 +700,46 @@ test('live briefing shares only plan totals on request and discards a result if 
   assert.deepEqual(bank.calls,[]);
 });
 
+test('private review seals its AI choice, suppresses replies after revocation and allows revoking during a hold',async t=>{
+  const {env,ok,request,enroll,snapshot}=await fixture(t);
+  await enroll();
+  await ok('pilot/start',start);
+  env.OPENAI_API_KEY='fixture-only';
+  const headers={'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID};
+  const save=(mode,scope)=>request('analyst/privacy',{mode,scope},headers);
+  const initial=await ok('state');
+  const {status,data:{analyst}}=await save('remember',initial.analyst.scope);
+  assert.equal(status,200);
+  assert.equal(analyst.mode,'remember');
+  assert.equal((await snapshot()).analystPrivacy,undefined);
+  assert.deepEqual((await ok('state')).analyst,analyst);
+  const ask=()=>request('analyst',{source:'live',focus:'today',snapshot:analyst.snapshot,
+    useRemembered:true,includePreview:true,allowPlanSummary:true},headers);
+  env.FETCH=t.mock.fn(async()=>{
+    const revocation=await save('off',analyst.scope);
+    assert.equal(revocation.status,200);
+    return Response.json({status:'completed',output:[{type:'message',role:'assistant',
+      content:[{type:'output_text',text:JSON.stringify({summary:'incomeTiming',watch:'Check the deposit.'})}]}]});
+  });
+  assert.equal((await ask()).status,409);
+  assert.equal((await ask()).status,409);
+  const off=(await ok('state')).analyst;
+  assert.equal(off.mode,'off');
+  assert.equal((await save('remember',off.scope)).status,200);
+  t.mock.timers.tick(16*60000);
+  const stale=(await ok('state')).analyst;
+  assert.equal(stale.status,'hold');
+  assert.equal(stale.mode,'remember');
+  assert.equal((await save('off',stale.scope)).status,200);
+  assert.equal((await save('remember',(await ok('state')).analyst.scope)).status,409);
+  env.OPENAI_API_KEY='';
+  const disabled=(await ok('state')).analyst;
+  assert.equal(disabled.status,'unconfigured');
+  assert.equal(disabled.mode,'off');
+  assert.equal((await save('ask',disabled.scope)).status,200);
+  assert.equal(env.FETCH.mock.callCount(),1);
+});
+
 test('live matching protects pending bills, recognizes posting and pauses spending on stale reads',async t=>{
   const {env,ok,denied,bank,enroll,snapshot}=await fixture(t);
   const [code]=await enroll();
