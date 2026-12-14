@@ -60,6 +60,35 @@ test('standalone day replies use the pending month, with strict limits on inferr
   assert.deepEqual(follow('Feb 2'),{date:'2027-02-02',text:''});
 });
 
+test('conversational date answers and corrections carry the selected month across New Year',()=>{
+  const {month}=parse('Next month, will I be able to afford an $800 aquarium?');
+  const follow=q=>parsePurchaseDate(q,'2026-12-13',month);
+  for(const q of ['I was thinking around the 15th','I was thinking around the 15','Maybe the 15th?',
+    'Around the fifteenth','How about the 15th instead?', 'Actually, on the 15th please!'])
+    assert.deepEqual(follow(q),{date:'2027-01-15',text:''},q);
+  assert.equal(follow('No, I meant the 16th').date,'2027-01-16');
+  assert.equal(follow('Actually the twenty-first').date,'2027-01-21');
+  assert.equal(follow('Change that to February 12th').date,'2027-02-12');
+  assert.deepEqual(parse('Can I buy an $800 aquarium on the 15th next month?'),
+    {date:'2027-01-15',text:'Can I buy an $800 aquarium?'});
+  assert.deepEqual(follow('By the 15th I should have an additional 6500 in income deposits'),
+    {date:'2027-01-15',text:'I should have an additional 6500 in income deposits'});
+  assert.deepEqual(follow('By January 15th I should have an additional 6500 in income deposits'),
+    {date:'2027-01-15',text:'I should have an additional 6500 in income deposits'});
+  assert.deepEqual(follow('January 15 and 6,500 in deposits'),{date:'2027-01-15',text:'and 6,500 in deposits'});
+  assert.deepEqual(follow('I expect $1,240.50 on the 15th'),{date:'2027-01-15',text:'I expect $1,240.50'});
+});
+
+test('day clarification avoids ambiguous ranges, conflicting months and bare prices',()=>{
+  const follow=q=>parsePurchaseDate(q,'2026-12-13','2027-01');
+  for(const q of ['the 15th or the 16th','15th-20','between the 14th and 17','15 to 18th',
+    'Jan 15th or the 16th','January 15 or the 16','around the 32nd','January 15th or February 15th'])
+    assert.ok(follow(q)?.error,q);
+  for(const q of ['I was thinking around 15','about $15','I meant 15.50','6500','I expect 6500 in deposits',
+    'I was thinking $15 instead','about 15 dollars','the $15 one'])assert.equal(follow(q),null,q);
+  assert.deepEqual(parse('Can I spend 15 next month?'),{month:'2027-01',text:'Can I spend 15?'});
+});
+
 test('ambiguous, invalid and explicitly past dates require a clarification',()=>{
   for(const when of ['Jan 0','Feb 30','Feb 29, 2027','02/29/27','13/15','2027-02-30','01/15/7',
     'January 15 to 18','Jan 15th or 16th','01/15 or 1/20','on the 15th','tomorrow or January',

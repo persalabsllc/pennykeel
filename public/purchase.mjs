@@ -35,7 +35,7 @@ function request(text,context,view='forecast',cta='Open forecast'){
 // Check the low after the proposed purchase separately from a cash gap
 // it couldn't have caused. The chart and the chat use the same daily math.
 function project(p,context) {
-  const f=p.forecast,{amount,date,item,testPay}=context;
+  const f=p.forecast,{amount,date,item,testPay,testPayDate}=context;
   const index=f.days.findIndex(d=>d.date===date);
   const last=f.days.at(-1).date;
   if(index<0)return request('My forecast runs through '+day(last)+'. Which date in that window should I check?',{amount,item});
@@ -46,13 +46,13 @@ function project(p,context) {
   const deposit=testPay?{amountCents:testPay,cadence:'once'}:pay;
   const label=usd(amount)+' '+(item||'purchase');
   const title='For the '+label+' on '+day(date);
-  const options={scenario,purchaseCents:amount,purchaseDate:date};
+  const options={scenario,purchaseCents:amount,purchaseDate:date,testPayDate};
   const {result:{series}}=forecastScenario(f,deposit,options);
   const target=series[index];
   const following=series.slice(index+1).find(d=>d.payCents);
   // Cover at least the days up to the next deposit, or a clearly stated
   // window if the plan has no further income. Don't invent another check.
-  const boundary=following?.date || (p.paycheck?.followingDate>date?p.paycheck.followingDate:
+  const boundary=!testPayDate && following?.date || (!testPayDate && p.paycheck?.followingDate>date?p.paycheck.followingDate:
     [endOfMonth(date),add(date,14)].sort().at(-1));
   const through=boundary>last?last:boundary;
   const window=series.slice(index).filter(d=>d.date<=through);
@@ -65,14 +65,30 @@ function project(p,context) {
   const over=date<=p.periodEnd && amount>p.safeToSpendCents;
   const missing=!over && !hasPay && !['none','missed'].includes(scenario) && f.nextPayday<=through;
   const ctx={...context,scenario,awaitingPay:missing};
-  const button={view:'forecast',cta:'See this forecast',projection:{amount,date,scenario,testPay},context:ctx};
+  const button={view:'forecast',cta:'See this forecast',projection:{amount,date,scenario,testPay,testPayDate},context:ctx};
   const notes=earlier?' Checking could dip below your cushion on '+day(earlier.date)+', even before the purchase.':'';
   if(missing) {
     const question='How much do you expect to take home on '+day(f.nextPayday)+'?';
-    const need=gap>0?'Without another deposit, we’d need '+usd(gap)+' more to cover it, bills, essentials and your cushion through '+day(through)+'.':
-      'Even with no deposits, the projection stays '+usd(-gap)+' above your cushion from then through '+day(through)+'.';
-    const intro=context.repeated?'I’m still looking at the '+label+' on '+day(date)+'.':title+', the missing piece is your next check.';
-    return {...button,text:intro+' '+question+(context.repeated?' A rough estimate works.':gap<=0 && earlier?notes:' '+need),editPay:true,next:['noPay']};
+    const intro=context.repeated?'I’m still looking at the '+label+' on '+day(date)+'.':'Let’s check the '+label+' for '+day(date)+'.';
+    const prompt=context.repeated?' A rough estimate works.':date>f.nextPayday?' You can also give me the total deposits you expect by '+day(date)+'.':'';
+    return {...button,text:intro+' '+question+prompt,editPay:true,next:['noPay']};
+  }
+  // A total "by" a date doesn't tell us when each paycheck clears. Compare
+  // the end balances separately from the low before that money arrives.
+  if(testPayDate && scenario==='expected') {
+    const end=window.at(-1), margin=end.closingCents-f.cushionCents;
+    const assumed='I’m counting '+usd(testPay)+' in total deposits by '+day(testPayDate)+'.';
+    const reason=margin<0?'By '+day(through)+', you’d be '+usd(-margin)+' below your cushion after bills and essentials.':
+      'You’d finish '+day(through)+' '+(margin?usd(margin)+' above':'right at')+' your cushion after bills and essentials.';
+    const timingRisk=earlier || gap>0;
+    const verdict=over || margin<0 || testPayDate>date && timingRisk?'I’d wait on the '+label+'.':
+      timingRisk?'The '+label+' could work once the deposits clear.':'The '+label+' fits this estimate.';
+    const caution=over?' It’s over your current spending limit through '+day(p.periodEnd)+'.':
+      margin<0 && -margin>amount?' Even without the '+(item||'purchase')+', that gap would be '+usd(-margin-amount)+'.':
+      timingRisk?' The exact deposit dates matter because bills can hit first.':'';
+    return {...button,text:verdict+' '+assumed+' '+reason+caution,
+      parts:[['Purchase · '+day(date),-amount],['Checking · '+day(date)+' close',target.closingCents],['Cushion',f.cushionCents]],
+      next:['math','late','noPay']};
   }
   const basis=beforePay.length?
     (scenario==='stress'?'With the first check late and smaller, I’m counting ':scenario==='missed'?'Skipping the next check, I’m counting ':testPay?'I tested ':'I’m counting ')+usd(income)+
@@ -86,7 +102,7 @@ function project(p,context) {
   const timing=target.payCents?' I put the purchase before that day’s deposit.':'';
   const bills=p.actions?.some(a=>a.decision==='verify')?' Some bills are still estimates.':'';
   const caveat=boundary>last?' That’s the end of my forecast.':'';
-  return {...button,text:title+', '+result+' '+basis+timing+notes+bills+caveat,editPay:!!testPay,
+  return {...button,text:title+', '+result+' '+basis+timing+notes+bills+caveat,editPay:!!testPay && !testPayDate,
     parts:[['Lowest balance · '+day(low.date),low.lowCents],['Cushion',f.cushionCents]],
     next:hasPay?[scenario==='expected'?'late':'onTime','noPay','math']:['math']};
 }
@@ -106,26 +122,49 @@ export function datedPurchase(raw,p,prior={},intent='') {
   const timingQuery=noIncome || missingCheck || wantsMath || intent==='late' ||
     /\b(?:what if|what about|how about|instead|on time|late|smaller|delayed)\b/.test(q);
   const paid=/\b(?:i spent|did i spend|have i spent|i paid|did i pay|have i paid)\b/.test(q);
-  if(paid || (!buying && !follow && intent!=='purchase'))return null;
-  const parsed=parsePurchaseDate(raw,today,prior.month||(!prior.awaitingPay || /(?:st|nd|rd|th)\b/i.test(raw)?prior.date?.slice(0,7):undefined));
+  const priceHint=['purchase','purchase_amount','purchase_date'].includes(intent);
+  if(paid || (!buying && !follow && !priceHint))return null;
+  const pending=prior.month || (!prior.awaitingPay || /\d(?:st|nd|rd|th)\b/i.test(raw)?prior.date?.slice(0,7):undefined);
+  const parsed=parsePurchaseDate(raw,today,pending);
   const normalized=parsed?.text??raw;
   const hasNumber=/\d/.test(normalized);
   const n=purchaseAmount(normalized.replace(/take-home/ig,'take home'));
   if(!n && /\b(how much|what) (?:can|could|do|should) (?:i|we) (?:afford|spend)\b/.test(q) &&
      (!parsed || parsed.date===today || parsed.month===today.slice(0,7)))return null;
-  const explicitPay=/\b(?:my pay|our pay|pay is|paycheck|take[ -]home|deposit|net pay|my check|get paid|i make|payroll)\b/.test(q);
-  const payInput=timing && !buying && n && !/\b(?:bill|rent|mortgage|posted|did|spent)\b/.test(q) &&
-    (explicitPay || prior.awaitingPay && !/\b(instead|what about|how about)\b/.test(q) &&
-      (/^(?:about |around |roughly |maybe |approximately |probably |i think )?\$?\s*[\d,.]+[.!?]?$/i.test(normalized.trim()) ||
-       /\b(expect|check|net|paid|make)\b/.test(q)));
-  if(payInput && !parsed?.error && (!parsed || parsed.date===f.nextPayday) && !p.paycheckHold && !initialPay(p,f).early)
-    return project(p,{...prior,testPay:n,scenario:'expected'});
-  if(payInput && parsed)
-    return request('The next payday in your plan is '+day(f.nextPayday)+'. Let’s check the date before testing that deposit.',prior,'payday','Check payday');
+  // Resolve what the number describes before applying a price or date edit.
+  // An income date is independent of the purchase date, even when they match.
+  const incomeWords=/\b(?:income|my pay|our pay|pay is|paychecks?|take[ -]home|deposits?|net pay|my checks?|get paid|i make|payroll|salary|commission|coming in|comes in|earnings|bring home|i(?:’|'| wi)ll receive)\b/.test(q);
+  const sameItem=!!prior.item && q.includes(prior.item.toLowerCase());
+  const expenseWords=/\b(?:price|costs?|cheaper|expensive|purchase|budget for|spend|buy)\b/.test(q) || sameItem;
+  const answerToPay=prior.awaitingPay && !/\b(instead|what about|how about)\b/.test(q) &&
+    (/^(?:(?:about|around|roughly|maybe|approximately|probably|i think|it[’']ll be|i should get)\s+)*\$?\s*[\d,.]+[.!?]?$/i.test(normalized.trim()) ||
+      /\b(expect|check|net|paid|make)\b/.test(q));
+  const payInput=prior.amount && (prior.date || prior.month) && hasNumber && (!buying || /\b(?:with|if)\b/.test(q) && incomeWords) &&
+    (incomeWords || !expenseWords && (intent==='income_estimate' || answerToPay));
+  if(timing && hasNumber && !incomeWords && !expenseWords && /\b(?:have|balance|in checking|in the bank)\b/.test(q))
+    return request('Is that how much you expect in new deposits, or your total checking balance? I only need new deposits for this estimate.',prior);
+  if(payInput) {
+    if(/\b(?:posted|did|spent|got paid|already received|already in checking)\b/.test(q))
+      return request('Let’s check whether that money is already in checking before counting it again.',prior,'payday','Check deposits');
+    if(parsed?.error || parsed?.month || parsed?.date && !f.days.some(d=>d.date===parsed.date))
+      return request('I’m keeping the price at '+usd(prior.amount)+'. What amount do you expect, and by which day within the forecast?',prior);
+    if(!n || /\b(?:bill|rent|mortgage|down payment)\b/.test(q))
+      return request('I’m keeping the price at '+usd(prior.amount)+'. How much new income do you expect in total, and by what date?',prior);
+    const total=/\b(?:by|through|before|between|deposits|paychecks|total|combined|altogether|in all)\b/.test(q);
+    const next=/\b(?:next (?:paycheck|check|payday)|pay on|on payday)\b/.test(q);
+    const testPayDate=parsed?.date?
+      (total || parsed.date!==f.nextPayday?parsed.date:undefined):
+      next?undefined:prior.testPayDate || (total?prior.date:undefined);
+    if(total && !testPayDate)
+      return request('By what date do you expect that total? Include the amount and day together.',prior);
+    const updated={...prior,testPay:n,testPayDate,scenario:'expected'};
+    if(!prior.date)return request('I’ll test '+usd(n)+' in deposits. Which day in '+month(prior.month)+' should I check for the '+usd(prior.amount)+' purchase?',updated);
+    return project(p,updated);
+  }
   const continuation=!!follow && !buying &&
-    (parsed || timingQuery || /^\$[\d,.]+[?!.]?$/.test(q)) &&
+    (parsed || timingQuery || expenseWords || /^\$[\d,.]+[?!.]?$/.test(q)) &&
     !/\b(?:bills?|rent|mortgage|transactions|spent|paid|subscriptions|dining|gas|groceries)\b/.test(q);
-  if(!buying && !continuation && intent!=='purchase')return null;
+  if(!buying && !continuation && !priceHint)return null;
   if(!parsed && !prior.date && !prior.month) {
     if(buying && /\b(?:after|before|next|later|in a few|when i get paid|on payday|christmas|birthday|soon|weekend)\b/.test(q) && n)
       return request('What date should I check for that '+usd(n)+' purchase?',{amount:n,item:itemLabel(normalized)});
@@ -136,9 +175,9 @@ export function datedPurchase(raw,p,prior={},intent='') {
     const amount=price?.length===1?purchaseAmount(price[0]):prior.amount;
     const period=/\b(?:mid|early|late)[ -]+([a-z]+)/i.exec(raw);
     const month=period?parsePurchaseDate(period[1],today)?.month:undefined;
-    return request(parsed.error,{amount,month,item:itemLabel(raw)||prior.item});
+    return request(parsed.error,{...prior,amount,month:month||prior.month,item:itemLabel(raw)||prior.item});
   }
-  const newQuestion=buying && !/\b(it|that|instead|still|meant|actually|what if|how about|what about)\b/.test(q);
+  const newQuestion=buying && !sameItem && !/\b(it|that|instead|still|meant|actually|what if|how about|what about)\b/.test(q);
   if(!parsed && newQuestion && hasNumber)return null;
   if(parsed?.date===today && n && /\b(?:today|tonight)\b/.test(q))return null;
 
@@ -156,14 +195,14 @@ export function datedPurchase(raw,p,prior={},intent='') {
   if(!date && selected) {
     if(selected>f.days.at(-1).date.slice(0,7))
       return request('My forecast runs through '+day(f.days.at(-1).date)+'. What earlier date should I check?',{amount,item});
-    return request('Which day in '+month(selected)+' are you thinking for the '+usd(amount)+' '+(item||'purchase')+'? Payday timing can change the answer.',{amount,item,month:selected});
+    return request('Which day in '+month(selected)+' are you thinking for the '+usd(amount)+' '+(item||'purchase')+'?',{amount,item,month:selected});
   }
   if(!date)return null;
   if(timing && wantsMath && !parsed && !hasNumber && !noIncome && !missingCheck && !/\b(?:late|smaller|delayed)\b/.test(q)) {
     const priorResult=project(p,prior);
     if(!priorResult.projection)return priorResult;
     const pay=prior.testPay?{amountCents:prior.testPay,cadence:'once'}:initialPay(p,f);
-    const {result}=forecastScenario(f,pay,{scenario:prior.scenario,purchaseCents:amount,purchaseDate:date});
+    const {result}=forecastScenario(f,pay,{scenario:prior.scenario,purchaseCents:amount,purchaseDate:date,testPayDate:prior.testPayDate});
     const rows=result.series.filter(d=>d.date<=date);
     const sum=k=>rows.reduce((s,d)=>s+d[k],0);
     return {...priorResult,text:'After the '+usd(amount)+' purchase, I’d expect '+usd(rows.at(-1).closingCents)+' in checking at the end of '+day(date)+'.'+
@@ -173,6 +212,7 @@ export function datedPurchase(raw,p,prior={},intent='') {
   const scenario=noIncome?'none':missingCheck?'missed':
     /\b(late|smaller|delayed)\b/.test(q) || intent==='late'?'stress':/\bon time\b/.test(q)?'expected':
     !newQuestion&&prior.scenario||'expected';
-  return project(p,{amount,date,item,scenario,testPay:newQuestion && (amount!==prior.amount || item!==prior.item)?undefined:prior.testPay,
+  const keepEstimate=!newQuestion || amount===prior.amount && item===prior.item;
+  return project(p,{amount,date,item,scenario,testPay:keepEstimate?prior.testPay:undefined,testPayDate:keepEstimate?prior.testPayDate:undefined,
     repeated:prior.date===date && prior.amount===amount && prior.awaitingPay});
 }

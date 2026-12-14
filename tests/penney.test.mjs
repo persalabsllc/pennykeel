@@ -80,7 +80,7 @@ test('expired data, account changes, missing setup and plan holds do not reuse a
     askPenney('Can I spend $40?',c);
     assert.match(penneyPage(c),/\$44\.00/);
     change(c);
-    assert.doesNotMatch(penneyPage(c),/\$44\.00|OpenAI briefing|Can I spend \$40/,String(change));
+    assert.doesNotMatch(penneyPage(c),/\$44\.00|My briefing|Can I spend \$40/,String(change));
     assert.doesNotMatch(askPenney('Can I spend $40?',c).text,/\$/,String(change));
   }
 });
@@ -201,7 +201,8 @@ test('chat sharing is opt-in, excludes local questions, limits context, and fall
   await submitQuestion('Any bills due?',()=>c,false);
   assert.equal(runs.length,0);
   const first=await ask('Thinking of a $500 tank on January 21st');
-  assert.match(first.text,/Let’s check that tank.*Jan 21/);
+  assert.match(first.text,/\$500.00 tank.*Jan 21/);
+  assert.doesNotMatch(first.text,/Let’s check that tank/);
   assert.deepEqual(runs[0].history,[]);
   await ask('What about $700 instead?');
   await ask('Actually $800 instead');
@@ -210,7 +211,8 @@ test('chat sharing is opt-in, excludes local questions, limits context, and fall
   c.askAI=async()=>{throw Error('Network');};
   const fallback=await ask('Can I buy something for $300 Jan 10th?');
   assert.match(fallback.text,/Jan 10/);
-  assert.match(fallback.note,/Local answer/);
+  assert.equal(fallback.note,undefined);
+  assert.doesNotMatch(penneyPage(c),/OpenAI|Local answer|unavailable/i);
   c.askAI=async()=>{throw Error('No calls allowed');};
   c.waiting=true;
   assert.match((await ask('Can I spend $100?')).text,/refresh/);
@@ -261,4 +263,64 @@ test('the budget question distinguishes expected money from funded extras',()=>{
   assert.match(answer.text,/no room for extras.*\$3,000.00.*Dec 15.*\$320.00 above.*Dec 30.*Dec 14/);
   assert.equal(answer.parts[1][1],0);
   assert.equal(answerPenney('Can I swing an $800 tank on Jan 15?',c).projection.amount,80000);
+});
+
+test('an aquarium, approximate day and income total remain distinct through uncertainty and failed requests',async()=>{
+  for(const mode of ['local','model','error','wrong intent']) {
+    const c=winter();
+    const before=structuredClone(c.plan);
+    c.state.analyst={snapshot:'snap',chatEnabled:true};
+    if(mode!=='local') c.askAI=async q=>{
+      if(mode==='error')throw Object.assign(Error('timeout'),{status:503});
+      return {intent:mode==='wrong intent'?'purchase_amount':q.includes('income')?'income_estimate':q.includes('aquarium')?'purchase':'purchase_date',
+        message:'Ah, you mean the aquarium.',snapshot:'snap'};
+    };
+    const ask=q=>submitQuestion(q,()=>c);
+    const start=await ask('Next month, will I be able to afford an $800 aquarium?');
+    assert.match(start.text,/Which day in January.*\$800\.00 aquarium/);
+    const when=await ask('I was thinking around the 15th');
+    assert.equal(when.projection.date,'2027-01-15',mode);
+    assert.equal(when.projection.amount,80000);
+    assert.match(when.text,/take home/);
+    assert.doesNotMatch(when.text,/without another deposit/i);
+    assert.equal((await ask('January 15')).projection.date,'2027-01-15');
+    const pay=await ask('By january 15th i should have an additional 6500 in income deposits');
+    assert.deepEqual(pay.projection,{amount:80000,date:'2027-01-15',testPay:650000,testPayDate:'2027-01-15',scenario:'expected'});
+    assert.match(pay.text,/\$800\.00 aquarium.*\$6,500\.00 in total deposits by Jan 15/);
+    assert.doesNotMatch(pay.text,/\$6,500\.00 aquarium|Dec 15/);
+    assert.equal(pay.editPay,undefined);
+    assert.equal(pay.parts[1][1],70000+650000-200000-34000-80000);
+    const html=penneyPage(c);
+    assert.doesNotMatch(html,/OpenAI|Local answer|unavailable|Review pay estimate|Ah, you mean/);
+    assert.match(html,/data-test-pay="650000" data-test-pay-date="2027-01-15"/);
+    const math=await ask('What would I have left?');
+    assert.equal(math.parts.at(-1)[1],pay.parts[1][1]);
+    assert.equal(math.parts[1][1],650000);
+    const price=await ask('What about $600 instead?');
+    assert.equal(price.projection.amount,60000);
+    assert.equal(price.projection.testPay,650000);
+    assert.equal(price.projection.testPayDate,'2027-01-15');
+    assert.equal((await ask('What if there are no deposits?')).projection.scenario,'none');
+    assert.deepEqual(c.plan,before);
+  }
+});
+test('income totals replace other forecasts, never overwrite prices or change today’s plan',()=>{
+  const c=winter();
+  const ask=q=>askPenney(q,c);
+  c.plan.paycheck={source:'manual',date:'2026-12-15',followingDate:'2026-12-31',incomeCents:540000};
+  const before=structuredClone(c.plan);
+  ask('Can I get an $800 aquarium Jan 15?');
+  const pay=ask('I’m expecting $3,000 in deposits by January 12th');
+  assert.equal(pay.projection.testPayDate,'2027-01-12');
+  assert.equal(pay.projection.date,'2027-01-15');
+  assert.equal(pay.parts[1][1],70000+300000-200000-34000-80000);
+  assert.match(pay.text,/wait on the \$800.00 aquarium.*\$3,000.00.*Jan 12.*Jan 31.*\$2,100.00 below/);
+  assert.equal(ask('What if my income is $4,000 instead?').projection.testPayDate,'2027-01-12');
+  assert.equal(ask('The aquarium costs $700').projection.amount,70000);
+  for(const bad of ['I expect $4000 and $2000 in deposits by January 15','I should have 6500 income by February 31', 'I expect 6500 in deposits by April 1']){
+    const answer=ask(bad);
+    assert.equal(answer.context.amount,70000);
+    assert.equal(answer.projection,undefined);
+  }
+  assert.deepEqual(c.plan,before);
 });

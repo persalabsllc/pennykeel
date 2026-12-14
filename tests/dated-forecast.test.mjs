@@ -99,3 +99,67 @@ test('earlier cushion gaps are separate, and invalid handoffs cannot charge toda
   for(const hold of [{paydayReview:true},{paycheckHold:'Check deposits'},{previewOnly:true,previewForecast:p.forecast}])
     assert.equal(applyPurchase(render({...p,...hold}).root,{amount,date,testPay:200000}),false);
 });
+
+test('a single total by January 15 replaces all checks and is counted after the purchase that day',()=>{
+  const {forecast}=sample();
+  const before=structuredClone(forecast);
+  const pay={amountCents:650000,cadence:'weekly',manual:{incomeCents:650000,stressIncomeCents:100000,stressDate:'2026-12-18'}};
+  const run=(scenario,testPayDate=date)=>forecastScenario(forecast,pay,{scenario,testPayDate,purchaseDate:date,purchaseCents:amount});
+  const expected=run('expected').result;
+  const purchase=expected.series.find(d=>d.date===date);
+  assert.equal(purchase.purchaseCents,80000);
+  assert.equal(purchase.lowCents,20000);
+  assert.equal(purchase.closingCents,670000);
+  assert.equal(expected.closingCents,670000);
+  assert.deepEqual(expected.series.filter(d=>d.payCents).map(d=>d.date),[date]);
+  assert.equal(run('expected','2027-01-14').result.low.lowCents,100000);
+  assert.equal(run('stress').useLow,false);
+  const stressed=run('stress').result;
+  assert.equal(stressed.series.find(d=>d.payCents).date,'2027-01-18');
+  assert.equal(stressed.closingCents,507500);
+  for(const mode of ['missed','none']) assert.equal(run(mode).result.closingCents,20000);
+  for(const bad of ['','2026-12-12','2027-03-13','2027-02-30',null]) assert.throws(()=>run('expected',bad),RangeError);
+  assert.deepEqual(forecast,before);
+});
+
+test('a dated income test explains the posting assumption, supports edits, and restores the planned schedule',()=>{
+  const p=sample();
+  p.forecast.pattern={cadence:'weekly',amountCents:125000,lastDate:'2026-12-08',count:5};
+  const before=structuredClone(p);
+  const {root,q}=render(p);
+  const input={amount,date,testPay:650000,testPayDate:date};
+  for(const bad of [{testPay:undefined},{testPayDate:null},{testPayDate:'2027-02-30'},{testPayDate:'2027-04-01'}])
+    assert.equal(applyPurchase(root,{...input,...bad}),false);
+  assert.equal(captureForecast(root),null);
+  assert.equal(applyPurchase(root,input),true);
+  assert.equal(q('[data-pay-date]').value,date);
+  assert.equal(q('[data-pay-date]').disabled,false);
+  assert.equal(q('[data-pay]').value,'6500.00');
+  assert.equal(q('[data-frequency]').disabled,true);
+  assert.equal(q('[data-planned-payday]').hidden,true);
+  assert.match(q('[data-caption]').textContent,/USD650000 once on 2027-01-15, after expenses.*USD80000 on 2027-01-15/);
+  assert.match(q('[data-detail]').innerHTML,/Test purchase −USD80000.*Before payroll USD20000.*Total estimated income \+USD650000.*Projected close USD670000/);
+  q('[data-pay-date]').value='';
+  q('[data-pay-date]').oninput();
+  assert.match(q('[data-check]').textContent,/Choose an income date/);
+  q('[data-pay-date]').value='2027-01-14';
+  q('[data-pay-date]').oninput();
+  assert.match(q('[data-caption]').textContent,/USD650000 once on 2027-01-14/);
+  const next=render(p);
+  restoreForecast(next.root,captureForecast(root));
+  assert.equal(next.q('[data-pay-date]').value,'2027-01-14');
+  assert.equal(next.q('[data-frequency]').disabled,true);
+  next.q('[data-reset]').onclick();
+  assert.equal(next.q('[data-pay-date]').disabled,true);
+  assert.equal(next.q('[data-frequency]').disabled,false);
+  assert.equal(next.q('[data-frequency]').value,'weekly');
+  assert.equal(next.q('[data-pay]').value,'1250.00');
+  assert.match(next.q('[data-caption]').textContent,/USD125000 on 2026-12-15/);
+  // A new bank observation may already contain some of the projected pay.
+  const refreshed=render({...p,observedAt:'2026-12-13T14:00:00Z'});
+  restoreForecast(refreshed.root,captureForecast(root));
+  assert.equal(refreshed.q('[data-pay-date]').disabled,true);
+  assert.equal(refreshed.q('[data-purchase]').value,'800.00');
+  assert.doesNotMatch(refreshed.q('[data-caption]').textContent,/USD650000/);
+  assert.deepEqual(p,before);
+});

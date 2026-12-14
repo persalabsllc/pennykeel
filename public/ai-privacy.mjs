@@ -40,11 +40,11 @@ export function analystForm(analyst,source,label,topics,ui){
   return `<form class="form" id="analyst" data-source="${esc(source)}" data-scope="${esc(analyst.scope)}" data-snapshot="${esc(analyst.snapshot)}">
     <label>Briefing focus<select name="focus">${entries(topics,'today')}</select></label>
     ${remembered?
-      `<small class="muted">${esc(label)} · OpenAI sharing on request</small>`:
+      `<small class="muted">${esc(label)} · Sharing on request</small>`:
       `<div><h3>${esc(label)}</h3>${disclosure()}</div>`}
     ${err}
     ${remembered?'':`<label class="check pk-remember"><input type="checkbox" name="remember"><span>Allow when I ask<small>Skip this prompt for future briefings on this plan.</small></span></label>`}
-    <button type="submit" class="btn">${remembered?'Get AI briefing':'Share once & get briefing'}</button>
+    <button type="submit" class="btn">${remembered?'Get my briefing':'Share once & get briefing'}</button>
     ${action('privacy','Manage AI privacy','quiet')}
     </form>`;
 }

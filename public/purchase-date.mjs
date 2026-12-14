@@ -7,11 +7,39 @@ const terms=/\b(?:day after tomorrow|tomorrow|today|tonight|(?:this|next) month|
 const invalid=()=>({error:'Which purchase date should I use? Please give one month and day, like January 15.'});
 const iso=(y,m,d)=>new Date(Date.UTC(y,m-1,d)).toISOString().slice(0,10);
 const pad=n=>String(n).padStart(2,'0');
+const ordinals='first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth'.split(' ');
+ordinals.push(...ordinals.slice(0,9).map(word=>'twenty '+word),'thirtieth','thirty first');
+const rangeAfter=/^\s*(?:[-–—/]|or|to|through|and)\s*(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\b(?![.,]\d)/i;
+
+// An ordinal can sit inside a sentence. Remove only the calendar phrase, so
+// a price or deposit in the same message is still available to the caller.
+function dayInMonth(raw,period,today,allowBare) {
+  const words=raw.toLowerCase().trim()
+    .replace(/^(?:(?:i was thinking|i meant|how about|what about|actually|no|maybe|probably|let['’]s try|on|by|around|about|the)[,\s]+)+/,'')
+    .replace(/(?:\s+(?:instead|please|would work|works|sounds good))?[.!?]*$/,'').replaceAll('-',' ');
+  const spelled=ordinals.indexOf(words)+1;
+  const bare=allowBare && (raw.match(/^\s*(?:on\s+)?(?:the\s+)?(\d{1,2})(?:\s+(?:instead|please))?\s*[.!?]?\s*$/i) ||
+    /\bthe\s+\d/i.test(raw) && words.match(/^(\d{1,2})$/));
+  const answers=[...raw.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)\b/gi)];
+  if(!bare && !answers.length && !spelled) return null;
+  if(answers.length>1 || !/^\d{4}-\d\d$/.test(period)) return invalid();
+  const answer=answers[0];
+  const date=period+'-'+pad(spelled || Number((bare||answer)[1]));
+  const [y,m,d]=date.split('-').map(Number);
+  if(iso(y,m,d)!==date || date<today) return invalid();
+  if(!answer) return {date,text:''};
+  const before=raw.slice(0,answer.index), after=raw.slice(answer.index+answer[0].length);
+  if(/\$\s*$|\d[.,]$|\b\d{1,2}\s*(?:[-–—/]|or|to|through|and)\s*(?:the\s+)?$/i.test(before) ||
+    rangeAfter.test(after)) return invalid();
+  const text=(before.replace(/\b(?:(?:on|by|for|around|about)\s+(?:the\s+)?|the\s+)$/i,'')+' '+after)
+    .replace(/\s+/g,' ').replace(/\s+([?.!,])/g,'$1').trim();
+  return {date,text:/^\d{1,2}(?:st|nd|rd|th)$/.test(words)?'':text};
+}
 
 export function parsePurchaseDate(raw,today,pendingMonth) {
   const hits=[...raw.matchAll(terms),...raw.matchAll(relative)];
   // Interpret bare digits as a day only when answering a month clarification.
-  const answer=pendingMonth && raw.match(/^\s*(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+(?:instead|please))?\s*[.!?]?\s*$/i);
+  const answer=!hits.length && pendingMonth && dayInMonth(raw,pendingMonth,today,true);
   if(!hits.length && !answer) {
     const unclear=/\b(?:\d{1,2}(?:st|nd|rd|th)|(?:this|next|last) (?:week|weekend|year)|in (?:\d+|\w+) (?:days?|weeks?|months?|years?)|next payday)\b/i;
     return unclear.test(raw)?invalid():null;
@@ -19,12 +47,7 @@ export function parsePurchaseDate(raw,today,pendingMonth) {
   if(hits.length>1 || !/^\d{4}-\d\d-\d\d$/.test(today)) return invalid();
   const [year,month,day]=today.split('-').map(Number);
   if(iso(year,month,day)!==today) return invalid();
-  if(answer) {
-    if(!/^\d{4}-\d\d$/.test(pendingMonth)) return invalid();
-    const date=pendingMonth+'-'+pad(Number(answer[1]));
-    const [y,m,d]=date.split('-').map(Number);
-    return iso(y,m,d)===date && date>=today?{date,text:''}:invalid();
-  }
+  if(answer) return answer;
   const term=hits[0][0].toLowerCase();
   let start=hits[0].index, end=start+term.length;
   const before=raw.slice(0,start), after=raw.slice(end);
@@ -32,8 +55,10 @@ export function parsePurchaseDate(raw,today,pendingMonth) {
     .replace(/\s+/g,' ').replace(/\s+([?.!,])/g,'$1').trim();
   if(/^(today|tonight|tomorrow|day after tomorrow)$/.test(term))
     return {date:iso(year,month,day+(term==='tomorrow'?1:term==='day after tomorrow'?2:0)),text:clean()};
-  if(/ month$/.test(term))
-    return {month:iso(year,month+(term==='next month'?1:0),1).slice(0,7),text:clean()};
+  if(/ month$/.test(term)) {
+    const period=iso(year,month+(term==='next month'?1:0),1).slice(0,7), text=clean();
+    return dayInMonth(text,period,today,false) || {month:period,text};
+  }
   if(term.startsWith('next ')) {
     const target=weekdays.indexOf(term.slice(5));
     const weekday=new Date(today+'T00:00:00Z').getUTCDay();
@@ -74,8 +99,11 @@ export function parsePurchaseDate(raw,today,pendingMonth) {
   y??=year+Number(m<month || (m===month && d<day));
   const period=y+'-'+pad(m);
   const date=period+'-'+pad(d??1);
-  if(iso(y,m,d??1)!==date || /^(\s*[-–—/]\s*|\s+(?:or|to|through|and)\s+)\d/i.test(raw.slice(end))) return invalid();
+  if(iso(y,m,d??1)!==date || rangeAfter.test(raw.slice(end))) return invalid();
   if(period<today.slice(0,7) || (d!=null && date<today))
     return {error:'That date has already passed. Which upcoming date should I check?'};
-  return d==null?{month:period,text:clean()}:{date,text:clean()};
+  const text=clean();
+  if(d==null)return dayInMonth(text,period,today,false) || {month:period,text};
+  if(/\b\d{1,2}(?:st|nd|rd|th)\b/i.test(text))return invalid();
+  return {date,text};
 }

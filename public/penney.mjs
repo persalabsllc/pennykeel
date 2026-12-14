@@ -214,7 +214,7 @@ export function answerPenney(question,c,prior={},intent='') {
       return reply('I can compare posted spending by month. For specific days, check your transactions.','activity','See transactions',{next:['dining','month','spend']});
     return spending(c.bank,spendCategory||(period && !historical?prior.label:null),lastMonth||!!(changeCategory && !period && prior.prior));
   }
-  const pay=/\b(paycheck|paychecks|payday|pay day|payroll|deposit|income|salary|commission|pay check|get paid|got paid|my check|pay is|pay comes)\b/.test(q);
+  const pay=intent==='income_estimate' || /\b(paychecks?|payday|pay day|payroll|deposits?|income|salary|commission|pay check|get paid|got paid|my check|pay is|pay comes)\b/.test(q);
   const late=/\b(late|smaller|delayed|delay|slips)\b/.test(q);
   if(pay && /\b(post|posted|cleared|arrive|arrived|come in|come through|hit|received|got paid|get paid|landed|show up)\b/.test(q) && !/\b(when|will|expect|next|if|late)\b/.test(q)) {
     const last=(c.bank.payday.sources||[]).flatMap(s=>s.deposits).sort((a,b)=>b.date.localeCompare(a.date))[0];
@@ -232,7 +232,7 @@ export function answerPenney(question,c,prior={},intent='') {
     return missedPay(p,prior.amount);
   if(pay && /\d/.test(q) && !/\b(spend|buy|afford)\b/.test(q))
     return reply('You can test a different take-home amount in Forecast. Your current spending limit stays based on funds already available.','forecast','Test a paycheck');
-  const testPurchase=intent==='purchase' && /\d/.test(q) || /\d/.test(q) && (/\b(spend|buy|afford|purchase|dinner|what about|how about|instead|another|more|extra)\b/.test(q)||/^[\d$.,\s?]+$/.test(raw));
+  const testPurchase=/\d/.test(q) && (['purchase','purchase_amount'].includes(intent) || /\b(spend|buy|afford|purchase|dinner|what about|how about|instead|another|more|extra)\b/.test(q)||/^[\d$.,\s?]+$/.test(raw));
   if(testPurchase){
     let amount=purchaseAmount(raw);
     if(!amount) return budget('Try one purchase amount in dollars, like “Can I spend $40.50?”');
@@ -272,7 +272,7 @@ export function answerPenney(question,c,prior={},intent='') {
   }
   if(/^(?:hi|hello|hey|hey bro|hey penney|good morning|good evening)$/.test(q))
     return {text:address(c.state.coach?.personal,'What are we figuring out today?'),next:['buy','bills','pay']};
-  return {text:'I’m not sure what you meant. Are we checking a purchase, looking for a payment, or planning around payday?',clarify:true,next:['buy','bills','pay']};
+  return {text:'I’m not sure what you meant. Are we checking a purchase, looking for a payment, or planning around payday?',context:prior,clarify:true,next:['buy','bills','pay']};
 }
 
 let session;
@@ -322,15 +322,16 @@ export async function submitQuestion(question,getContext,typed=true) {
   if(conversation(current)!==active)return;
   const valid=response && response.snapshot===snapshot && current.state.analyst?.snapshot===snapshot;
   const local=answerPenney(q,current,prior,valid?response.intent:'');
-  if(valid) {
-    turn.shared=true;
-    const smallTalk=(response.intent==='conversation'||response.intent==='unknown') && (local.clarify||!local.view);
-    turn.answer=smallTalk ? {text:response.message,next:['buy','bills','pay']} :
-      {...local,text:response.intent==='unknown'||response.intent==='conversation'?local.text:response.message+' '+local.text};
-  } else {
-    const note=error?.status===429?'Chat limit reached':error?.status===400?'Question kept out of OpenAI':'OpenAI unavailable';
-    turn.answer={...local,note:note+' · Local answer'};
-  }
+  turn.shared=!!valid;
+  // Keep a single answer. If the plan already answers the question, a
+  // provider error or a duplicate acknowledgment adds no information.
+  turn.answer=local;
+  if(valid && response.message && ['conversation','unknown'].includes(response.intent) && (local.clarify||!local.view))
+    turn.answer={...local,text:response.message,context:prior};
+  else if(error?.status===400)
+    turn.answer={text:'Please leave out private identifiers, passwords and account numbers. Can you rephrase that?',context:prior,next:[]};
+  else if(!valid && local.clarify)
+    turn.answer={...local,text:'I couldn’t understand that message. Try asking about a bill, a purchase or your next check.'};
   active.pending=false;
   active.notify?.();
   return turn.answer;
@@ -349,7 +350,7 @@ const icons={
 const icon=(name,size=19)=>`<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="${icons[name]}"/></svg>`;
 const card=(label,value,sub='')=>`<span>${esc(label)}${sub?`<small>${esc(sub)}</small>`:''}</span><b>${esc(value)}</b>`;
 const jump=answer=>answer.projection?
-  `<button type="button" class="pn-link" data-action="purchase-forecast" data-amount="${answer.projection.amount}" data-date="${esc(answer.projection.date)}" data-scenario="${esc(answer.projection.scenario)}" data-test-pay="${answer.projection.testPay||''}">${esc(answer.cta)}${icon('forward',15)}</button>`:
+  `<button type="button" class="pn-link" data-action="purchase-forecast" data-amount="${answer.projection.amount}" data-date="${esc(answer.projection.date)}" data-scenario="${esc(answer.projection.scenario)}" data-test-pay="${answer.projection.testPay||''}" data-test-pay-date="${esc(answer.projection.testPayDate)}">${esc(answer.cta)}${icon('forward',15)}</button>`:
   !answer.view?'':`<button class="pn-link" type="button" data-action="nav" data-view="${esc(answer.view)}">${esc(answer.cta)}${icon('forward',15)}</button>`;
 function message(answer) {
   const summary=answer.parts?.map(([key,amount])=>`<div>${card(key,usd(amount))}</div>`).join('');
@@ -378,14 +379,14 @@ function welcome(c,hold) {
 
 function messages(c,turns,held) {
   if(!turns.length)return welcome(c,held);
-  return turns.map(({q,answer,shared})=>`<div class="pn-turn"><div class="pn-you">${esc(q)}</div>
-    <div class="pn-who">${orb} Penney${shared?' · OpenAI chat':''}</div>${message(answer)}</div>`).join('');
+  return turns.map(({q,answer})=>`<div class="pn-turn"><div class="pn-you">${esc(q)}</div>
+    <div class="pn-who">${orb} Penney</div>${message(answer)}</div>`).join('');
 }
 function choices(c,turns,held) {
   if(turns.at(-1)?.answer.pending)return '';
   const next=held?[]:turns.length ? turns.at(-1).answer.next || ['spend','bills','pay'] : ['buy','food','dining'];
-  const ai=!held&&c.canBrief?`<button type="button" data-action="analyst" aria-haspopup="dialog">${icon('spark',17)} OpenAI briefing</button>`:'';
-  return ai+next.map(key=>`<button type="button" data-ask="${key}">${esc(prompts[key])}</button>`).join('');
+  const briefing=!held&&c.canBrief?`<button type="button" data-action="analyst" aria-haspopup="dialog">${icon('spark',17)} My briefing</button>`:'';
+  return next.map(key=>`<button type="button" data-ask="${key}">${esc(prompts[key])}</button>`).join('')+briefing;
 }
 function label(c,held) {
   if(!c.source)return 'No plan yet';
@@ -398,7 +399,7 @@ export function penneyPage(c) {
   return `<section class="pn-chat" aria-labelledby="pn-title" data-penney>
     <header class="pn-header">
       <div><h1 id="pn-title">Penney</h1><span data-pn-stamp>${esc(label(c,held))}</span></div>
-      <button type="button" data-action="nav" data-view="privacy">${icon('lock',15)} AI privacy</button>
+      <button type="button" data-action="nav" data-view="privacy">${icon('lock',15)} Privacy</button>
       <button type="button" data-pn-clear aria-label="Clear conversation" title="Clear conversation" ${turns.length?'':'hidden'}>${icon('delete',18)}</button>
     </header>
     <div class="pn-feed" role="log" tabindex="0" aria-label="Conversation with Penney" aria-live="polite">${messages(c,turns,held)}</div>
@@ -408,7 +409,7 @@ export function penneyPage(c) {
         <input type="text" aria-label="Ask Penney" placeholder="Ask Penney…" autocomplete="off" autocorrect="off" maxlength="320" spellcheck="false" enterkeyhint="send" required>
         <button type="submit" aria-label="Send question">${icon('up',24)}</button>
       </form>
-      <small>${c.askAI&&!held?'Typed messages use OpenAI · No payments sent':'Questions stay in this tab · No payments sent'}</small>
+      <small>${c.askAI&&!held?'AI-assisted chat · No payments sent':'Questions stay in this tab · No payments sent'}</small>
     </div>
   </section>`;
 }

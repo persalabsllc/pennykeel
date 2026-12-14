@@ -131,9 +131,9 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,canBrief,now
       <span class="pk-cardbase"><b>${ready?'See breakdown':'Take a look'} ${icon('next',14)}</b>
       <span>${p.observedAt?(waiting?'Last ':'Updated ')+esc(when(p.observedAt,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):'No balance yet'}</span></span>`,'pk-cash')}
     <section class="pk-prompt">
-      <div class="pk-prompthd">${orb}<h2>Penney</h2>${canBrief?`<button type="button" data-action="analyst" class="pk-brief" aria-haspopup="dialog">${icon('sparkle',16)}AI briefing</button>`:''}</div>
+      <div class="pk-prompthd">${orb}<h2>Penney</h2>${canBrief?`<button type="button" data-action="analyst" class="pk-brief" aria-haspopup="dialog">${icon('sparkle',16)}My briefing</button>`:''}</div>
       <p>${esc(tip)}</p>
-      <form id="ask-penney" class="pk-ask"><input type="text" aria-label="Ask Penney" placeholder="${canBrief&&state.analyst?.chatEnabled?'Ask Penney with OpenAI…':'Ask Penney…'}" maxlength="320" name="question" enterkeyhint="send" autocomplete="off"><button type="submit" aria-label="Ask Penney">${icon('arrow',23)}</button></form>
+      <form id="ask-penney" class="pk-ask"><input type="text" aria-label="Ask Penney" placeholder="Ask Penney…" maxlength="320" name="question" enterkeyhint="send" autocomplete="off"><button type="submit" aria-label="Ask Penney">${icon('arrow',23)}</button></form>
       <div class="pk-queries">${(ready?['Can I spend $40?', 'Any bills due?']:['What needs attention?', 'Show my bills']).map(q=>action('ask',q,'pk-query')).join('')}</div>
     </section></div><div class="pk-upcoming">
       <div class="pk-section"><h2>Up next</h2>${nav('bills','All bills')}</div>

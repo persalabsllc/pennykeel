@@ -107,14 +107,14 @@ export async function setAnalystPrivacy(env,user,context,form) {
 }
 
 export async function requestChat(env,db,user,form,readPlan) {
-  assertThat(eligible(env,user),403,'OpenAI chat is private to the invited account.');
+  assertThat(eligible(env,user),403,'This chat option is private to the invited account.');
   assertThat(typeof form.snapshot==='string' && ['sample','plaid','live'].includes(form.source),400,'Reopen Penney to ask.');
   const current=async()=>{
     const context=await readPlan();
     const status=await analystStatus(env,user,context);
     assertThat(status?.status==='ready' && status.snapshot===form.snapshot && context.plan.source===form.source,
       409,'Your plan or sharing choice changed. Refresh Penney before asking again.');
-    assertThat(status.chatEnabled,403,'Enable OpenAI chat in AI privacy to share a question.');
+    assertThat(status.chatEnabled,403,'Check your chat sharing preference before sending a question.');
     return context;
   };
   await current();
@@ -195,8 +195,8 @@ export async function requestBriefing(env,db,user,form,readPlan) {
   const once=form.consent===true && form.useRemembered===undefined;
   assertThat((once||remembered) && typeof form.focus==='string' && Object.hasOwn(focuses,form.focus) &&
     typeof form.snapshot==='string' && ['sample','plaid','live'].includes(form.source),
-    400,'Choose a topic and confirm how to share this plan with OpenAI.');
-  assertThat(env.OPENAI_API_KEY?.trim(),503,'OpenAI is not connected. Your cash plan is unchanged.');
+    400,'Choose a topic and confirm how to share your plan.');
+  assertThat(env.OPENAI_API_KEY?.trim(),503,'Penney can’t create a briefing right now. Your cash plan is unchanged.');
   const current=async()=>{
     const context=await readPlan();
     const status=await analystStatus(env,user,context);

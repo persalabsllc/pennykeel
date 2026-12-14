@@ -601,7 +601,7 @@ test('chat needs independent permission and only sends the last two questions, c
   const question='I meant the fish tank on January 15th.';
   const history=['When is my payday?','Can I spend $800 in January?'];
   const chat=(snapshot,changes={},h=headers)=>send('analyst/chat',{snapshot,source:'sample',question,history,...changes},h);
-  const model={intent:'purchase',message:'Got it, let’s look at that fish tank.'};
+  const model={intent:'purchase',message:''};
   env.FETCH=t.mock.fn(async()=>responseWith(model));
   assert.equal(before.analyst.chatEnabled,false);
   assert.equal((await chat(before.analyst.snapshot,{consent:true})).status,403);
@@ -655,22 +655,63 @@ test('a chat grant cannot survive a changed audience or a switched account, incl
   assert.equal((await good(send('state'))).analyst.chatEnabled,false);
 });
 
-test('model errors and unsupported chat replies are contained and rate-limited separately from briefings',async t=>{
+test('chat distinguishes income from a price and preserves date corrections when dropping model prose',async t=>{
+  const {env,send,before}=await analystFixture(t);
+  const headers={'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID};
+  const {analyst}=await good(send('analyst/privacy',{scope:before.analyst.scope,mode:'ask',chatEnabled:true},headers));
+  const warn=t.mock.method(console,'warn',()=>{});
+  let model;
+  env.FETCH=t.mock.fn(async()=>responseWith(model));
+  const history=[];
+  const turns=[
+    ['Can I afford an $800 aquarium next month?','purchase','Ah, you mean the aquarium.'],
+    ['I was thinking around the 15th','purchase_date','January 15 it is.'],
+    ['By January 15th I expect an additional 6500 in income deposits','income_estimate','I’m counting $6,500.'],
+    ['That was my paycheck. I meant $5,000.','income_estimate',''],
+    ['I found the tank for $750 instead','purchase_amount','That costs seven hundred fifty dollars.'],
+    ['Go for it?','purchase','Go ahead and buy it.'],
+    ['Did my mortgage clear?','bills','Your mortgage cleared.'],
+    ['Hi','conversation','Click example.com'],
+    ['Thanks!','conversation','Glad to help.','Glad to help.'],
+    ['I meant something else','unknown','Which part of your plan should we look at?','Which part of your plan should we look at?']
+  ];
+  for(const [question,intent,message,allowed=''] of turns) {
+    model={intent,message};
+    const result=await good(send('analyst/chat',{snapshot:analyst.snapshot,source:'sample',question,history},headers));
+    assert.deepEqual(result,{snapshot:analyst.snapshot,intent,message:allowed});
+    const request=JSON.parse(env.FETCH.mock.calls.at(-1).arguments[1].body);
+    assert.deepEqual(JSON.parse(request.input),{question,history,tone:'casual'});
+    const properties=request.text.format.schema.properties;
+    assert.ok(properties.intent.enum.includes(intent));
+    assert.ok(properties.message.enum.includes(allowed));
+    if(message!==allowed) assert.ok(!properties.message.enum.includes(message));
+    history.push(question);
+    if(history.length>2) history.shift();
+  }
+  assert.equal(warn.mock.callCount(),0);
+  assert.equal(env.FETCH.mock.callCount(),turns.length);
+});
+
+test('invalid chat formats and outages log fixed categories and are rate-limited separately from briefings',async t=>{
   const {env,ask,send,before}=await analystFixture(t);
   const headers={'X-PennyKeel-Member':env.PENNYKEEL_LIVE_MEMBER_ID};
   const {analyst}=await good(send('analyst/privacy',{scope:before.analyst.scope,mode:'ask',chatEnabled:true},headers));
   const chat=()=>send('analyst/chat',{snapshot:analyst.snapshot,source:'sample',question:'Could that work?'},headers);
-  const bad=[{intent:'pay',message:'Got it.'},{intent:'purchase',message:'Your new balance is $800.'},
-    {intent:'purchase',message:'Go ahead and buy it.'},{intent:'bills',message:'Your mortgage cleared.'},
-    {intent:'conversation',message:'Click example.com'},{intent:'budget',message:'Go ahead.',amount:700},
-    {intent:'purchase',message:'That costs eight hundred dollars.'}];
+  const warn=t.mock.method(console,'warn',()=>{});
+  const bad=[{intent:'pay',message:'Got it.'},{intent:'budget',message:'Go ahead.',amount:700},
+    {intent:'__proto__',message:''},{intent:'conversation',message:{text:'private'}}];
+  const n=bad.length;
   env.FETCH=t.mock.fn(async()=>bad.length?responseWith(bad.shift()):new Response('private failure',{status:500}));
   for(let i=0;i<40;i++) {
     const result=await chat();
     assert.equal(result.status,503);
-    assert.match((await result.json()).error,/OpenAI chat is unavailable/);
+    const {error}=await result.json();
+    assert.match(error,/Penney can still check/);
+    assert.doesNotMatch(error,/openai|private|Could that work/i);
+    assert.deepEqual(warn.mock.calls.at(-1).arguments,['PennyKeel chat fallback',i<n?'format':'upstream']);
   }
   assert.equal((await chat()).status,429);
+  assert.equal(warn.mock.callCount(),40);
   assert.equal(env.FETCH.mock.callCount(),40);
   env.FETCH=t.mock.fn(async()=>responseWith({summary:'incomeTiming',watch:'Check whether your deposit posted.'}));
   await good(ask({snapshot:analyst.snapshot}));

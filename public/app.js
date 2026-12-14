@@ -553,22 +553,19 @@ function briefingPanel(ready) {
     ? address(personal,bank?.payday?.newIds?.length
       ? "Let’s review the new deposit in Payday manager before we count another check."
       : "The next payday is close to a recent deposit. Let’s check the date in Payday manager so we don’t count your pay twice.")
-    : analyst?.mode === "off" ? "OpenAI briefings are off. Change this in More → AI privacy."
-    : analyst?.status === "unconfigured"
-    ? "OpenAI isn’t connected yet. PennyKeel still calculates your cash plan."
-    : analyst && !enabled ? "AI briefings will be available once your balance is current and any plan holds are resolved." : "";
+    : analyst?.mode === "off" ? "Briefings are off. You can change this in More → AI privacy."
+    : analyst && analyst.status!=="unconfigured" && !enabled ? "Refresh your balance and resolve any plan holds to get a new briefing." : "";
   const transition=personal?.changingJobs ?
     "Job change"+(personal.employer?" from "+personal.employer:"")+(personal.nextEmployer?" to "+personal.nextEmployer:"")+
       (personal.changeDate?" · "+when(personal.changeDate):"")+". Your old pay schedule won’t be used for estimates." : "";
   return `<section class="panel briefing" aria-labelledby="briefing-title">
     <div class="between"><h2 id="briefing-title">Your briefing</h2>
-      ${enabled ? action("analyst", "AI briefing", "smallbtn", 'aria-haspopup="dialog"') : ""}</div>
+      ${enabled ? action("analyst", "Review my plan", "smallbtn", 'aria-haspopup="dialog"') : ""}</div>
     <div data-briefing aria-live="polite">
       ${current?`<p>${esc(personalSummary())}</p>`:""}
       ${transition?`<p class="small muted">${esc(transition)}</p>`:""}
       ${description ? `<p class="small muted">${esc(description)}</p>` : ""}
       ${review ? nav("payday","Review payday →") : ""}
-      ${enabled?'<p class="small muted">Written from your plan. Choose “AI briefing” for an AI briefing.</p>':""}
     </div>
   </section>`;
 }
@@ -584,7 +581,7 @@ async function savePrivacy(mode,scope,chatEnabled) {
 async function briefingDialog(button) {
   if (!canBrief()) return;
   const label=source()==="live"?"Live bank data":originLabel();
-  openDialog("AI briefing",analystForm(state.analyst,source(),label,briefingTopics,coachUI));
+  openDialog("My briefing",analystForm(state.analyst,source(),label,briefingTopics,coachUI));
   const form=editor.querySelector("#analyst");
   if (state.analyst.mode==="remember" && !button.dataset.topics) {
     // Only run after an explicit tap. The chat transcript never enters this request.
@@ -593,17 +590,6 @@ async function briefingDialog(button) {
       if(e.status===401 || !form.isConnected) throw e;
       form.querySelector("[data-form-error]").textContent=e.message;
     }
-  }
-}
-function planSummaryNotice(reason) {
-  switch (reason) {
-    case "timeout": return "OpenAI took too long to respond.";
-    case "busy": return "OpenAI is busy right now.";
-    case "limit": return "You’ve reached this hour’s AI limit. No new request was sent.";
-    case "format":
-    case "reference":
-    case "incomplete": return "PennyKeel couldn’t verify the AI response.";
-    default: return "The AI service is unavailable right now.";
   }
 }
 // Only the current plan supplies names, dates and links. The model never sees a bill.
@@ -656,9 +642,9 @@ async function requestBriefing(form) {
     if(!current() || result.snapshot!==snapshot || result.focus!==focus.value)
       throw Error("Your plan changed. Refresh it before requesting a new briefing.");
     const local=result.engine==="plan";
-    openDialog(local?"Plan summary":"AI briefing",`<section data-briefing-result class="pk-answer" aria-live="polite">
+    openDialog(local?"Plan summary":"My briefing",`<section data-briefing-result class="pk-answer" aria-live="polite">
       <h3>${orb}${esc(briefingTopics[result.focus])}</h3>
-      ${local ? `<p class="small muted">${esc(planSummaryNotice(result.reason))} This summary comes from your current PennyKeel plan.</p>` : ""}
+      ${local ? `<p class="small muted">${result.reason==='limit'?'You’ve reached this hour’s briefing limit. ':''}Here’s a summary from your current plan.</p>` : ""}
       <p>${esc(result.summary)}</p>${personalReminder(result.focus)}
       <p class="briefing-watch"><strong>What to watch</strong> ${esc(result.watch)}</p>
       ${local?"":'<small class="muted">AI can make mistakes. Check your plan and bank records before acting.</small>'}
@@ -677,7 +663,7 @@ async function requestBriefing(form) {
     } else throw error;
   } finally {
     for(const control of controls)control.disabled=false;
-    button.textContent=state?.analyst?.mode==="remember"?"Get AI briefing":"Share once & get briefing";
+    button.textContent=state?.analyst?.mode==="remember"?"Get my briefing":"Share once & get briefing";
     if(remember)remember.checked=false;
     if(remember && state?.analyst?.mode==="remember")remember.closest("label").hidden=true;
   }
@@ -1255,7 +1241,7 @@ function render() {
   const previous = app.querySelector("[data-forecast]");
   const keep = previous && previous.dataset.account===accountKey();
   const simulation = keep ? captureForecast(previous) : null;
-  const focus = keep && ["[data-pay]","[data-purchase]","[data-purchase-date]","[data-frequency]","#fc-date"].find(s=>document.activeElement?.matches(s));
+  const focus = keep && ["[data-pay]","[data-pay-date]","[data-purchase]","[data-purchase-date]","[data-frequency]","#fc-date"].find(s=>document.activeElement?.matches(s));
   const spendingSelection = view === "spending" ? {
     mode: app.querySelector('[data-mode][aria-pressed="true"]')?.dataset.mode,
     month: app.querySelector('[data-month][aria-pressed="true"]')?.dataset.month,
@@ -1516,10 +1502,10 @@ const commands = {
   },
   'purchase-forecast': b=>{
     if(!currentBank() || !plan?.forecast)return;
-    const {amount,date,scenario,testPay}=b.dataset;
+    const {amount,date,scenario,testPay,testPayDate}=b.dataset;
     navigate('forecast');
     const root=app.querySelector('[data-forecast]');
-    if(!root || !applyPurchase(root,{amount:Number(amount),date,scenario,testPay:testPay?Number(testPay):undefined}))
+    if(!root || !applyPurchase(root,{amount:Number(amount),date,scenario,testPay:testPay?Number(testPay):undefined,testPayDate:testPayDate||undefined}))
       announce('Recheck the purchase date and amount in this forecast.');
   },
   nav: (b) => navigate(b.dataset.view),
@@ -2072,7 +2058,7 @@ document.addEventListener("change", (e) => {
     chat.disabled=off || (state.analyst.status!=='ready' && !state.analyst.chatEnabled);
   }
   if(f.id==="analyst" && e.target.name==="remember")
-    f.querySelector('[type="submit"]').textContent=e.target.checked?"Remember & get AI briefing":"Share once & get briefing";
+    f.querySelector('[type="submit"]').textContent=e.target.checked?"Remember & get briefing":"Share once & get briefing";
   if (f.id === "bill" && e.target.name === "recurrence") {
     setBillFrequency(f);
   }
