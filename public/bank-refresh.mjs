@@ -40,6 +40,7 @@ export function canUpdate(state, pilot) {
 export const retryDelay = failures => minute * [1, 2, 5, 15][Math.min(3, failures)];
 
 export function bankUpdateMessage(feed, {enabled, retry, retryAt}, now = Date.now()) {
+  if (feed?.historyTooLarge) return "Your bank history exceeds the review’s storage limit. See Accounts for connection details.";
   if (!enabled) return "Automatic updates are paused. Check your connection in Accounts.";
   if (feed?.retryPending && !feed.connected) {
     if (!retry || retryAt <= now) return "Bank update interrupted. Spending guidance is paused while we retry.";
@@ -47,10 +48,25 @@ export function bankUpdateMessage(feed, {enabled, retry, retryAt}, now = Date.no
       : "at " + new Date(retryAt).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"});
     return `Bank update interrupted. Spending guidance is paused. We’ll retry ${when} while PennyKeel is open.`;
   }
-  if (retry) return (!feed?.connected || !feed?.asOf ? "Waiting for bank activity." : "Waiting for a current bank update.") +
-    " We’ll retry automatically while PennyKeel is open.";
+  if (retry) {
+    const message=!feed?.connected || !feed?.asOf ? "Waiting for bank activity." :
+      feed.historyStatus!=="HISTORICAL_UPDATE_COMPLETE" ? "Waiting for complete transaction history." :
+      "Waiting for a newer bank update.";
+    const when=retryAt>now ? " at "+retryTime(retryAt) : "";
+    return message+" We’ll retry"+when+" while PennyKeel is open.";
+  }
   return !feed?.asOf ? "Loading your bank activity automatically…"
     : "Updating bank data automatically. You can keep browsing your saved information.";
+}
+
+const retryTime=stamp=>new Date(stamp).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"});
+
+// Chat has room for one compact update. Keep a full notice when the
+// connection itself needs attention, or automatic updates are disabled.
+export function chatUpdateLabel(feed,{enabled,running,retryAt},now=Date.now()) {
+  if(!enabled || !feed?.connected || !feed.asOf || feed.historyTooLarge ||
+     feed.historyStatus!=="HISTORICAL_UPDATE_COMPLETE")return "";
+  return !running && retryAt>now+2000 ? "Checking · Retry at "+retryTime(retryAt) : "Updating checking…";
 }
 
 // Also expire an already-open plan if the device slept through the timer.

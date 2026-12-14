@@ -14,7 +14,7 @@ import {coachEditor,wireCoachEditor,coachValues} from "./coach-editor.mjs";
 import {address,paycheckBrief} from "./coach-voice.mjs";
 import {pilotPage} from "./pilot.mjs";
 import {livePanel,picker} from "./live-setup.mjs";
-import {canUpdate,bankLifetime,bankAligned,holdForUpdate,retryDelay,bankUpdateMessage} from "./bank-refresh.mjs";
+import {canUpdate,bankLifetime,bankAligned,holdForUpdate,retryDelay,bankUpdateMessage,chatUpdateLabel} from "./bank-refresh.mjs";
 import {forecastPage,wireForecast,applyPurchase,captureForecast,restoreForecast} from "./forecast.mjs";
 import {spendingPage,wireSpending,alreadyTracked} from "./spending.mjs";
 
@@ -152,11 +152,14 @@ let mfaStatus = null;
 // Navigation only reads the current snapshot. One timer owns all automatic work.
 let loadVersion = 0, updateTimer, inFlight = null, syncKey = "";
 let expiresAt = Infinity, retryAt = 0, failures = 0, waiting = false;
+let reloadSaved = false;
+let penneyOwner;
 const accountKey = () => JSON.stringify([user?.id, state?.planning?.source, state?.planning?.primaryAccountId]);
 function resetUpdates() {
   clearTimeout(updateTimer);
   expiresAt = Infinity;
   retryAt = failures = 0;
+  reloadSaved = false;
   syncKey = "";
   waiting = false;
   inFlight = null;
@@ -185,12 +188,16 @@ function trackAge(started) {
   expiresAt = started + bankLifetime(plan, bank);
   waiting = false;
   if (Date.now() >= expiresAt) holdPlan();
-  else retryAt = failures = 0;
+  else {
+    retryAt = failures = 0;
+    reloadSaved = false;
+  }
   scheduleUpdate();
 }
 // A temporary failure fetching review status can be retried without a bank read.
 const missingStatus = () => state?.planning?.source==="live" && !pilot;
-const mayRetry = () => canUpdate(state,pilot) || missingStatus();
+const mayRetry = () => !bank?.historyTooLarge && (canUpdate(state,pilot) || missingStatus());
+const chatStamp = () => waiting ? chatUpdateLabel(bank,{enabled:mayRetry(),running:!!inFlight,retryAt}) : "";
 function scheduleUpdate() {
   clearTimeout(updateTimer);
   if (!state || !user) return;
@@ -238,7 +245,10 @@ function updateStatus() {
   const enabled = mayRetry();
   const running = !!inFlight && enabled;
   const retry = !running && (failures>0 || (waiting && bank?.retryPending));
-  banner.hidden = !waiting || (view==="plan" && !!app.querySelector(".pk-cash") && enabled && !retry);
+  const stamp=view==="penney" && waiting && app.querySelector("[data-pn-stamp]");
+  const compact=stamp && chatStamp();
+  if (compact) stamp.textContent=compact;
+  banner.hidden = !waiting || !!compact || (view==="plan" && !!app.querySelector(".pk-cash") && enabled && !retry);
   if (waiting) banner.textContent = bankUpdateMessage(bank, {enabled, retry, retryAt});
   for (const b of app.querySelectorAll('[data-action="sync"]')) {
     if (source()==="live") b.textContent=retry ? "Try again now" : "Check now";
@@ -255,8 +265,18 @@ async function autoUpdate() {
   if (Date.now()<retryAt) return scheduleUpdate();
   const version = loadVersion;
   const task = inFlight = {};
+  // A bank read and the subsequent workspace reload are separate requests.
+  // If the reply gets lost, first retrieve the saved result once. Never
+  // repeat a paid bank read just because a navigation interrupted the reload.
+  const recovering=reloadSaved;
+  reloadSaved=false;
+  let sent=false,loaded=false;
   updateStatus();
   try {
+    if (recovering) {
+      if (await load(true)) render();
+      return;
+    }
     if (missingStatus()) {
       const status=await api("pilot");
       if (task!==inFlight || version!==loadVersion || busy) return;
@@ -267,13 +287,15 @@ async function autoUpdate() {
     }
     const {source,primaryAccountId} = state.planning;
     try {
+      sent=true;
       await api("bank/update",{source,primaryAccountId});
     } catch (error) {
       // Another tab may have completed the update or disconnected this account.
-      if (![402,409,429].includes(error.status)) throw error;
+      if (![402,409,413,429].includes(error.status)) throw error;
     }
     if (task!==inFlight || version!==loadVersion || busy) return;
-    if (await load(true)) render();
+    loaded=await load(true);
+    if (loaded) render();
   } catch (error) {
     if (task===inFlight && error.status===401) {
       clearUser();
@@ -283,7 +305,12 @@ async function autoUpdate() {
   } finally {
     if (task===inFlight) {
       inFlight=null;
-      if (waiting) retryAt=Date.now()+retryDelay(failures++);
+      if (waiting) {
+        const mixed=bank?.connected && plan && (plan.transactionsSyncedAt!==bank.asOf ||
+          plan.providerUpdatedAt!==bank.providerUpdatedAt);
+        reloadSaved=sent && (!loaded || mixed);
+        retryAt=Date.now()+(reloadSaved ? 1500 : retryDelay(failures++));
+      }
       updateStatus();
       scheduleUpdate();
     }
@@ -452,7 +479,7 @@ const canBrief=()=>!!(!temporarySampleLogin() && state?.analyst?.status==="ready
 const penneyContext=()=>({
   ready:planReady(),
   key:accountKey(), state,plan,bank,bills:visibleBills(),bankError,source:source(),canBrief:canBrief(),
-  waiting:waiting || Date.now()>=expiresAt,
+  waiting:waiting || Date.now()>=expiresAt,autoUpdate:mayRetry(),updateLabel:chatStamp(),
   askAI:canBrief() && state.analyst.chatEnabled ? async (question,history)=>{
     const before=state, consent=state.analyst;
     try {
@@ -1412,6 +1439,10 @@ function render() {
     return;
   }
   if (Date.now()>=expiresAt) holdPlan();
+  const priorInput=view==="penney" && penneyOwner===accountKey() && app.querySelector(".pn-form input");
+  const draft=priorInput && {text:priorInput.value,focused:document.activeElement===priorInput,
+    start:priorInput.selectionStart,end:priorInput.selectionEnd};
+  penneyOwner=view==="penney"?accountKey():null;
   const previous = app.querySelector("[data-forecast]");
   const keep = previous && previous.dataset.account===accountKey();
   const simulation = keep ? captureForecast(previous) : null;
@@ -1445,7 +1476,17 @@ function render() {
   if(view==="activity") wireActivity(app,bank,spendingContext());
   if(view==="budget") wireBudget(app,plan,{esc,when,usd});
   if(view==="outlook") wireOutlook(app);
-  if(view==="penney") wirePenney(app,penneyContext);
+  if(view==="penney") {
+    wirePenney(app,penneyContext);
+    if(draft) {
+      const input=app.querySelector(".pn-form input");
+      input.value=draft.text;
+      if(draft.focused){
+        input.focus({preventScroll:true});
+        input.setSelectionRange(draft.start,draft.end);
+      }
+    }
+  }
   if(view==="autopay") wireAutopay(app,api,coachUI);
   const forecast = app.querySelector("[data-forecast]");
   if (forecast) {
@@ -1605,6 +1646,7 @@ async function changeAlert(fields,message) {
   announce(result.cleanupPending?"Push is off. PennyKeel will ignore further bank notices.":message);
 }
 function clearUser() {
+  penneyOwner=null;
   clearPenney();
   clearTimeout(noticeTimer);
   notice.hidden = true;

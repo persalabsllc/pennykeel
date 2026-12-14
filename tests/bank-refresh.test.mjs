@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {bankLifetime, canUpdate, retryDelay, holdForUpdate, bankUpdateMessage} from "../public/bank-refresh.mjs";
+import {bankLifetime, canUpdate, retryDelay, holdForUpdate, bankUpdateMessage, chatUpdateLabel} from "../public/bank-refresh.mjs";
 
 const minute=60000, now=Date.parse("2026-12-13T18:00:00Z");
 const stamp=(elapsed=0)=>new Date(now-elapsed).toISOString();
@@ -70,4 +70,16 @@ test("a sleeping tab removes every actionable recommendation and only previews a
   assert.deepEqual(held.actions.map(a=>a.decision),["wait","paid"]);
   assert.equal(fresh.actions[0].decision,"pay");
   assert.equal(holdForUpdate(held,false).previewForecast,null);
+});
+
+test("chat shows a single short status during a routine update and keeps connection problems visible",()=>{
+  const waiting={enabled:true,running:false,retryAt:now+minute};
+  assert.match(chatUpdateLabel(feed,waiting,now),/Retry at/);
+  assert.match(chatUpdateLabel(feed,{...waiting,running:true},now),/Updating/);
+  assert.match(chatUpdateLabel(feed,{...waiting,retryAt:now+1500},now),/Updating/);
+  for(const edit of [{connected:false},{historyTooLarge:true},{asOf:null},{historyStatus:'NOT_READY'}]){
+    assert.equal(chatUpdateLabel({...feed,...edit},waiting,now),'');
+  }
+  assert.equal(chatUpdateLabel(feed,{...waiting,enabled:false},now),'');
+  assert.match(bankUpdateMessage({...feed,historyTooLarge:true},{enabled:false},now),/storage limit/);
 });

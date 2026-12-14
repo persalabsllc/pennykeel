@@ -3,6 +3,7 @@ export const pages = {
   '/pay-history.mjs': {file:'pay-history.mjs',type:'text/javascript; charset=utf-8'},
   '/pay-history-chat.mjs': {file:'pay-history-chat.mjs',type:'text/javascript; charset=utf-8'},
   '/household-chat.mjs': {file:'household-chat.mjs',type:'text/javascript; charset=utf-8'},
+  '/savings-time.mjs': {file:'savings-time.mjs',type:'text/javascript; charset=utf-8'},
   '/goal-chat.mjs': {file:'goal-chat.mjs',type:'text/javascript; charset=utf-8'},
   '/priority-chat.mjs': {file:'priority-chat.mjs',type:'text/javascript; charset=utf-8'},
   '/roadmap.mjs': {file:'roadmap.mjs',type:'text/javascript; charset=utf-8'},

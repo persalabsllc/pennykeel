@@ -1,6 +1,7 @@
 // Penney answers from the same account, feed and plan as the rest of the app.
 // Chat interpretation is optional. All amounts, dates, and payment evidence
 // come from the local plan. Briefings are a separate permission.
+import {savingsTime,calculateTimeline,isTimeline} from './savings-time.mjs';
 import {householdAnswer,payReportAnswer} from './household-chat.mjs';
 import {payHistoryQuestion,purchaseHistory,withoutLookback} from './pay-history-chat.mjs';
 import {orb} from './mobile.mjs';
@@ -23,7 +24,8 @@ const norm = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const reply = (text,view,cta,extra) => ({text,view,cta,...extra});
 const budget = (text,extra) => reply(text,'budget','View budget',extra);
-const prompts = {monthlyPay:'Estimate my income next month',assumptions:'What are you assuming?',weekend:'What can I spend this weekend?',savings:'How much should I save?',outlook:'Will I be better off next month?',priorities:'What should I protect first?',goal:'Help me set a savings goal',
+const prompts = {timeline:'How long to save $10,000?',half:'What if I save $500 a month?',year:'What about 12 months?',otherTime:'What about 24 months?',
+  monthlyPay:'Estimate my income next month',assumptions:'What are you assuming?',weekend:'What can I spend this weekend?',savings:'How much should I save?',outlook:'Will I be better off next month?',priorities:'What should I protect first?',goal:'Help me set a savings goal',
   noPay:'What if there are no deposits?',math:'Show the math',onTime:'What if it’s on time?',spend:'What can I spend?',bills:'Any bills due?',pay:'When is payday?',late:'What if pay is late?',
   food:'Gas and groceries?',buy:'Can I spend $40?',explain:'Show the math',month:'What about last month?',dining:'Dining this month?',today:'How am I doing?'};
 
@@ -31,8 +33,10 @@ function bankHold(c) {
   const {plan:p,state,bank:b,source}=c, selected=state?.planning;
   if(!source || !selected?.primaryAccountId)
     return reply('Let’s start with a checking account so I can see your plan.','accounts','Set up checking');
+  if(c.waiting && c.autoUpdate!==false && selected.source===source && !b?.historyTooLarge)
+    return reply('I’ll check this here when the bank refresh finishes. You can still work out a savings timeline while we wait.','accounts','View accounts',{updating:true});
   if(c.waiting || c.bankError || selected.source!==source || !bankAligned(p,b,selected))
-    return reply('Let’s refresh checking first. I’ll wait for current bank data before quoting amounts or confirming a payment.','accounts','Check connection');
+    return reply('Let’s check your bank update in Accounts before using a balance or confirming payments.','accounts','View accounts');
   return null;
 }
 
@@ -276,8 +280,10 @@ function resolveQuestion(question,c,prior,intent,analysis) {
       (c.state.analyst?.planChatEnabled?' You also enabled a summary of plan totals, dates, pay estimates and risks.':' Your plan totals stay here.')+
       ' I calculate the numbers here.':'Your questions stay in this tab. Chat sharing and OpenAI briefings have separate controls.','privacy','AI privacy');
   const offline=bankHold(c);
+  const held=offline || planHold(c);
+  const timeline=savingsTime(raw,c,prior.timeline,held);
+  if(timeline)return timeline;
   if(offline)return recordedPay(c,q,offline) || offline;
-  const held=planHold(c);
   const history=!held && payHistoryQuestion(raw,q,c,prior);
   if(history && history!=='outlook')return history;
   if(history==='outlook'){
@@ -410,8 +416,25 @@ function conversation(c) {
   const held=bankHold(c)||planHold(c);
   const marker=JSON.stringify([c.key,c.state.planning?.primaryAccountId,c.state.coach?.version,c.state.profile?.nextPayday,
     !!c.askAI,!!c.state.analyst?.planChatEnabled,c.plan?.asOf,c.plan?.observedAt,c.plan?.transactionsSyncedAt,held?.text,c.canBrief]);
-  if(!session || session.marker!==marker || session.plan!==c.plan || session.bank!==c.bank)
-    session={marker,plan:c.plan,bank:c.bank,turns:[],held};
+  const scope=JSON.stringify([c.key,c.source,c.state.planning?.primaryAccountId,c.state.planning?.savingsAccountIds]);
+  if(!session || session.marker!==marker || session.plan!==c.plan || session.bank!==c.bank){
+    const turns=[];
+    // Carry only an uninterrupted, local what-if across a same-account refresh.
+    // Never retain a previous balance, calculated answer or shared history.
+    if(c.key && session?.scope===scope && !session.pending){
+      const last=session.turns.at(-1);
+      // Answer the latest question that actually had to wait, locally, after
+      // the bank returns. Never submit a question again or replay actions.
+      if(last?.q && last.answer.updating && session.held?.updating)
+        turns.push({q:last.q,answer:answerPenney(last.q,c)});
+      for(const turn of session.turns.slice().reverse()){
+        const input=turn.answer.context?.timeline;
+        if(!input)break;
+        turns.unshift({q:turn.q,answer:calculateTimeline(input,c,held)});
+      }
+    }
+    session={marker,scope,plan:c.plan,bank:c.bank,turns,held};
+  }
   return session;
 }
 
@@ -435,6 +458,7 @@ export async function submitQuestion(question,getContext,typed=true) {
   if(!typed || !c.askAI || active.held)return askPenney(q,c);
   const {turns}=active;
   const prior=turns.at(-1)?.answer.context;
+  if(isTimeline(q,prior?.timeline))return askPenney(q,c);
   const history=turns.filter(t=>t.shared).slice(-2).map(t=>t.q);
   const turn={q,answer:{text:'Let me check…',next:[],pending:true}};
   active.pending=true;
@@ -486,7 +510,10 @@ const jump=answer=>answer.goalDraft?
   `<button type="button" class="pn-link" data-action="purchase-forecast" data-amount="${answer.projection.amount}" data-date="${esc(answer.projection.date)}" data-scenario="${esc(answer.projection.scenario)}" data-test-pay="${answer.projection.testPay||''}" data-test-pay-date="${esc(answer.projection.testPayDate)}">${esc(answer.cta)}${icon('forward',15)}</button>`:
   !answer.view?'':`<button class="pn-link" type="button" data-action="nav" data-view="${esc(answer.view)}">${esc(answer.cta)}${icon('forward',15)}</button>`;
 function message(answer) {
-  const summary=answer.parts?.map(([key,amount,detail])=>`<div>${card(key,usd(amount),detail)}</div>`).join('');
+  const summary=answer.parts?.map(([key,amount,detail])=>{
+    const row=answer.monthlyExamples?card(usd(amount).replace(/\.00$/,'')+' / month',key):card(key,usd(amount),detail);
+    return `<div>${row}</div>`;
+  }).join('');
   const estimate=answer.context?.testPayday && !answer.context.testPayDate?answer.context.testPay:'';
   const items=answer.items?.map(b=>`<button type="button" data-action="bill" data-id="${esc(b.id)}">${card(b.label,usd(b.amount),b.status.label+' · Due '+(Number.isFinite(Date.parse(b.due))?billDate.format(new Date(b.due)):'unknown'))}${icon('forward',16)}</button>`).join('');
   return `<div class="pn-answer"><div class="pn-text">${esc(answer.text)}</div>
@@ -505,7 +532,7 @@ function welcome(c,hold) {
   return `<div class="pn-welcome">
     ${orb}
     <h2>${esc(greeting)}</h2>
-    ${hold?`<p>${esc(hold.text)}</p>${jump(hold)}`:`<p>Ask about your budget, a payment or your next check.</p>
+    ${hold?.updating?`<p>We can plan a savings goal while your bank updates.</p>`:hold?`<p>${esc(hold.text)}</p>${jump(hold)}`:`<p>Ask about your budget, a payment or your next check.</p>
     <div class="pn-examples">${starters.map(([key,glyph,label])=>`<button type="button" data-ask="${key}">
       <span>${icon(glyph,21)}</span>${label}${icon('forward',16)}</button>`).join('')}</div>`}
     </div>`;
@@ -518,21 +545,24 @@ function messages(c,turns,held) {
 }
 function choices(c,turns,held) {
   if(turns.at(-1)?.answer.pending)return '';
-  const next=held?[]:turns.length ? turns.at(-1).answer.next || ['spend','bills','pay'] : ['savings','goal','bills'];
+  const last=turns.at(-1)?.answer;
+  const next=last?.context?.timeline?last.next:held?(held.updating?['timeline']:[]):
+    last?last.next || ['spend','bills','pay']:['savings','goal','bills'];
   const briefing=!held&&c.canBrief?`<button type="button" data-action="analyst" aria-haspopup="dialog">${icon('spark',17)} My briefing</button>`:'';
   return next.map(key=>`<button type="button" data-ask="${key}">${esc(prompts[key])}</button>`).join('')+briefing;
 }
 function label(c,held) {
   if(!c.source)return 'No plan yet';
   const source=c.source==='live'?'Checking':c.source==='sample'?'Sample plan':'Test bank';
-  return source+' · '+(held?'Guidance paused':clock.format(new Date(c.plan.observedAt)));
+  if(held?.updating)return c.updateLabel || 'Savings planning available';
+  return source+' · '+(held?'Review needed':clock.format(new Date(c.plan.observedAt)));
 }
 
 export function penneyPage(c) {
   const {turns,held}=conversation(c);
   return `<section class="pn-chat" aria-labelledby="pn-title" data-penney>
     <header class="pn-header">
-      <div><h1 id="pn-title">Penney</h1><span data-pn-stamp>${esc(label(c,held))}</span></div>
+      <div><h1 id="pn-title">Penney</h1><span data-pn-stamp role="status">${esc(label(c,held))}</span></div>
       <button type="button" data-action="nav" data-view="privacy">${icon('lock',15)} Privacy</button>
       <button type="button" data-pn-clear aria-label="Clear conversation" title="Clear conversation" ${turns.length?'':'hidden'}>${icon('delete',18)}</button>
     </header>

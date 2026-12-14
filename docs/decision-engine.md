@@ -18,6 +18,12 @@ The manager groups likely checks by employer and shows amounts and dates separat
 
 New payroll pauses the allowance and optional set-asides. Confirming the next date acknowledges the displayed deposits and recalculates from available checking without adding those deposits again. A separate early-pay or data-quality hold can still apply. Testing a low or median amount sends a single hypothetical check to the browser's forecast. It never updates income, sends a payment, or changes the review period.
 
+## Savings timelines during bank updates
+
+“How many months until I have $10,000 saved?” works in this tab even during a bank update. A timeline uses an explicit starting amount or the current selected savings outside other goals. Without a verified starting point it illustrates a zero start. A recurring rate can come from the member or the existing 90-day stress test. Otherwise Penney compares clearly labeled example rates. For a deadline in whole months, required contributions round up to the cent. This calculation never updates goals, authorizes a transfer or releases checking funds.
+
+The latest continuous savings discussion can survive a refresh of the same account. Only user inputs carry forward, and all figures are recalculated. A question waiting for checking is answered locally when a matching update arrives. A dropped update response triggers a read of the saved workspace before another bank request. Balance and payment checks still require current matching information.
+
 ## Pay ranges from recent deposits
 
 Penney and Payday manager use up to 120 calendar dates of posted payroll ending today. The start is limited to the earliest observed activity in the selected checking account. Payroll must match the reconciled report by ID, date and amount. Transfers, pending credits, unrelated deposits and reversals stay out. Draws and commissions can both count. Split checks on one date count as a single payday. Past employers may still affect the range, especially during a job change.
@@ -76,11 +82,11 @@ Try “Will I be better off this time next month? I’m worried about gas.” Pe
 
 “I want a $4,000 vacation in six months” prepares a draft. Follow up with “I’ve already saved $500” or “What about eight months instead?” Use **Review goal** to check the details before saving. Ask “How much should I put aside each payday?” and supply the pay frequency or remaining check count if needed. Penney distinguishes a target contribution from money available today. Ask “How much can I save?” to compare the current savings suggestion with the pace needed for your goals.
 
-Questions stay in this tab by default. **More → AI privacy → Use OpenAI for chat → Save preference** enables interpretation for typed messages on the selected plan. Briefing permission alone leaves chat local. When enabled, OpenAI receives the question, up to two earlier shared questions from that conversation and the preferred tone. Anything in those messages can be shared, so leave out passwords, account numbers and private identifiers. Quick suggestions stay local.
+Questions stay in this tab by default. **More → AI privacy → Use OpenAI for chat → Save preference** enables interpretation for typed messages on the selected plan. Briefing permission alone leaves chat local. When enabled, OpenAI receives the question, up to two earlier shared questions from that conversation and the preferred tone. Anything in those messages can be shared, so leave out passwords, account numbers and private identifiers. Quick suggestions and supported savings timeline calculations stay local.
 
 **Include plan totals in chat** is a separate opt-in. It lets the server add a limited summary of balances, planned costs, allowances, dates, plan focus, estimated pay and forecast risks to help select calculations. This summary excludes transaction rows, individual bills, saved goal names, personal notes and login details. Existing permissions leave this option off. Clear it and save to continue using chat without the summary.
 
-OpenAI helps distinguish a price change, a date correction and an income estimate. It can also select a greeting or clarification. PennyKeel still computes the answer and looks up bank evidence. Each request uses the Responses API with `store: false` and may use API credits. After 40 attempts an hour or if the provider is unavailable, Penney can answer supported questions locally. Clearing the conversation, changing chat permission or reloading the plan resets this tab’s context. Clear the checkbox and save to stop chat sharing. **Off** disables both chat sharing and briefings.
+OpenAI helps distinguish a price change, a date correction and an income estimate. It can also select a greeting or clarification. PennyKeel still computes the answer and looks up bank evidence. Each request uses the Responses API with `store: false` and may use API credits. After 40 attempts an hour or if the provider is unavailable, Penney can answer supported questions locally. Clearing the conversation or changing chat permission resets this tab’s context. A plan reload clears shared history and past cash decisions. Clear the checkbox and save to stop chat sharing. **Off** disables both chat sharing and briefings.
 
 ## AI briefing
 
