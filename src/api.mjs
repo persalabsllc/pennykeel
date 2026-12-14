@@ -1,10 +1,12 @@
 import {paymentPracticeRequest} from './autopay.mjs';
+import {editGoals,publicGoals} from './goals.mjs';
 import {loadWorkspace,saveWorkspace,liveInputs,checkpoint,pilotRequest} from './pilot.mjs';
 import {alertCenter,alertRequest,receiveBankNotice,reservePush,deliverReserved} from './alerts.mjs';
 import {finishChallenge, manageMfa} from './mfa.mjs';
 import {handleIdentity} from './identity.mjs';
 import { analystStatus, requestBriefing, requestChat, setAnalystPrivacy } from './analyst.mjs';
 import { buildAdvice } from './advisory.mjs';
+import {paydayReport,recordPayday} from './payday-receipt.mjs';
 import { paycheckPlan } from './paycheck.mjs';
 import { bankLifetime } from '../public/bank-refresh.mjs';
 import { materializeRecurring, householdDay } from './recurring.mjs';
@@ -211,9 +213,9 @@ function billSource(state,f,previous) {
     ...(alias?{bankMerchant:label(alias,'statement merchant',false,160)}:{}),
     ...(f.creditAccountId||previous?.creditAccountId?{creditAccountId:label(f.creditAccountId??previous.creditAccountId,'credit account')}: {})};
 }
-function publicState(state,accounts) {
+function publicState(state,accounts,feed) {
   const {profile,bills,billTemplates,planning,connection,decision,activity,coach}=state;
-  return {profile,bills,billTemplates,planning,connection,decision,activity,accounts,coach};
+  return {profile,bills,billTemplates,planning,connection,decision,activity,accounts,coach,goals:publicGoals(state),paydayReport:paydayReport(state,feed,decision)};
 }
 function scopedAccounts(raw,planning) {
   return raw.filter(a=>a.kind==='checking' && a.id===planning.primaryAccountId ||
@@ -301,6 +303,7 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO, begi
     refresh:!noticeOnly || hook?.kind==='sync',activityOnly:!!hook,
     retryWhileOpen:!automatic && !begin && !noticeOnly
   });
+  recordPayday(state,feed,plan);
   state.decision=null;
   if(!noticeOnly) {
     addEvent(state,now,automatic?'Scheduled cash-flow review completed.':'Cash-flow review completed.');
@@ -310,7 +313,7 @@ export async function runForTenant(env, memberId, {automatic=false, nowISO, begi
   if(!alertsOnly || job) await saveWorkspace(env,db,memberId,revision,state);
   // A push service outage must not turn a committed bank update into a failed sync.
   if(job) await deliverReserved(env,memberId,origin,job).catch(()=>{});
-  return publicState({...state,decision:plan},accounts);
+  return publicState({...state,decision:plan},accounts,feed);
 }
 async function selectPlan(env,id,state,f) {
   assertThat(f.confirmed===true,400,'Confirm that the bills, funding accounts and expenses for this source have been reviewed.');
@@ -423,7 +426,7 @@ async function dispatch(request,env) {
       ()=>planSnapshot(env,user.id,state,now)));
   }
   if(request.method==='POST' && (live||state.privateBank))
-    assertThat(live && ['/api/profile','/api/coach','/api/payday','/api/refresh','/api/bills','/api/templates','/api/bank/match'].includes(path),409,'Finish the private bank review in Accounts first.');
+    assertThat(live && ['/api/profile','/api/coach','/api/goals','/api/payday','/api/refresh','/api/bills','/api/templates','/api/bank/match'].includes(path),409,'Finish the private bank review in Accounts first.');
   if(state.reviewTrial && path==='/api/planning') throw new RequestError(409,'Erase your practice review before switching accounts.');
   if(live && path==='/api/bank/feed' && request.method==='GET') {
     projectBills(state,now);
@@ -437,7 +440,7 @@ async function dispatch(request,env) {
     state.decision=plan;
     if(path==='/api/plan') return json(plan);
     const analyst=await analystStatus(env,user,{state,revision,plan,feed});
-    return json({...publicState(state,accounts),analyst,alerts:await alertCenter(state,plan,feed)});
+    return json({...publicState(state,accounts,feed),analyst,alerts:await alertCenter(state,plan,feed)});
   }
   const f=await payload(request);
   if(live && path==='/api/bank/match') {
@@ -463,6 +466,11 @@ async function dispatch(request,env) {
   const originalPlanning=state.planning;
   const originalSource=originalPlanning.source, originalAccount=originalPlanning.primaryAccountId;
   switch(path) {
+    case '/api/goals': {
+      assertThat(expectedMember===user.id,401,'Your sign-in changed. Reopen your plan.');
+      message=editGoals(state,f,now);
+      break;
+    }
     case '/api/coach': {
       assertThat(expectedMember===user.id,401,'Your sign-in changed. Reopen your plan.');
       if(f.tab==='income' && f.income!==null) {
@@ -494,6 +502,7 @@ async function dispatch(request,env) {
         const checking=accounts.find(a=>a.id===primaryAccountId);
         assertThat(bankIsCurrent(source,now,checking,feed),
           409,'The bank data changed or expired. Wait for the update before confirming payday.');
+        if(feed.payday.newIds.length)recordPayday(state,feed,null,true);
         state.feedCache.paydayIds=[];
       }
       if(feed.payday.newIds.length || date!==state.profile.nextPayday) clearExpectedPay(state);
@@ -573,9 +582,9 @@ async function dispatch(request,env) {
     if(plan.status==='ready') await checkpoint(env,user.id,state,plan,now);
   }
   await saveWorkspace(env,db,user.id,revision,state);
-  const {accounts,plan}=await planSnapshot(env,user.id,state,now);
+  const {accounts,plan,feed}=await planSnapshot(env,user.id,state,now);
   state.decision=plan;
-  return json(publicState(state,accounts));
+  return json(publicState(state,accounts,feed));
 }
 export async function api(request,env) {
   try {return await dispatch(request,env);}

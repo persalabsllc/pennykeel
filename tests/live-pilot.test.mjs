@@ -458,6 +458,8 @@ test('live pay estimates expire with stale balances and pause when payroll may a
     baseCents:142500,commissionCents:0,otherCents:0}};
   const planned=await save(initial,entry);
   assert.equal(planned.decision.paycheck.incomeCents,142500);
+  assert.equal(planned.paydayReport.status,'watching');
+  assert.equal(planned.paydayReport.expectedCents,142500);
   t.mock.timers.tick(16*60000);
   assert.equal((await ok('plan')).paycheck,undefined);
   await save(planned,entry,409);
@@ -475,14 +477,65 @@ test('live pay estimates expire with stale balances and pause when payroll may a
   const posted=await ok('run',{});
   assert.equal(posted.decision.paydayReview,true);
   assert.equal(posted.decision.paycheck,undefined);
+  assert.equal(posted.paydayReport.status,'review');
+  assert.equal(posted.paydayReport.daysFromExpected,-2);
+  assert.equal(posted.paydayReport.deltaCents,0);
   await save(posted,entry,409);
   const feed=await ok('bank/feed?source=live');
   const confirmed=await ok('payday',{source:'live',primaryAccountId:posted.planning.primaryAccountId,asOf:feed.asOf,
     expectedPayday:entry.income.date,reviewIds:feed.payday.newIds,nextPayday:entry.income.followingDate});
   assert.equal(confirmed.coach.income,null);
   assert.equal(confirmed.decision.availableCents,292500);
+  assert.equal(confirmed.paydayReport.status,'confirmed');
+  assert.equal(confirmed.paydayReport.expectedCents,142500);
+  assert.equal(confirmed.paydayReport.upcoming.date,entry.income.followingDate);
+  assert.deepEqual((await ok('state')).paydayReport,confirmed.paydayReport);
   assert.equal(confirmed.decision.paycheck,undefined);
   assert.equal((await ok('state')).coach.income,null);
+});
+
+test('split checks reconcile once, survive confirmation, and lose the comparison if corrected',async t=>{
+  const {bank,ok,save,initial,snapshot}=await coachFixture(t);
+  const entry={tab:'income',income:{date:'2027-03-07',followingDate:'2027-03-22',
+    baseCents:120000,commissionCents:35000,otherCents:0}};
+  const waiting=await save(initial,entry);
+  assert.equal(waiting.paydayReport.status,'check');
+  assert.equal(waiting.paydayReport.postedCents,null);
+  const credit={...bank.debit,name:'Rainier Auto Payroll',amount:-1200,pending:false,
+    transaction_id:'raw-provider-draw',personal_finance_category:{primary:'INCOME',detailed:'INCOME_WAGES'}};
+  bank.activity.push(credit);
+  bank.accounts[0].balances.available+=1200;
+  const first=await ok('run',{});
+  assert.equal(first.paydayReport.deltaCents,-35000);
+  const confirm=async()=>{
+    const feed=await ok('bank/feed?source=live');
+    return ok('payday',{source:'live',primaryAccountId:first.planning.primaryAccountId,asOf:feed.asOf,
+      expectedPayday:(await ok('state')).profile.nextPayday,reviewIds:feed.payday.newIds,nextPayday:entry.income.followingDate});
+  };
+  await confirm();
+  t.mock.timers.tick(60000);
+  bank.activity.push({...credit,name:'Rainier Auto commission',amount:-400,transaction_id:'raw-provider-commission'});
+  bank.accounts[0].balances.available+=400;
+  const review=await ok('run',{});
+  assert.equal(review.paydayReport.status,'review');
+  assert.equal(review.paydayReport.postedCents,160000);
+  assert.equal(review.paydayReport.deltaCents,5000);
+  assert.equal(review.paydayReport.deposits.length,2);
+  assert.equal(review.decision.safeToSpendCents,0);
+  const confirmed=await confirm();
+  assert.equal(confirmed.paydayReport.status,'confirmed');
+  assert.equal(confirmed.paydayReport.deltaCents,5000);
+  assert.equal(confirmed.decision.availableCents,310000);
+  assert.doesNotMatch(JSON.stringify(await snapshot()),/Rainier|paydayRecord|paydayReport/);
+  t.mock.timers.tick(16*60000);
+  assert.equal((await ok('state')).paydayReport,undefined);
+  bank.activity.pop();
+  bank.accounts[0].balances.available-=400;
+  const changed=await ok('run',{});
+  assert.equal(changed.paydayReport.status,'changed');
+  assert.equal(changed.paydayReport.postedCents,null);
+  await ok('pilot/erase',{confirm:true});
+  assert.equal((await ok('state')).paydayReport,undefined);
 });
 
 test('a new posted paycheck pauses extras until the current deposit and next date are reviewed',async t=>{

@@ -24,8 +24,8 @@ const instructions = [
   'The stress scenario is hypothetical, with the next paycheck late and smaller than usual.'
 ].join(' ');
 
-// This is the entire model input. No transaction, account, credit, profile or
-// bill object (including user-entered labels) crosses the provider boundary.
+// The only financial snapshot eligible for a briefing or plan-aware chat.
+// No bank objects, bill labels, profile notes or saved goal details.
 function factsFor({plan:p,state},includePreview=false) {
   const goal=state.profile.goal;
   const check=p.paycheck;
@@ -60,6 +60,9 @@ const sharingPolicy='openai-briefing-v1';
 // This separate policy is for questions and the two previous user turns.
 // A pre-existing briefing choice never opts someone into sharing chat text.
 const chatPolicy='openai-chat-v1';
+// A separate grant is required to combine a question with plan totals.
+// Having both briefing and text chat enabled is insufficient on its own.
+const planChatPolicy='openai-chat-plan-v1';
 async function audienceFor(user,state) {
   const {source,primaryAccountId,savingsAccountIds}=state.planning;
   // Sandbox Plaid account IDs already incorporate the item. Live workspaces
@@ -76,9 +79,10 @@ export async function analystStatus(env,user,context) {
   const sameAudience=grant?.audience===audience;
   const mode=grant?.mode==='off'?'off':grant?.mode==='remember' && sameAudience?'remember':'ask';
   const chatEnabled=mode!=='off' && sameAudience && grant.chatPolicy===chatPolicy;
+  const planChatEnabled=chatEnabled && grant.planChatPolicy===planChatPolicy;
   // Reject a stale settings dialog, including one opened before a revocation.
-  const scope=await digest(JSON.stringify([audience,revision,mode,chatPolicy,chatEnabled]));
-  const preferences={mode,scope,chatEnabled};
+  const scope=await digest(JSON.stringify([audience,revision,mode,chatPolicy,chatEnabled,planChatPolicy,planChatEnabled]));
+  const preferences={mode,scope,chatEnabled,planChatEnabled};
   if(!env.OPENAI_API_KEY?.trim()) return {...preferences,status:'unconfigured'};
   if(!state.planning.confirmed || !plan.forecast || plan.status!=='ready' || plan.paydayReview ||
     plan.creditHoldReasons.length || !bankLifetime(plan,feed)) return {...preferences,status:'hold'};
@@ -93,16 +97,20 @@ export async function setAnalystPrivacy(env,user,context,form) {
   assertThat(eligible(env,user),403,'AI briefings are private to the invited account.');
   const {mode,scope}=form;
   assertThat(['ask','off','remember'].includes(mode) && typeof scope==='string' &&
-    (form.chatEnabled===undefined || typeof form.chatEnabled==='boolean'),400,'Choose an AI privacy setting.');
+    (form.chatEnabled===undefined || typeof form.chatEnabled==='boolean') &&
+    (form.planChatEnabled===undefined || typeof form.planChatEnabled==='boolean'),400,'Choose an AI privacy setting.');
   const status=await analystStatus(env,user,context);
   assertThat(status?.scope===scope,409,'Your plan or AI privacy setting changed. Reopen AI privacy.');
   const {state}=context;
   const chatEnabled=mode!=='off' && (form.chatEnabled??status.chatEnabled);
-  if((mode==='remember' && status.mode!=='remember') || (chatEnabled && !status.chatEnabled))
+  const planChatEnabled=chatEnabled && (form.planChatEnabled??status.planChatEnabled);
+  if((mode==='remember' && status.mode!=='remember') || (chatEnabled && !status.chatEnabled) ||
+    (planChatEnabled && !status.planChatEnabled))
     assertThat(status.status==='ready',409,'Refresh your plan before allowing new AI sharing.');
   if(mode==='off') state.analystPrivacy={mode};
   else if(mode==='remember' || chatEnabled)
-    state.analystPrivacy={mode,audience:await audienceFor(user,state),...(chatEnabled?{chatPolicy}:{})};
+    state.analystPrivacy={mode,audience:await audienceFor(user,state),
+      ...(chatEnabled?{chatPolicy}:{}),...(planChatEnabled?{planChatPolicy}:{})};
   else delete state.analystPrivacy;
 }
 
@@ -115,13 +123,14 @@ export async function requestChat(env,db,user,form,readPlan) {
     assertThat(status?.status==='ready' && status.snapshot===form.snapshot && context.plan.source===form.source,
       409,'Your plan or sharing choice changed. Refresh Penney before asking again.');
     assertThat(status.chatEnabled,403,'Check your chat sharing preference before sending a question.');
-    return context;
+    return {context,planChatEnabled:status.planChatEnabled};
   };
   await current();
   validateQuestion(form);
   await limitRequests(db,'analyst-chat/'+user.id,3600,40);
-  const {state}=await current();
-  const reply=await interpretQuestion(env,form,state.coach?.personal?.tone);
+  const {context,planChatEnabled}=await current();
+  const reply=await interpretQuestion(env,form,context.state.coach?.personal?.tone,
+    planChatEnabled?factsFor(context,true):undefined);
   await current();
   return {snapshot:form.snapshot,...reply};
 }

@@ -4,6 +4,9 @@ import {activityPage,wireActivity} from "./activity.mjs";
 import {autopayPage,wireAutopay} from "./autopay.mjs";
 import {penneyPage,wirePenney,submitQuestion,clearPenney} from "./penney.mjs";
 import {budgetPage,wireBudget} from "./budget.mjs";
+import {outlookPage,wireOutlook} from "./outlook.mjs";
+import {roadmapPage} from "./roadmap.mjs";
+import {goalEditor,reserveEditor,wireGoalEditor,goalFields} from "./saving.mjs";
 import {billStatus,billRegister,billTimeline} from "./bill-status.mjs";
 import {alertBell,alertsPage,alertPrefs,alertPreview,deviceStatus,setupPush,sameDevice,subscribePush,unsubscribePush} from "./alerts.mjs";
 import {paydayPage,paydayPreview} from "./payday.mjs";
@@ -24,6 +27,8 @@ const views = {
   plan: "Today",
   penney: "Penney",
   budget: "Budget",
+  outlook: "Breathing room",
+  roadmap: "Recovery plan",
   details: "Full cash plan",
   more: "More",
   privacy: "AI privacy",
@@ -431,9 +436,14 @@ function shell(content) {
     </main>${dock(view,views)}`;
 }
 const currentBank=()=>!waiting && !bankError && Date.now()<expiresAt && bankAligned(plan,bank,state?.planning);
+const planReady=()=>Boolean(currentBank() && state.planning.confirmed && plan.status==="ready" && !plan.issues?.length &&
+  plan.forecast?.days?.length && !plan.forecast.confirmPayday && !plan.paydayReview && !bank?.payday?.newIds?.length &&
+  !plan.creditHoldReasons?.length && Number.isSafeInteger(plan.safeToSpendCents) && plan.safeToSpendCents>=0);
+const planningContext=()=>({state,plan,bank,ready:planReady()});
 const canBrief=()=>!!(!temporarySampleLogin() && state?.analyst?.status==="ready" &&
   state.analyst.snapshot && state.analyst.mode!=="off" && currentBank());
 const penneyContext=()=>({
+  ready:planReady(),
   key:accountKey(), state,plan,bank,bills:visibleBills(),bankError,source:source(),canBrief:canBrief(),
   waiting:waiting || Date.now()>=expiresAt,
   askAI:canBrief() && state.analyst.chatEnabled ? async (question,history)=>{
@@ -462,8 +472,7 @@ function talkToPenney(text,typed=false) {
 function today() {
   if (!source() || !plan) return planPage();
   const current=currentBank();
-  const ready=current && state.planning.confirmed && plan.status==="ready" && plan.forecast && !plan.forecast.confirmPayday && !plan.paydayReview &&
-    !bank?.payday?.newIds?.length && !plan.creditHoldReasons?.length && Number.isSafeInteger(plan.safeToSpendCents) && plan.safeToSpendCents>=0;
+  const ready=planReady();
   const byId=matches(), actions=new Map(plan.actions?.map(item=>[item.billId,item]));
   const billRows=visibleBills().filter(b=>!b.bankAccountId || b.bankAccountId===state.planning.primaryAccountId)
     .map(bill=>({bill,status:billStatus(bill,byId.get(bill.id),actions.get(bill.id))}))
@@ -569,13 +578,13 @@ function briefingPanel(ready) {
     </div>
   </section>`;
 }
-async function savePrivacy(mode,scope,chatEnabled) {
+async function savePrivacy(mode,scope,chatEnabled,planChatEnabled) {
   const before=state;
   if (!scope || scope!==before.analyst?.scope) throw Error("Your plan changed. Reopen AI privacy.");
-  const {analyst}=await api("analyst/privacy",{mode,scope,chatEnabled});
+  const {analyst}=await api("analyst/privacy",{mode,scope,chatEnabled,planChatEnabled});
   if (before!==state || !analyst || analyst.mode!==mode)
     throw Error("Your plan changed. Refresh to check your AI privacy setting.");
-  if(!!before.analyst.chatEnabled!==!!analyst.chatEnabled) clearPenney();
+  if(!!before.analyst.chatEnabled!==!!analyst.chatEnabled || !!before.analyst.planChatEnabled!==!!analyst.planChatEnabled) clearPenney();
   state.analyst=analyst;
 }
 async function briefingDialog(button) {
@@ -1251,6 +1260,8 @@ function render() {
       details: planPage,
       more: () => morePage(state,coachUI),
       budget: () => budgetPage(plan,state,{intro,action,nav,esc,when,usd,bank}),
+      outlook: () => outlookPage(planningContext(),coachUI),
+      roadmap: () => roadmapPage(planningContext(),coachUI),
       penney: () => penneyPage(penneyContext()),
       privacy: () => privacyPage(state.analyst,coachUI),
       autopay: () => autopayPage(coachUI),
@@ -1268,6 +1279,7 @@ function render() {
   updateStatus();
   if(view==="activity") wireActivity(app,bank,spendingContext());
   if(view==="budget") wireBudget(app,plan,{esc,when,usd});
+  if(view==="outlook") wireOutlook(app);
   if(view==="penney") wirePenney(app,penneyContext);
   if(view==="autopay") wireAutopay(app,api,coachUI);
   const forecast = app.querySelector("[data-forecast]");
@@ -1455,6 +1467,32 @@ function clearUser() {
   render();
 }
 const commands = {
+  "open-outlook": b=>{
+    const mode=b.dataset.mode;
+    navigate("outlook");
+    for(const tab of app.querySelectorAll("[data-ol-test]"))if(tab.dataset.olTest===mode)tab.click();
+  },
+  "goal-edit": b=>{
+    if(!state.planning?.confirmed)return navigate("accounts");
+    let goal=b.dataset.id?state.goals?.items.find(g=>g.id===b.dataset.id):undefined;
+    if(b.dataset.id&&!goal)return announce("Reopen the recovery plan to review this goal.");
+    if(b.dataset.draft) {
+      const draft=JSON.parse(b.dataset.draft);
+      goal={...goal,label:draft.label,targetCents:draft.targetCents,savedCents:draft.savedCents,dueDate:draft.dueDate};
+    }
+    openDialog(goal?.id?"Edit goal":"New savings goal",goalEditor(state,goal,coachUI));
+    wireGoalEditor(editor.querySelector("#saving-goal"),coachUI);
+  },
+  "goal-remove": b=>{
+    const form=b.form;
+    form.innerHTML=note("Remove this goal from your plan? Your bank balance will stay the same.")+btns("Remove goal");
+    form.dataset.remove="yes";
+    form.querySelector("button").focus();
+  },
+  "reserve-settings": ()=>{
+    if(!state.planning?.confirmed)return navigate("accounts");
+    openDialog("Recovery targets",reserveEditor(state,coachUI));
+  },
   coach: b => {
     if (!state?.planning?.confirmed) return;
     openDialog("Personalize your plan", coachEditor(state,plan,bank,b.dataset.tab,coachUI));
@@ -1752,6 +1790,14 @@ async function saveForm(form) {
     yes = (k) => data.has(k),
     id = form.dataset.id;
   switch (form.id) {
+    case "saving-goal":
+    case "reserve-targets": {
+      const payload=goalFields(form,cents,form.dataset.remove==="yes");
+      await mutate("goals",payload);
+      if(view!=="roadmap")navigate("roadmap");
+      announce(payload.action==="remove"?"Savings goal removed.":payload.action==="reserves"?"Recovery targets updated.":"Goal saved. No money moved.");
+      break;
+    }
     case "coach": {
       const payload=coachValues(form);
       await mutate("coach",payload,payload.tab==="about"?"Personal details saved.":
@@ -1767,8 +1813,9 @@ async function saveForm(form) {
       const choice=get("mode");
       try {
         const enabled=choice!=='off' && yes('chatEnabled');
-        if(choice!==state.analyst.mode || enabled!==!!state.analyst.chatEnabled)
-          await savePrivacy(choice,form.dataset.scope,enabled);
+        const include=enabled && yes('planChatEnabled');
+        if(choice!==state.analyst.mode || enabled!==!!state.analyst.chatEnabled || include!==!!state.analyst.planChatEnabled)
+          await savePrivacy(choice,form.dataset.scope,enabled,include);
         render();
         announce(choice==="off"?"AI sharing is off.":"AI privacy saved.");
       } catch(e) {
@@ -2051,11 +2098,14 @@ document.addEventListener("submit", (e) => {
 document.addEventListener("change", (e) => {
   const f = e.target.form;
   if (!f) return;
-  if(f.id==="ai-privacy" && e.target.name==="mode") {
+  if(f.id==="ai-privacy" && ["mode","chatEnabled"].includes(e.target.name)) {
     const off=f.elements.mode.value==='off';
     const chat=f.elements.chatEnabled;
     if(off) chat.checked=false;
     chat.disabled=off || (state.analyst.status!=='ready' && !state.analyst.chatEnabled);
+    const summary=f.elements.planChatEnabled;
+    if(!chat.checked)summary.checked=false;
+    summary.disabled=off || !chat.checked || (state.analyst.status!=="ready"&&!state.analyst.planChatEnabled);
   }
   if(f.id==="analyst" && e.target.name==="remember")
     f.querySelector('[type="submit"]').textContent=e.target.checked?"Remember & get briefing":"Share once & get briefing";

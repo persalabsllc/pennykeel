@@ -23,6 +23,10 @@ export function privacyPage(analyst,ui){
         ${analyst.mode==='off' || analyst.status!=='ready'&&!analyst.chatEnabled?'disabled':''}>
         <span><b>Use OpenAI for chat</b><small>Remember this choice for this plan. When you send a message, OpenAI gets what you type, up to two earlier messages you shared in this chat, and your tone preference. This can use API credits.</small></span></label>
       <small class="muted">Keep passwords, account numbers and other sensitive details out of chat. Leave this unchecked to keep questions in this tab.</small>
+      <label class="pk-chat-opt check"><input type="checkbox" name="planChatEnabled" ${analyst.planChatEnabled?'checked':''}
+        ${!analyst.chatEnabled || analyst.mode==='off' || analyst.status!=='ready'&&!analyst.planChatEnabled?'disabled':''}>
+        <span><b>Include plan totals in chat</b><small>Optional. When you type a question, also share a plan summary with OpenAI so Penney can choose what to check. This includes checking, bills and living cost totals, cushion, spending limits, savings suggestions, plan focus, dates, estimated pay and forecast risks. It can include gas, groceries and a late paycheck scenario.</small></span></label>
+      <small class="muted">The summary leaves out account details, individual bills, saved goal names and transactions. Turn it off anytime. Penney can still calculate on this device.</small>
       <h2>AI briefings</h2>
       <fieldset class="pk-group"><legend class="sr-only">OpenAI permission</legend>${options.map(([id,title,note])=>
         `<label class="pk-row"><span class="pk-rowtext"><b>${title}</b><small>${note}</small></span>

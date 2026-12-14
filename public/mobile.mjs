@@ -11,6 +11,7 @@ const paths = {
   lock:'M5 10h14v11H5Zm3 0V7a4 4 0 1 1 8 0v3m-4 4v3',
   calendar:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2Zm3-3v5m8-5v5M3 11h18m-13 5h4',
   trend:'M4 4v16h17M7 14l4-5 4 3 6-8',
+  target:'M21 12a9 9 0 1 1-9-9m5 9a5 5 0 1 1-5-5m0 5 9-9m-4 0v4h4',
   list:'M8 6h13M8 12h13M8 18h13M3 6h.2M3 12h.2M3 18h.2',
   payment:'M4 7h15l-4-4m4 14H4l4 4',
   settings:'M4 7h7m5 0h4M4 17h3m5 0h8M11 5h5v4h-5Zm-4 10h5v4H7Z',
@@ -23,7 +24,7 @@ export const icon=(key,size=22)=>`<svg class="pk-icon" width="${size}" height="$
 export const orb=`<span class="pk-orb" aria-hidden="true"><svg width="62%" height="62%" viewBox="0 0 26 26" fill="white"><path d="M10.5 3Q12 12 21 13.5Q12 15 10.5 24Q9 15 0 13.5Q9 12 10.5 3ZM20 0Q21 5 26 6Q21 7 20 12Q19 7 14 6Q19 5 20 0Z"/></svg></span>`;
 export const logo=`<span class="pk-logo" aria-hidden="true"><svg width="29" height="29" viewBox="0 0 32 32" fill="white"><path d="M15 3Q13 13 4 20H15Z"/><path d="M17 8Q20 16 27 20H17Z" opacity=".81"/><path d="M3 22H29L24 26H8Z"/></svg></span>`;
 export function dock(view,views) {
-  const active=({activity:'budget',details:'budget',spending:'budget',forecast:'budget',payday:'budget',
+  const active=({activity:'budget',details:'budget',spending:'budget',forecast:'budget',payday:'budget',roadmap:'budget',outlook:'budget',
     autopay:'bills',pilot:'more',accounts:'more',credit:'more',privacy:'more'})[view]||view;
   return `<nav class="pk-tabs" aria-label="Planner views">${['plan','bills','penney','budget','more'].map(k=>
     `<button type="button" data-action="nav" data-view="${k}" ${active===k?'aria-current="page"':''}>
@@ -60,8 +61,10 @@ export function morePage(state,ui) {
   const mode=state.analyst?.mode;
   const group=(heading,items)=>`<section><h2>${heading}</h2><div class="pk-group">${items.filter(Boolean).map(row).join('')}</div></section>`;
   return `<div class="pk-more"><h1>More</h1><div class="pk-more-grid"><div>${group('Money',[
+    {to:'outlook',shape:'trend',tone:'blue',label:'Breathing room',note:'Compare the next 30, 60 and 90 days'},
+    {to:'roadmap',shape:'target',tone:'purple',label:'Recovery plan',note:'Reserves and savings goals'},
     {to:'activity',shape:'list',label:'Transactions',note:'Search bank activity'},
-    {to:'payday',shape:'calendar',tone:'teal',label:'Payday manager'},
+    {to:'payday',shape:'calendar',tone:'teal',label:'Payday manager',note:'Report card and next paycheck'},
     {to:'forecast',shape:'trend',tone:'purple',label:'90-day forecast'},
     {to:'spending',shape:'budget',tone:'amber',label:'Spending',note:'Categories and subscriptions'},
     {to:'details',shape:'bills',label:'Full cash plan',note:'Reserves, savings and debt'},
@@ -103,9 +106,14 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,canBrief,now
   const cash=paycheck?usd(paycheck.incomeCents):'';
   const billRow=next?row({action:'bill',attrs:'data-id="'+esc(next.bill.id)+'"',shape:'bills',
     tone:task?'amber':'blue',label:esc(next.bill.label),note:esc(next.status.label+' · Due '+when(next.bill.dueDate)),value:usd(next.bill.amountCents)}):'';
-  const payRow=row({to:'payday',shape:'calendar',tone:review?'amber':'teal',
-    label:review?'Review payday':'Next paycheck',note:review?'Check recent deposits':(expected?'Expected ':'')+esc(whenPaid),
-    value:cash?'~'+cash:''});
+  const report=state.paydayReport;
+  const checkPay=ready && report && report.accountId===bank?.payday?.accountId &&
+    report.asOf===bank.asOf && report.through===bank.payday?.through && ['check','changed'].includes(report.status);
+  const payRow=row({to:'payday',shape:'calendar',tone:review||checkPay?'amber':'teal',
+    label:review?'Review payday':checkPay?'Check bank activity':'Next paycheck',
+    note:review?'Open your payday report card':checkPay?
+      (report.status==='changed'?'An earlier payroll match changed':'No new payroll match yet'):(expected?'Expected ':'')+esc(whenPaid),
+    value:cash&&!checkPay?'~'+cash:''});
   const amountSize=amount.length>12?'small':amount.length>8?'medium':'large';
   const reason=p.issues?.[0];
   const tip=!ready ?
@@ -138,6 +146,10 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,canBrief,now
     </section></div><div class="pk-upcoming">
       <div class="pk-section"><h2>Up next</h2>${nav('bills','All bills')}</div>
       <div class="pk-group">${waiting?row({to:'accounts',shape:'bank',tone:'amber',label:'Check your connection',note:'Pay and bill updates are on hold'}):review?payRow+billRow:billRow+payRow}</div>
+      <div class="pk-planning">
+        ${link('outlook',chip('trend','blue')+'<span>Breathing room</span>')}
+        ${link('roadmap',chip('target','purple')+'<span>Recovery plan</span>')}
+      </div>
       <div class="pk-footer">${nav('details','Full cash plan')}${action('sync','Check now')}</div>
     </div></div></div>`;
 }

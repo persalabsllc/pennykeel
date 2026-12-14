@@ -38,6 +38,16 @@ The preview starts with current checking after outstanding debits and runs throu
 
 Open **More → Payment practice** to try [scheduled payments](scheduled-payments.md) with fictional payees and a separate practice balance. PennyKeel cannot submit real payments.
 
+## Checking in between paydays
+
+**Breathing room** compares current checking with days 30, 60 and 90, counting today as day one. The chart shows daily lows before deposits and closing balances after deposits. Try the late and smaller check or remove all future deposits. The essentials section uses current funds through the first payday, after protected bills and the cushion. A gap against the cushion can exist even when checking stays positive.
+
+**Payday manager** shows the payday report card. It keeps the earlier estimate when a newly identified live payroll deposit needs review. A draw and commission can appear as separate deposits. Amount and timing comparisons require a consistent payer within three days of the estimate. Check transactions if an expected deposit has no match or a prior match changed. Confirming the next payday never adds posted income to checking a second time.
+
+**Recovery plan** tracks the checking cushion, a starter emergency fund and months of expenses. The initial targets of $1,000 and three months are editable. Savings milestones use the same pool, less the savings you marked for other goals. A month of costs uses the highest of three 30-day blocks. Estimated reserve dates require current savings and consistent payroll that can withstand the late and smaller scenario. Dates stop at 90 days.
+
+You can plan a longer savings goal using a target amount, a deadline and the amount already saved. The monthly pace uses calendar months and rounds up to the cent. Review and save changes yourself, including any money you set aside. A goal changes the progress tracker and reserve estimates. It never changes checking, initiates transfers or raises the spending limit.
+
 ## Ask Penney
 
 On **Today**, type a question or open the **Penney** tab. The browser uses the same checking account, bill matches and plan as the other views. Try “Can I spend $40?” followed by “What if pay is late?” or ask about a bill by name. Open the linked bill to inspect its bank evidence. A posted debit does not prove the biller credited the payment.
@@ -46,7 +56,13 @@ Try “Can I buy a $200 bike next month?” and reply “I was thinking around t
 
 You can also give a total such as “I expect $3,000 in deposits by the 15th.” Penney keeps the purchase price separate and tests the total once, after that day’s expenses. The total replaces all projected pay in this simulation so income is counted only once. Earlier bills can still leave a gap. Open **See this forecast** to adjust the date or **Reset simulation** to restore the usual schedule. The estimate stays out of your saved plan.
 
-Questions stay in this tab by default. **More → AI privacy → Use OpenAI for chat → Save preference** enables interpretation for typed messages on the selected plan. Briefing permission alone leaves chat local. When enabled, OpenAI receives the question, up to two earlier shared questions from that conversation and the preferred tone. Anything in those messages can be shared, so leave out passwords, account numbers and private identifiers. The app adds no bank records, plan totals or assistant replies. Quick suggestions stay local.
+Try “Will I be better off this time next month? I’m worried about gas.” Penney checks the same calendar date next month and can test a revised take-home total. “How much can I spend this weekend?” uses the remaining funded allowance. If the weekend extends beyond this pay period, check again after payday. Ask about rent, electricity and phone together to see which entries need attention. Confirm service deadlines with each provider.
+
+“I want a $4,000 vacation in six months” prepares a draft. Follow up with “I’ve already saved $500” or “What about eight months instead?” Use **Review goal** to check the details before saving. Ask “How much can I save?” to compare the current savings suggestion with the pace needed for your goals.
+
+Questions stay in this tab by default. **More → AI privacy → Use OpenAI for chat → Save preference** enables interpretation for typed messages on the selected plan. Briefing permission alone leaves chat local. When enabled, OpenAI receives the question, up to two earlier shared questions from that conversation and the preferred tone. Anything in those messages can be shared, so leave out passwords, account numbers and private identifiers. Quick suggestions stay local.
+
+**Include plan totals in chat** is a separate opt-in. It lets the server add a limited summary of balances, planned costs, allowances, dates, plan focus, estimated pay and forecast risks to help select calculations. This summary excludes transaction rows, individual bills, saved goal names, personal notes and login details. Existing permissions leave this option off. Clear it and save to continue using chat without the summary.
 
 OpenAI helps distinguish a price change, a date correction and an income estimate. It can also select a greeting or clarification. PennyKeel still computes the answer and looks up bank evidence. Each request uses the Responses API with `store: false` and may use API credits. After 40 attempts an hour or if the provider is unavailable, Penney can answer supported questions locally. Clearing the conversation, changing chat permission or reloading the plan resets this tab’s context. Clear the checkbox and save to stop chat sharing. **Off** disables both chat sharing and briefings.
 

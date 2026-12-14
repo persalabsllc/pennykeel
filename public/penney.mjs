@@ -1,6 +1,7 @@
 // Penney answers from the same account, feed and plan as the rest of the app.
 // Chat interpretation is optional. All amounts, dates, and payment evidence
 // come from the local plan. Briefings are a separate permission.
+import {householdAnswer,payReportAnswer} from './household-chat.mjs';
 import {orb} from './mobile.mjs';
 import {purchaseAmount,datedPurchase} from './purchase.mjs';
 import {simulate} from './projection.mjs';
@@ -19,7 +20,8 @@ const norm = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const reply = (text,view,cta,extra) => ({text,view,cta,...extra});
 const budget = (text,extra) => reply(text,'budget','View budget',extra);
-const prompts = {noPay:'What if there are no deposits?',math:'Show the math',onTime:'What if it’s on time?',spend:'What can I spend?',bills:'Any bills due?',pay:'When is payday?',late:'What if pay is late?',
+const prompts = {weekend:'What can I spend this weekend?',savings:'How much should I save?',outlook:'Will I be better off next month?',priorities:'What should I protect first?',goal:'Help me set a savings goal',
+  noPay:'What if there are no deposits?',math:'Show the math',onTime:'What if it’s on time?',spend:'What can I spend?',bills:'Any bills due?',pay:'When is payday?',late:'What if pay is late?',
   food:'Gas and groceries?',buy:'Can I spend $40?',explain:'Show the math',month:'What about last month?',dining:'Dining this month?',today:'How am I doing?'};
 
 function bankHold(c) {
@@ -186,7 +188,7 @@ function breakdown(p) {
     'details','See full plan',{parts:parts.filter(([_,n],i)=>i===0||n>0),next:['bills','food','late']});
 }
 
-export function answerPenney(question,c,prior={},intent='') {
+export function answerPenney(question,c,prior={},intent='',analysis={}) {
   const raw=String(question||'').trim().slice(0,320), q=norm(raw), p=c.plan;
   const checkHistory=/\b(did i|did we|have i|have we|did you|was|were)\b/.test(q);
   const describingPay=/\b(?:my|our|next|expected|take home) pay\b|\bpay (?:is|comes|will be|ends up)\b/.test(q);
@@ -194,11 +196,21 @@ export function answerPenney(question,c,prior={},intent='') {
     /\bschedule\b.*\d/.test(q) || !describingPay && (/^pay\b/.test(q) || /\bpay\b.*\d/.test(q))))
     return reply('I can check a payment or show you a bill. I can’t send, schedule or change payments here.','bills','View bills');
   if(/\b(privacy|share|openai|sharing)\b/.test(q))
-    return reply(c.askAI?'With chat enabled, OpenAI gets your message, up to two earlier shared questions and your tone. I calculate the numbers here.':'Your questions stay in this tab. Chat sharing and OpenAI briefings have separate controls.','privacy','AI privacy');
+    return reply(c.askAI?'With chat enabled, OpenAI gets your message, up to two earlier shared questions and your tone.'+
+      (c.state.analyst?.planChatEnabled?' You also enabled a summary of plan totals, dates, pay estimates and risks.':' Your plan totals stay here.')+
+      ' I calculate the numbers here.':'Your questions stay in this tab. Chat sharing and OpenAI briefings have separate controls.','privacy','AI privacy');
   const offline=bankHold(c);
   if(offline)return offline;
+  const payroll=/\b(paycheck|payday|payroll|direct deposit|my check|my deposit)\b/.test(q);
+  if(!/\b(rent|mortgage|electricity|phone|bills?|payment)\b/.test(q) && (intent==='pay_report' || payroll &&
+      /\b(posted|post|come in|hit|landed|arrived|report|compared|compare|received)\b/.test(q) && !/\b(will|if|expected to)\b/.test(q))) {
+    const receipt=payReportAnswer(c);
+    if(receipt)return receipt;
+  }
   const held=planHold(c);
   if(!held) {
+    const planned=householdAnswer(raw,q,c,prior,intent,analysis);
+    if(planned)return planned;
     const projected=datedPurchase(raw,p,prior,intent);
     if(projected)return projected;
   }
@@ -280,7 +292,7 @@ export function clearPenney() {session=null;}
 function conversation(c) {
   // Reset after a fresh workspace load or a hold, even without navigation.
   const held=bankHold(c)||planHold(c);
-  const marker=JSON.stringify([c.key,!!c.askAI,c.plan?.asOf,c.plan?.observedAt,c.plan?.transactionsSyncedAt,held?.text,c.canBrief]);
+  const marker=JSON.stringify([c.key,!!c.askAI,!!c.state.analyst?.planChatEnabled,c.plan?.asOf,c.plan?.observedAt,c.plan?.transactionsSyncedAt,held?.text,c.canBrief]);
   if(!session || session.marker!==marker || session.plan!==c.plan || session.bank!==c.bank)
     session={marker,plan:c.plan,bank:c.bank,turns:[],held};
   return session;
@@ -321,7 +333,7 @@ export async function submitQuestion(question,getContext,typed=true) {
   const current=getContext();
   if(conversation(current)!==active)return;
   const valid=response && response.snapshot===snapshot && current.state.analyst?.snapshot===snapshot;
-  const local=answerPenney(q,current,prior,valid?response.intent:'');
+  const local=answerPenney(q,current,prior,valid?response.intent:'',valid?response.analysis:undefined);
   turn.shared=!!valid;
   // Keep a single answer. If the plan already answers the question, a
   // provider error or a duplicate acknowledgment adds no information.
@@ -349,7 +361,11 @@ const icons={
 };
 const icon=(name,size=19)=>`<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="${icons[name]}"/></svg>`;
 const card=(label,value,sub='')=>`<span>${esc(label)}${sub?`<small>${esc(sub)}</small>`:''}</span><b>${esc(value)}</b>`;
-const jump=answer=>answer.projection?
+const jump=answer=>answer.goalDraft?
+  `<button type="button" class="pn-link" data-action="goal-edit" data-id="${esc(answer.goalDraft.id)}" data-draft="${esc(JSON.stringify(answer.goalDraft))}">${esc(answer.cta)}${icon('forward',15)}</button>`:
+  answer.outlookMode?
+  `<button type="button" class="pn-link" data-action="open-outlook" data-mode="${esc(answer.outlookMode)}">${esc(answer.cta)}${icon('forward',15)}</button>`:
+  answer.projection?
   `<button type="button" class="pn-link" data-action="purchase-forecast" data-amount="${answer.projection.amount}" data-date="${esc(answer.projection.date)}" data-scenario="${esc(answer.projection.scenario)}" data-test-pay="${answer.projection.testPay||''}" data-test-pay-date="${esc(answer.projection.testPayDate)}">${esc(answer.cta)}${icon('forward',15)}</button>`:
   !answer.view?'':`<button class="pn-link" type="button" data-action="nav" data-view="${esc(answer.view)}">${esc(answer.cta)}${icon('forward',15)}</button>`;
 function message(answer) {
@@ -362,9 +378,9 @@ function message(answer) {
     ${jump(answer)}</div>`;
 }
 const starters=[
-  ['spend','wallet','Check my budget'],
-  ['bills','receipt','Review my bills'],
-  ['late','time','Test a late paycheck']
+  ['outlook','time','Will I be better off next month?'],
+  ['weekend','wallet','What can I spend this weekend?'],
+  ['priorities','receipt','What should I protect first?']
 ];
 function welcome(c,hold) {
   const greeting=address(c.state.coach?.personal,'What’s on your mind?');
@@ -384,7 +400,7 @@ function messages(c,turns,held) {
 }
 function choices(c,turns,held) {
   if(turns.at(-1)?.answer.pending)return '';
-  const next=held?[]:turns.length ? turns.at(-1).answer.next || ['spend','bills','pay'] : ['buy','food','dining'];
+  const next=held?[]:turns.length ? turns.at(-1).answer.next || ['spend','bills','pay'] : ['savings','goal','bills'];
   const briefing=!held&&c.canBrief?`<button type="button" data-action="analyst" aria-haspopup="dialog">${icon('spark',17)} My briefing</button>`:'';
   return next.map(key=>`<button type="button" data-ask="${key}">${esc(prompts[key])}</button>`).join('')+briefing;
 }

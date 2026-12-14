@@ -6,6 +6,8 @@ PennyKeel runs beside the household’s usual routine. It reads bank data and re
 
 Ask **Penney** about your budget or a bill directly from **Today**. Your typed questions stay in that tab by default. The invited member can enable **More → AI privacy → Use OpenAI for chat**. Each typed question then shares its text, up to two previous questions already shared in this chat and your tone preference with OpenAI. Leave out credentials and private identifiers. PennyKeel calculates the figures locally. See [chat privacy and controls](decision-engine.md#ask-penney).
 
+The separate **Include plan totals in chat** option is off by default. It adds a limited financial summary to typed questions. The summary excludes individual bills, transaction rows and saved goal names. Penney can still calculate answers with this option off.
+
 The invited member can also request an **AI briefing** based on selected financial totals. Under **More → AI privacy**, keep **Ask each time** (the default), choose **Allow when I ask** to remember permission for this plan, or select **Off**. Remembering the choice never starts a request. The review works with AI off. A briefing cannot change the plan and does not enter the review history. See [AI briefing](decision-engine.md#ai-briefing) for the fields, limits and checks.
 
 ## Try it with fictional data

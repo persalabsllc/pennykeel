@@ -1,3 +1,4 @@
+import {budgetParts} from "./budget.mjs";
 import {paycheckPanel} from "./paycheck.mjs";
 const cadence = {weekly:"Weekly",biweekly:"Every two weeks",semimonthly:"Twice a month",monthly:"Monthly"};
 const plus = (date,days) => new Date(Date.parse(date)+days*86400000).toISOString().slice(0,10);
@@ -65,6 +66,67 @@ function posted({pay,saved,partial},bank,{esc,usd,when,nav}) {
       `<p>${esc(first.label)} · ${when(first.date,full)}</p>`}
     ${compare ? `<p class="pd-compare">${delta ? usd(Math.abs(delta))+(delta>0?" more":" less")+" than the last check from this payer." : "Same amount as the last check from this payer."}</p>` : ""}
     ${foot || '<div class="source-stamp">Your plan starts with available checking. Posted pay is never added a second time.</div>'}
+  </section>`;
+}
+
+// Only use a report aligned with the exact checking feed on this screen.
+// The bank can change between the state, plan and history requests.
+function reportCard(report,{pay,saved},bank,p,{esc,usd,when,nav,action}) {
+  if(!report || saved || report.accountId!==pay.accountId || report.asOf!==bank.asOf ||
+      report.through!==pay.through || (report.status==='review')!==!!pay.newIds.length)return '';
+  const {status,expectedDate,expectedCents,deltaCents,deposits,postedCents,parts,daysFromExpected,upcoming}=report;
+  const current=status==='review'||status==='confirmed';
+  const date=d=>d?esc(when(d)):'Date needed';
+  const amt=c=>Number.isSafeInteger(c)?esc(usd(c)):'No estimate';
+  const cell=(name,money,small)=>`<div><span>${name}</span><strong>${money}</strong><span>${small}</span></div>`;
+  const row=(name,value)=>`<div class="pr-row"><span>${name}</span><b>${value}</b></div>`;
+  const dates=deposits.length && deposits[0].date!==deposits.at(-1).date ?
+    date(deposits[0].date)+' – '+date(deposits.at(-1).date) : date(deposits[0]?.date);
+  const timing=daysFromExpected===0?'On time':daysFromExpected==null?'':Math.abs(daysFromExpected)+
+    (Math.abs(daysFromExpected)===1?' day':' days')+(daysFromExpected<0?' early':' late');
+  const variance=deltaCents===0?'Right on estimate':deltaCents==null?'':
+    amt(Math.abs(deltaCents))+(deltaCents>0?' above estimate':' below estimate');
+  const due=upcoming.date && upcoming.date<=pay.through;
+  const heading=({review:'Review pay',confirmed:'Reviewed',changed:'Check activity',check:'Check activity',watching:'Watching'})[status];
+  const cmp=deposits.length && deposits[0].date!==deposits.at(-1).date?'Last deposit '+timing.toLowerCase():timing;
+  const insights=[variance,timing?cmp:''].filter(Boolean).join(' · ');
+  // Resolve the displayed payer only from the independently loaded feed.
+  // Two indistinguishable credits are never attributed by guesswork.
+  const payer=d=>{
+    const matches=pay.sources.filter(s=>s.deposits.some(x=>x.date===d.date && x.amountCents===d.amountCents));
+    return matches.length===1 ? esc(matches[0].label) : 'Posted';
+  };
+  const previous=pay.sources[0]?.deposits[0];
+  const details=current?`<details><summary>${deposits.length===1?'Deposit details':deposits.length+' deposits'}</summary>
+    ${deposits.map(d=>row(payer(d)+' · '+date(d.date),amt(d.amountCents))).join('')}
+    ${parts?.map((a,i)=>a?row('Planned '+['base / draw','commission','other'][i],amt(a)):'').join('')||''}
+    ${nav('activity','View transactions →')}</details>`:
+    previous && status!=='changed'?row('Last posted · '+date(previous.date),amt(previous.amountCents)):'';
+  const statusText=status==='changed'?'The bank activity for your last report changed. Review it before relying on that check.':
+    status==='check'?'I haven’t identified this check yet. Look for a pending deposit or a different bank description.':
+    !current?(p.paycheckHold?'A deposit needs a closer look. Check your transactions before counting new pay.':
+      bank.source!=='live'?'This is a preview. A live bank review compares new payroll with the plan.':
+      'I’ll compare this with new payroll when it posts in checking.'):
+    !report.comparable?'I can’t reliably match this payroll with the expected check. Check the dates and payer.':
+    deltaCents===null?'There was no take-home estimate to compare.':
+    deltaCents<0?'If your pay comes in parts, check for another deposit.':'';
+  const ready=current && status==='confirmed' && p.status==='ready' && !p.paydayReview && !p.creditHoldReasons?.length &&
+    !p.issues?.length && !due && Number.isSafeInteger(p.safeToSpendCents);
+  const balanced=ready && budgetParts(p);
+  const label=report.estimateSource==='history'||(!current && upcoming.source==='history')?'Estimated':'Expected';
+  const postLabel=current?amt(postedCents):status==='changed'?'Recheck':'Waiting';
+  return `<section class="panel pr-card">
+    <div class="pr-header"><h2>Payday report</h2><span class="pr-tag pr-${esc(status)}">${esc(heading)}</span></div>
+    <div class="pr-compare">${cell(label,amt(expectedCents),date(expectedDate))}
+      ${cell('Posted',postLabel,current?dates:'As of '+date(pay.through))}</div>
+    ${insights?`<div class="pr-delta${deltaCents<0?' pr-short':''}">${insights}</div>`:''}
+    ${statusText?`<p>${statusText}</p>`:''}${details}
+    ${balanced?row('Extras through '+date(p.periodEnd),amt(p.safeToSpendCents)):
+      ready?'<p>Check the breakdown. The plan totals don’t match the available balance.</p>':''}
+    ${current?'<p>The plan starts with '+(balanced?amt(p.availableCents)+' in checking':'available checking')+'. Posted pay is never added a second time.</p>':''}
+    ${status==='confirmed' && upcoming.date?`<p>${due?'Check for new payroll':'Next expected pay'} · ${date(upcoming.date)}${upcoming.cents?' · '+amt(upcoming.cents):''}</p>`:''}
+    ${!current && (status!=='watching'||p.paycheckHold)?nav('activity','Check transactions →'):
+      !current && expectedCents===null && p.status==='ready' && !p.paydayReview?action('coach','Add take-home estimate','quiet','data-tab="income"'):''}
   </section>`;
 }
 
@@ -171,7 +233,7 @@ export function paydayPage(p,bank,state,ui) {
     ${note("Payday confirmation and spending amounts will be available once your balance and activity are up to date.")}
     ${nav("plan","Review your plan →")}</section>` : cash(p,ui);
   return title+`<div class="pd-grid">
-    <div class="stack pd-main">${posted(snapshot,bank,ui)}${next}${paycheckPanel(p,state,ui)}</div>
+    <div class="stack pd-main">${reportCard(state.paydayReport,snapshot,bank,p,ui)||posted(snapshot,bank,ui)}${next}${paycheckPanel(p,state,ui)}</div>
     ${split}${pay.sources.length||pay.hasReversal ? history(snapshot,ui):""}
   </div>`;
 }

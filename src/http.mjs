@@ -1,4 +1,13 @@
 export const pages = {
+  '/household-chat.mjs': {file:'household-chat.mjs',type:'text/javascript; charset=utf-8'},
+  '/goal-chat.mjs': {file:'goal-chat.mjs',type:'text/javascript; charset=utf-8'},
+  '/priority-chat.mjs': {file:'priority-chat.mjs',type:'text/javascript; charset=utf-8'},
+  '/roadmap.mjs': {file:'roadmap.mjs',type:'text/javascript; charset=utf-8'},
+  '/saving.mjs': {file:'saving.mjs',type:'text/javascript; charset=utf-8'},
+  '/outlook.mjs': {file:'outlook.mjs',type:'text/javascript; charset=utf-8'},
+  '/outlook.css': {file:'outlook.css',type:'text/css; charset=utf-8'},
+  '/roadmap.css': {file:'roadmap.css',type:'text/css; charset=utf-8'},
+  '/payday-report.css': {file:'payday-report.css',type:'text/css; charset=utf-8'},
   '/purchase-date.mjs': {file:'purchase-date.mjs', type:'text/javascript; charset=utf-8'},
   '/purchase.mjs': {file:'purchase.mjs', type:'text/javascript; charset=utf-8'},
   '/mobile.css': {file:'mobile.css', type:'text/css; charset=utf-8'},

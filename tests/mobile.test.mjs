@@ -45,7 +45,13 @@ test('five primary destinations keep the secondary tools reachable',()=>{
   assert.equal(nav.match(/<button/g).length,5);
   assert.match(nav,/data-view="more" aria-current="page"/);
   const more=morePage(state,ui);
-  for(const key of ['activity','forecast','spending','details','autopay','privacy','credit','accounts','pilot','payday'])
+  for(const key of ['activity','forecast','spending','details','autopay','privacy','credit','accounts','pilot','payday','outlook','roadmap'])
     assert.ok(more.includes('data-view="'+key+'"'),key);
   assert.match(more,/Allow when I ask/);
+});
+test('Today flags an unmatched payday only on current account evidence',()=>{
+  const paydayReport={status:'check',asOf:bank.asOf,accountId:'c'};
+  assert.match(today({state:{...state,paydayReport}}),/No new payroll match yet/);
+  paydayReport.accountId='old';
+  assert.doesNotMatch(today({state:{...state,paydayReport}}),/No new payroll match yet/);
 });

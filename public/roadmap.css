@@ -1,0 +1,94 @@
+.rm-page {
+  --rm-mute:#536482;
+  --rm-blue:#095dd6;
+  --rm-rule:#e7ecf7;
+  font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere;
+  max-width:1040px;
+  margin:auto;
+}
+.rm-page .rm-pair,.rm-base {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:3px 10px}
+.rm-grid,.rm-grid>div {display:grid;gap:16px;min-width:0;align-content:start}
+.rm-grid {margin-top:14px;grid-template-columns:minmax(0,1fr)}
+.rm-card,.rm-hero {
+  min-width:0;
+  padding:18px;
+  border-radius:26px;
+  background:white;
+  box-shadow:var(--pk-shadow);
+}
+.rm-page .rm-link,.rm-page summary {
+  border:0;
+  color:var(--rm-blue);
+  background:none;
+  min-height:44px;
+  padding:0;
+  font-size:.9rem;
+  font-weight:620;
+}
+.rm-page summary {line-height:44px;cursor:pointer}
+.rm-card .rm-pair>.rm-link {min-width:44px;text-align:right}
+.rm-card>.rm-pair:first-child {margin-top:-8px}
+.rm-page p {font-size:.88rem;line-height:1.4;color:var(--rm-mute);margin:3px 0 0}
+.rm-page .rm-hero {
+  color:white;
+  overflow:hidden;
+  background:radial-gradient(ellipse at 100% 3%,#189ada,transparent 62%),linear-gradient(135deg,#193389,#3352d6 74%,#4c42d9);
+  box-shadow:0 10px 23px -7px #294dc055;
+  padding:21px 21px 6px;
+  position:relative;
+}
+.rm-hero .rm-pair {flex-wrap:nowrap}
+.rm-hero .rm-pair>div:first-child {min-width:0}
+.rm-hero .rm-link {color:white}
+.rm-hero .rm-link::after {content:"";display:inline-block;width:.4rem;height:.4rem;border:solid currentColor;border-width:1.8px 1.8px 0 0;transform:rotate(45deg);margin-left:6px}
+.rm-hero h2 {font-size:1.06rem;letter-spacing:-.018em}
+.rm-hero strong {display:block;margin:.35rem 0;font-weight:740;letter-spacing:-.047em;line-height:1.09;font-size:clamp(1.85rem,7.5vw,2.4rem)}
+.rm-hero p {color:#f6f9ff}
+.rm-base {border-top:1px solid #ffffff40;margin-top:16px}
+.rm-ring {flex:none;position:relative;width:clamp(72px,21vw,105px);display:grid;place-items:center}
+.rm-ring svg,.rm-ring b {grid-area:1/1}
+.rm-ring b {font-size:1.05rem;letter-spacing:-.045em}
+.rm-ring svg {width:100%;height:auto;filter:drop-shadow(0 0 6px #43e4ff60)}
+.rm-ring circle {stroke:#ffffff40;stroke-width:9;fill:none}
+.rm-ring .rm-done {stroke:#87ffdb}
+.rm-page ol {list-style:none;padding:0;margin:9px 0 12px}
+.rm-page li {display:grid;grid-template-columns:23px minmax(0,1fr);gap:12px;position:relative;font-size:.94rem;padding-bottom:16px}
+.rm-page li:last-child {padding-bottom:0}
+.rm-page li:not(:last-child)::before {content:"";position:absolute;left:10px;top:23px;bottom:0;border-left:2px solid var(--rm-rule)}
+.rm-page li.rm-met::before {border-color:#b6e7d9}
+.rm-dot {width:22px;height:22px;display:grid;place-items:center;border-radius:50%;border:2px solid #ced9e9;color:white}
+.rm-met .rm-dot {background:#0b8c72;border-color:#0b8c72}
+.rm-next .rm-dot {border-color:#236af6;box-shadow:0 0 0 4px #eaf2ff}
+.rm-next .rm-dot::after {content:"";width:10px;height:10px;border-radius:50%;background:#236af6}
+.rm-page .rm-met p {color:#06755f}
+.rm-page .rm-next p,.rm-goal b {color:var(--rm-blue)}
+.rm-page .rm-tip,.rm-page .rm-warning {padding:12px 14px;border-radius:16px;font-size:.9rem;margin-top:14px}
+.rm-page .rm-tip {background:linear-gradient(115deg,#ebf4ff,#f3f0ff);color:#233f75}
+.rm-page .rm-warning {background:#fff1e5;color:#963e0a}
+.rm-card details {margin:4px 0 -8px}
+.rm-card details[open] {margin-bottom:2px}
+.rm-card details p+p {margin-top:.75rem}
+.rm-goal {border-top:1px solid var(--rm-rule);padding:6px 0 12px}
+.rm-goal h3 {font-size:1rem}
+.rm-goal p {margin:0}
+.rm-goal b {font-size:.89rem}
+.rm-goal progress {display:block;border:0;appearance:none;width:100%;height:9px;overflow:hidden;border-radius:9px;background:#e8edf6;accent-color:var(--rm-blue);margin:10px 0 7px}
+.rm-goal progress::-webkit-progress-bar {background:#e8edf6}
+.rm-goal progress::-webkit-progress-value {background:linear-gradient(100deg,#247bff,#604efc);border-radius:9px}
+.rm-page .rm-foot {font-size:.81rem}
+.rm-later {padding-bottom:9px}
+.rm-later p {margin:8px 0 4px}
+.rm-page .rm-later .rm-link {text-align:left}
+@media(min-width:800px){
+  .rm-grid:has(>div+div){grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+  .rm-card,.rm-hero {padding-inline:24px}
+  .rm-page li {padding-bottom:22px}
+}
+@media(max-width:359px){
+  .rm-hero .rm-pair {flex-wrap:wrap}
+  .rm-page .rm-hero {padding-inline:16px}
+  .rm-hero .rm-ring {width:65px}
+  .rm-hero .rm-pair>div:first-child {flex:1 0 147px}
+  .rm-card {padding-inline:14px}
+}

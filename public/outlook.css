@@ -1,0 +1,58 @@
+.pk-main[data-page=outlook] { max-width:1040px }
+.ol-head,.ol-row,.ol-actions,.ol-low,.ol-axis,.ol-key {
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.3rem .6rem
+}
+.ol-head { margin:0 .12rem .85rem }
+.ol-link {
+  min-height:44px;display:inline-flex;align-items:center;background:none;padding:0;
+  font-size:.92rem;color:#075cd2;font-weight:630;border:none
+}
+.ol-toggle {
+  display:flex;width:min(100%,29rem);background:#dfe6f5;border-radius:2rem;padding:4px;
+  margin-bottom:1rem;box-shadow:inset 0 1px 2px #23304f0a
+}
+.ol-toggle button {
+  border:none;min-height:44px;flex:1;padding:.45rem .15rem;color:#344965;line-height:1.2;
+  font-size:.85rem;font-weight:600;letter-spacing:-.015em;border-radius:2rem;background:none
+}
+.ol-toggle button:nth-child(2) { flex:1.5 }
+.ol-toggle button[aria-pressed=true] {
+  background:white;color:#004dbb;box-shadow:0 2px 5px #153c791c
+}
+.ol-grid,.ol-stack {
+  display:grid;grid-template-columns:minmax(0,1fr);align-items:start;align-content:start;gap:.9rem;
+  font-variant-numeric:tabular-nums;overflow-wrap:anywhere
+}
+.ol-hero,.ol-card {
+  background:white;box-shadow:var(--pk-shadow);padding:clamp(1rem,4.5vw,1.45rem);border-radius:1.55rem
+}
+.ol-hero {
+  background:radial-gradient(ellipse at 105% 0%,#1767cd,transparent 65%),
+    linear-gradient(135deg,#2438ad,#143b9b 54%,#132a76);color:white;
+  box-shadow:0 8px 24px -7px #234be360,inset 0 1px 1px #fff3
+}
+.ol-hero h2 {font-size:clamp(1.3rem,5.8vw,1.64rem);letter-spacing:-.04em}
+.ol-hero p {font-size:.93rem;color:#eef8ff;margin-top:.38rem;line-height:1.36}
+.ol-hero .ol-kicker {font-size:.8rem;display:block;font-weight:630;color:#aaf5ff;margin-bottom:.28rem}
+.ol-plot {margin:.95rem 0 .5rem}
+.ol-plot svg {display:block;width:100%;height:clamp(90px,29vw,142px)}
+.ol-axis {font-size:.76rem;color:#d1e5ff;gap:.16rem}
+.ol-key {justify-content:center;gap:.4rem 1rem;font-size:.78rem;color:#eef7ff}
+.ol-key span::before {display:inline-block;content:"";width:1rem;margin:0 .35rem .22rem 0;border-top:2px solid #a4f8ff}
+.ol-key span+span::before {border-top:2px dashed #ffd394}
+.ol-low {border-top:1px solid #ffffff40;margin-top:.85rem;padding-top:.7rem;font-size:.89rem}
+.ol-low strong {font-size:1.12rem;letter-spacing:-.027em}
+.ol-card {padding-bottom:.5rem}
+.ol-card p,.ol-total {font-size:.9rem;color:#4c5e7a;line-height:1.42;margin:.46rem 0 .6rem}
+.ol-card .ol-link {margin-top:.1rem}
+.ol-row {padding:.64rem 0;border-bottom:1px solid var(--line);font-size:.94rem}
+.ol-row span {color:#35496a}
+.ol-row b {letter-spacing:-.025em}
+.ol-check {background:linear-gradient(145deg,#fff,#edf5ff)}
+.ol-track {height:.47rem;border-radius:1rem;background:#e7edf7;overflow:hidden;margin-top:.8rem}
+.ol-track i {display:block;height:100%;background:linear-gradient(100deg,#116edd,#0fb1b2);border-radius:inherit}
+.ol-total {font-size:.83rem}
+.ol-cap strong {display:block;font-size:1.8rem;letter-spacing:-.045em;margin-top:.28rem}
+.ol-cap p {margin-top:0}
+@media(min-width:760px){.ol-grid {grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:1.2rem}}
+@media(max-width:360px){.ol-toggle button {font-size:.79rem}.ol-axis {font-size:.71rem}}

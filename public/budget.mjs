@@ -207,7 +207,8 @@ export function wireBudget(root,p,ui) {
 
 function shortcuts({nav}) {
   return `<section class="bp-card bp-links"><h2>Explore</h2>${[
-    ['payday','Payday manager'],['forecast','90-day forecast'],['spending','Spending & subscriptions'],
+    ['outlook','Breathing room'],['roadmap','Recovery plan & savings goals'],['payday','Payday report card'],
+    ['forecast','90-day forecast'],['spending','Spending & subscriptions'],
     ['activity','Transactions'],['details','Full cash plan']
   ].map(([dest,title])=>nav(dest,title,'bp-row')).join('')}</section>`;
 }

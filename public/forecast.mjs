@@ -284,7 +284,7 @@ export function wireForecast(root,plan,{usd,when,line,esc}) {
   simulations.set(root,{
     applyPurchase(cents,date,mode,testPay,testPayDate) {
       if(preview || plan.paydayReview || plan.status!=='ready' || !Number.isSafeInteger(cents) ||
-          cents<=0 || cents>1e11 || !f.days.some(d=>d.date===date) ||
+          cents<0 || (cents===0 && !testPayDate) || cents>1e11 || !f.days.some(d=>d.date===date) ||
           (mode!==undefined && !Object.hasOwn(scenarios,mode))) return false;
       if(testPay!==undefined && (plan.paycheckHold || original.early || !Number.isSafeInteger(testPay) ||
         testPay<=0 || testPay>1e11)) return false;

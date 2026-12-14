@@ -324,3 +324,76 @@ test('income totals replace other forecasts, never overwrite prices or change to
   }
   assert.deepEqual(c.plan,before);
 });
+
+function household() {
+  const c=winter();
+  Object.assign(c.plan,{savingsCents:0,shortfallCents:45000,availableCents:70000});
+  return c;
+}
+
+test('next month is a household comparison even when the user is worried about gas',()=>{
+  const c=household(), copy=structuredClone(c);
+  const question='This time next month, will i be better off financially? Im tired of feeling too broke to get gas';
+  for(const result of [answerPenney(question,c,{},'essentials'),askPenney(question,c)]) {
+    assert.equal(result.view,'outlook');
+    assert.match(result.text,/Kai.*gas.*Jan 13.*income estimate.*take-home/);
+    assert.equal(result.context.outlook.through,'2027-01-13');
+  }
+  const answer=askPenney('I expect $6,500 by the 13th',c);
+  assert.deepEqual(answer.projection,{amount:0,date:'2027-01-13',scenario:'expected',testPay:650000,testPayDate:'2027-01-13'});
+  assert.match(answer.text,/\$4,180.00 higher.*\$2,120.00 below.*before that day’s deposit/);
+  assert.deepEqual(askPenney('Show the math',c).parts.map(p=>p[1]),[70000,650000,-200000,-32000,488000]);
+  assert.match(askPenney('What if pay is late?',c).text,/No pay lands by Jan 13/);
+  assert.match(askPenney('What if there are no deposits?',c).text,/left out every future deposit/);
+  assert.match(askPenney('I expect $5400 on December 15',c).text,/\$5,400.00 once on Dec 15/);
+  assert.deepEqual(c,copy);
+});
+
+test('weekend uses only funded extras, keeps waiting through payday, and gives way to savings',()=>{
+  const c=household();
+  assert.match(askPenney('How much can I afford to spend this weekend?',c).text,/skip extras/);
+  c.plan.safeToSpendCents=5200;
+  assert.match(askPenney('What can I spend this weekend?',c).text,/\$52.00 or less/);
+  assert.match(askPenney('How about $60?',c).text,/trim that by \$8.00/);
+  assert.match(askPenney('Next weekend?',c).text,/recheck after payday/);
+  askPenney('Can I spend $5?',c);
+  assert.match(askPenney('How much do I save?',c).text,/no surplus/);
+  assert.equal(askPenney('I want to start saving',c).view,'roadmap');
+  c.plan.shortfallCents=0;c.plan.savingsCents=29000;
+  assert.match(askPenney('How much should I put away?',c).text,/\$290.00/);
+  assert.match(askPenney('How much do I save and what can I spend this weekend?',c).text,/\$52.00.*\$290.00/);
+  const power=askPenney('How much can I spend this weekend and still cover electricity?',c);
+  assert.match(power.text,/couldn’t identify.*electricity/);
+  assert.doesNotMatch(power.text,/\$52.00/);
+  c.waiting=true;
+  assert.equal(askPenney('How much should I save?',c).view,'accounts');
+  assert.equal(askPenney('What can I spend this weekend?',c).view,'accounts');
+});
+
+test('a goal after a forecast opens a reviewable draft, then Penney can check household obligations together',()=>{
+  const c=household(), copy=structuredClone(c);
+  askPenney('When can I stop living paycheck to paycheck?',c);
+  const goal=askPenney('I want to take a $4000 vacation in 6 months.. make sure I have enough in savings to cover that',c);
+  assert.equal(goal.goalDraft.targetCents,400000);
+  assert.match(goal.text,/\$666.67 a month.*hold off/);
+  assert.match(askPenney('What about $500 a month?',c).text,/\$166.67.*short/);
+  assert.equal(askPenney('I have $500 saved',c).goalDraft.savedCents,50000);
+  const urgent=askPenney('Keep my electricity on, make sure my cell phone doesn’t get cut off, keep the rent paid.',c);
+  assert.equal(urgent.view,'bills');
+  assert.match(urgent.text,/provider.*electricity and phone.*Apartment rent/i);
+  assert.equal(urgent.items[0].id,'r1');
+  assert.deepEqual(c,copy);
+});
+
+test('pay report checks payroll separately from a rent check and honors the latest feed',()=>{
+  const c=household();
+  c.bank.payday.through='2026-12-13';
+  c.bank.payday.newIds=['one','two'];
+  c.state.paydayReport={accountId:'checking',asOf:c.bank.asOf,through:c.bank.payday.through,
+    status:'review',deposits:[{date:'2026-12-13'},{date:'2026-12-13'}],postedCents:320000,deltaCents:-10000};
+  assert.match(askPenney('Did my paycheck hit?',c).text,/2 posted payroll deposits.*\$3,200.00.*\$100.00 below.*Confirm/);
+  assert.equal(askPenney('Did my rent check post?',c).view,'bills');
+  assert.equal(askPenney('Can I spend this weekend?',c).view,'payday');
+  c.state.paydayReport.accountId='different';
+  assert.doesNotMatch(askPenney('Did my paycheck hit?',c).text,/\$3,200/);
+});
