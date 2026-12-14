@@ -1,3 +1,5 @@
+import {transactionTiming} from './bank-refresh.mjs';
+
 // Turn bank labels into household categories for display only. Charges remain
 // in the category assigned by the feed, including any matching refund.
 const categories = [
@@ -152,8 +154,9 @@ export function spendingPage(bank, error, ui) {
   if (!ui.source) return title + section("Choose your accounts",note("Connect a bank or try a sample household to see spending by category.") + nav("accounts","Open Accounts →"));
   if (!bank || error) return title + section("Activity unavailable",note(error || "Bank activity hasn’t loaded yet."));
   const {spending, transactions, asOf, providerUpdatedAt, historyStatus} = bank;
-  const stamps = [providerUpdatedAt && "Latest bank update " + when(providerUpdatedAt,clock),
-    asOf && "Last planner sync " + when(asOf,clock)].filter(Boolean).join(" · ");
+  const time = {...clock,timeZone:ui.timeZone || 'UTC'};
+  const stamps = [providerUpdatedAt && "Plaid transaction update " + when(providerUpdatedAt,time),
+    asOf && "PennyKeel checked " + when(asOf,time)].filter(Boolean).join(" · ");
   if (!asOf || !spending?.patterns || !transactions?.length) {
     return title + section("Waiting for activity", note(!bank.connected ? "Check your bank connection in Accounts." :
       "Spending categories will appear as your bank provides activity.") +
@@ -161,7 +164,8 @@ export function spendingPage(bank, error, ui) {
   }
   const warning = !bank.connected ? "Refresh failed. These are previously synced charges." :
     !["fictional","HISTORICAL_UPDATE_COMPLETE"].includes(historyStatus) ? "The bank is still providing history. Some charges may be missing." :
-    ui.source !== "sample" && Date.now()-Date.parse(providerUpdatedAt || asOf)>48*3600000 ? "Your bank’s latest update is over two days old. Newer charges may be missing." : "";
+    ui.source !== "sample" && Date.now()-Date.parse(providerUpdatedAt || asOf)>48*3600000 ? "Your bank’s latest update is over two days old. Newer charges may be missing." :
+    ui.source === "live" && transactionTiming(bank,ui.timeZone).previousDay ? "Today’s transactions may be missing from these totals." : "";
   const months = spending.months.map(m =>
     `<button type="button" data-month="${esc(m.month)}" aria-pressed="${m.month===spending.currentMonth}">${when(m.month+"-01",{month:"short",year:"numeric"})}</button>`).join("");
   return title + `<div class="spending" data-spending>

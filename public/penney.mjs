@@ -7,9 +7,9 @@ import {lastPayroll,payHistoryQuestion,purchaseHistory,withoutLookback} from './
 import {orb} from './mobile.mjs';
 import {purchaseAmount,datedPurchase,paycheckMention,project as projectPurchase,oneCheck,absentPay,priceEdit,revisedPrice} from './purchase.mjs';
 import {simulate} from './projection.mjs';
-import {bankAligned} from './bank-refresh.mjs';
+import {bankAligned,transactionTiming} from './bank-refresh.mjs';
 import {billStatus} from './bill-status.mjs';
-import {spendingAnswer,billWindow} from './spending-chat.mjs';
+import {spendingAnswer,billWindow,periods} from './spending-chat.mjs';
 import {outlookData} from './outlook.mjs';
 import {purchaseCalendar} from './forecast.mjs';
 import {address} from './coach-voice.mjs';
@@ -20,7 +20,7 @@ const usd = n => Number.isSafeInteger(n) ? money.format(n/100) : 'unavailable';
 const date = new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'UTC'});
 const day = s => s && Number.isFinite(Date.parse(s)) ? date.format(new Date(s)) : 'unknown date';
 const billDate = new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'});
-const clock = new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+const clock = (iso,timeZone)=>new Date(iso).toLocaleString('en-US',{timeZone:timeZone || 'UTC',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
 const norm = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const reply = (text,view,cta,extra) => ({text,view,cta,...extra});
@@ -242,9 +242,53 @@ function essentials(c,q) {
     {next:['spend','pay','dining']});
 }
 
-// Keep every match in the requested window. A bank posting and a biller
-// receipt are still different facts.
-function billAnswer(c,q,prior) {
+// A check can read the same transaction feed even after the balance changes.
+// Keep missing-activity questions and user-reported payments in this tab.
+function activityQuestion(c,q) {
+  if(c.source!=='live' || /\b(what if|if i|if we|would|afford|budget|estimate|forecast)\b/.test(q))return;
+  const today=/\b(today|this morning|this afternoon|this evening)\b/.test(q);
+  if(today && /\b(i|we) (?:already |just )?paid\b/.test(q) && !/\b(was i|were we) paid\b/.test(q))return 'payment';
+  const missing=/\b(missing|where|not (seeing|showing)|isn t showing|aren t showing|can t see|don t see|refresh\w*|updat\w*|sync\w*|delay\w*|behind|lag\w*)\b/.test(q);
+  if(missing && /\b(transactions?|activity|deposits?|deposited|charges?|debits?|payments?|pending)\b/.test(q))return 'missing';
+  if(today && /\b(transactions?|activity|deposits?|deposited|charges?|debits?)\b/.test(q) ||
+    /\b(pending (transactions?|payments?|charges?|debits?|activity)|anything pending)\b/.test(q))return 'activity';
+}
+
+function reportedPayment(c,raw,today,item) {
+  const amounts=raw.match(/\$\s*\d[\d,.]*/g);
+  const amount=amounts?.length===1 && !/\$\s*[\d,.]+(?:[a-z%/]|\s+(?:(?:late )?fee|thousand|hundred|million)\b)/i.test(raw)
+    ? purchaseAmount(amounts[0]) : null;
+  if(!amount)return item.status.detail;
+  const debit=c.bank.transactions?.find(t=>t.accountId===c.state.planning.primaryAccountId && t.date===today && t.amountCents===amount);
+  const entry=item.status.key==='paid'?`You marked the ${day(item.due)} bill paid. `:'';
+  const evidence=debit?`I see a ${debit.pending?'pending':'posted'} ${usd(amount)} debit dated today. The amount alone can’t confirm it belongs to this bill.`:
+    `I don’t see a pending or posted ${usd(amount)} checking debit dated today.`;
+  const difference=amount>item.amount?` Your total is ${usd(amount-item.amount)} above the saved bill amount.`:'';
+  return entry+evidence+difference;
+}
+
+function activityAnswer(c,raw,q,prior,kind) {
+  const timeZone=c.state.profile?.timeZone || 'UTC';
+  const {previousDay,latestDate}=transactionTiming(c.bank,timeZone);
+  if(!previousDay && kind==='activity')return;
+  const updated=clock(c.bank.providerUpdatedAt,timeZone);
+  const timing=`Plaid last updated transactions on ${updated}. Your balance updates separately, so ${previousDay?'today’s':'more recent'} activity may still be missing.`;
+  const today=c.bank.payday.through || c.plan.forecast.days[0].date;
+  if(kind==='payment'){
+    const bill=billAnswer(c,q,prior,today);
+    if(bill?.items){
+      const item=bill.items[0];
+      const entryOnly=bill.items.length===1 && ['paid','open','submitted','issued','scheduled','unverified'].includes(item.status.key);
+      const text=entryOnly?reportedPayment(c,raw,today,item)+' I haven’t linked a payment or changed the bill.':bill.text;
+      return {...bill,text,note:timing,view:'activity',cta:'See transactions'};
+    }
+  }
+  const latest=latestDate?`The newest transaction in your list is dated ${day(latestDate)}. `:'';
+  return reply(timing,'activity','See transactions',{note:latest+'“Check now” can return the same list until Plaid has another update.'});
+}
+
+// A bank posting and a biller receipt are still different facts.
+function billAnswer(c,q,prior,paidToday) {
   const cash=c.state.planning.primaryAccountId;
   const bills=(c.bills||[]).filter(b=>(!b.bankAccountId||b.bankAccountId===cash) &&
     (b.bankSource===c.source||!b.bankSource&&c.source==='sample'));
@@ -271,6 +315,15 @@ function billAnswer(c,q,prior) {
     return {id:b.id,label:b.label,due:b.dueDate,amount:b.amountCents,status,match:m};
   });
   items=billWindow(items,q,c.plan);
+  if(paidToday){
+    if(!named)return;
+    // A reported payment today usually concerns the most recent installment.
+    // Preserve the user's requested month and ties between different bills.
+    if(items.length>1 && periods(q).length<2 && items.every(row=>norm(row.label)===norm(items[0].label))){
+      const due=items.map(row=>row.due).filter(date=>date<=paidToday).sort().at(-1);
+      if(due)items=items.filter(row=>row.due===due);
+    }
+  }
   if(!named && (/\b(rent|mortgage|electric|utility|utilities|insurance|phone|internet)\b/.test(q) ||
     /\b(clear|come out|go through|pay my|pay the)\b/.test(q)))
     return reply('I couldn’t match that name to a bill in this checking account. Try the name from your register.','bills','Find a bill');
@@ -353,6 +406,11 @@ function resolveQuestion(question,c,prior,intent,analysis) {
   const timeline=savingsTime(raw,c,prior.timeline,held);
   if(timeline)return timeline;
   if(offline)return recordedPay(c,q,offline) || offline;
+  const activity=activityQuestion(c,q);
+  if(activity && !held){
+    const answer=activityAnswer(c,raw,q,prior,activity);
+    if(answer)return answer;
+  }
   const history=!held && payHistoryQuestion(raw,q,c,prior);
   if(history && history!=='outlook')return history;
   if(history==='outlook'){
@@ -547,7 +605,7 @@ export async function submitQuestion(question,getContext,typed=true) {
   const {turns}=active;
   const prior=turns.at(-1)?.answer.context;
   const normalized=norm(q);
-  if(isTimeline(q,prior?.timeline) || privateCredit(normalized,c.state.ledger) || prior?.credit || creditQuestion(normalized,prior,c.state.ledger))
+  if(activityQuestion(c,normalized) || isTimeline(q,prior?.timeline) || privateCredit(normalized,c.state.ledger) || prior?.credit || creditQuestion(normalized,prior,c.state.ledger))
     return askPenney(q,c);
   const history=turns.filter(t=>t.shared).slice(-2).map(t=>t.q);
   const turn={q,answer:{text:'Let me check…',next:[],pending:true}};
@@ -646,9 +704,9 @@ function choices(c,turns,held) {
 }
 function label(c,held) {
   if(!c.source)return 'No plan yet';
-  const source=c.source==='live'?'Checking':c.source==='sample'?'Sample plan':'Test bank';
+  const source=c.source==='live'?'Balance':c.source==='sample'?'Sample plan':'Test bank';
   if(held?.updating)return c.updateLabel || 'Savings planning available';
-  return source+' · '+(held?'Review needed':clock.format(new Date(c.plan.observedAt)));
+  return source+' · '+(held?'Review needed':clock(c.plan.observedAt,c.state.profile?.timeZone));
 }
 
 export function penneyPage(c) {

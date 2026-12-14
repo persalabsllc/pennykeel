@@ -1,4 +1,5 @@
 import {categoryLabel} from './spending.mjs';
+import {transactionTiming} from './bank-refresh.mjs';
 
 const batch = 25;
 const clock = {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'};
@@ -37,6 +38,28 @@ export function filterActivity(index, mode, query) {
     terms.every(term=>text.includes(term)));
 }
 
+function feedInfo(bank,{when,esc,source,timeZone='UTC'}) {
+  const {previousDay,latestDate}=transactionTiming(bank,timeZone);
+  const sample=source==='sample';
+  const known=stamp=>Number.isFinite(Date.parse(stamp));
+  const time=stamp=>known(stamp)?when(stamp,{...clock,timeZone}):'Unavailable';
+  const row=(label,value)=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`;
+  const warning=!bank.connected ? 'Bank update unavailable. Showing saved activity.' :
+    !['fictional','HISTORICAL_UPDATE_COMPLETE'].includes(bank.historyStatus) ? 'The bank is still providing history. Some activity may be missing.' :
+    sample ? '' :
+    !known(bank.providerUpdatedAt) ? 'Plaid hasn’t provided a transaction update time. Recent activity may be missing.' :
+    Date.now()-Date.parse(bank.providerUpdatedAt)>48*3600000 ? 'The last Plaid update was over two days ago. Recent activity may be missing.' :
+    previousDay ? 'Today’s transactions may still be missing. Your balance can update first.' : '';
+  return `<div class="tx-feed">
+    <dl aria-label="Transaction updates">
+      ${row('Latest transaction',latestDate?when(latestDate,{month:'short',day:'numeric',year:'numeric'}):'None received')}
+      ${sample?'':row('Plaid feed updated',time(bank.providerUpdatedAt))}
+      ${row('PennyKeel checked',time(bank.asOf))}
+    </dl>
+    ${warning?`<p class="tx-warning" role="status">${icons.pending}<span>${esc(warning)}</span></p>`:''}
+  </div>`;
+}
+
 function row({t,merchant,account,category,amount}, esc) {
   const kind = t.pending ? 'pending' : t.transfer ? 'transfer' : t.amountCents < 0 ? 'in' : 'out';
   const sign = t.amountCents < 0 ? '+' : t.amountCents > 0 ? '−' : '';
@@ -66,7 +89,7 @@ function monthPanel(spending,{when,usd,esc}) {
   const months = [...(spending?.months || [])].sort((a,b)=>b.month.localeCompare(a.month));
   const rows = months.map(m=>`<tr><th scope="row">${esc(when(m.month+'-01',monthName))}</th>${m.transactionCount
     ? `<td>${usd(m.incomeCents)}</td><td>${usd(m.spendingCents)}</td>`
-    : '<td colspan="2">No posted activity</td>'}</tr>`).join('');
+    : '<td colspan="2">No posted activity received</td>'}</tr>`).join('');
   if (!rows) return '';
   return `<details class="tx-month"><summary>Spending by month</summary>
     <table><thead><tr><th scope="col">Month</th><th scope="col">Income</th><th scope="col">Spent</th></tr></thead>
@@ -76,17 +99,10 @@ function monthPanel(spending,{when,usd,esc}) {
 }
 
 export function activityPage(bank,error,ui) {
-  const {intro,action,nav,section,note,when,esc,source} = ui;
+  const {intro,action,nav,section,note,source} = ui;
   const heading = intro('Transactions',source ? action('sync','Refresh','smallbtn secondary') + nav('spending','Spending →') : '');
   if (!source) return heading + section('Choose your accounts',note('Connect a supported account to see transactions.') + nav('accounts','Open Accounts →'));
   if (!bank || error || bank.source!==source) return heading + section('Activity unavailable',note(error || 'Check your connection in Accounts.') + nav('accounts','Open Accounts →'));
-  const timestamps = [
-    bank.providerUpdatedAt && 'Bank update '+when(bank.providerUpdatedAt,clock),
-    bank.asOf && 'Synced '+when(bank.asOf,clock)
-  ].filter(Boolean).join(' · ');
-  const warning = !bank.connected ? 'Bank update unavailable. Showing saved activity.' :
-    !['fictional','HISTORICAL_UPDATE_COMPLETE'].includes(bank.historyStatus) ? 'The bank is still providing history. Some activity may be missing.' :
-    source!=='sample' && Date.now()-Date.parse(bank.providerUpdatedAt || bank.asOf)>48*3600000 ? 'The latest bank update is over two days old. Recent activity may be missing.' : '';
   const filters = Object.entries(modes).map(([mode,label])=>`<button type="button" data-tx-filter="${mode}" aria-pressed="${mode==='all'}">${label}</button>`).join('');
   const list = bank.transactions?.length ?
     `<section data-activity aria-label="Bank activity">
@@ -99,15 +115,15 @@ export function activityPage(bank,error,ui) {
     section('Bank activity',note('Activity will appear here as it comes in.'));
   const practice = source==='sample' ? `<details class="tx-month"><summary>Try a bank update</summary><p>Simulate a pending, posted or returned payment in your sample household.</p>${action('event','Show a sample event','smallbtn secondary')}</details>` : '';
   return heading+`<div class="tx-page">
-    ${timestamps?'<p class="tx-time">'+esc(timestamps)+'</p>':''}
-    ${warning?'<p class="tx-warning" role="status">'+esc(warning)+'</p>':''}
+    ${feedInfo(bank,ui)}
     <div class="tx-layout">${list}<div class="stack">${monthPanel(bank.spending,ui)}${practice}</div></div>
   </div>`;
 }
 
-export function wireActivity(app,bank,ui) {
+export function wireActivity(app,bank,ui,key,filtersBefore) {
   const root = app.querySelector('[data-activity]');
   if (!root) return;
+  if(key) root.dataset.account=key;
   const index = activityIndex(bank.transactions,ui);
   const search = root.querySelector('input');
   const filters = root.querySelectorAll('[data-tx-filter]');
@@ -115,14 +131,16 @@ export function wireActivity(app,bank,ui) {
   const content = root.querySelector('[data-tx-history]');
   const reset = root.querySelector('[data-tx-reset]');
   const more = root.querySelector('[data-tx-more]');
-  let mode = 'all', limit = batch;
+  let mode = filtersBefore?.mode || 'all', limit = batch;
+  search.value=filtersBefore?.query || '';
   function draw() {
     const results = filterActivity(index,mode,search.value);
     const shown = Math.min(limit,results.length);
     more.hidden = shown===results.length;
     reset.hidden = mode==='all' && !search.value;
     for (const button of filters) button.setAttribute('aria-pressed',String(button.dataset.txFilter===mode));
-    count.textContent = results.length ? (more.hidden?'':shown+' of ')+results.length+(results.length===1?' transaction':' transactions') : 'No matching transactions';
+    const empty=mode==='pending' && !search.value.trim()?'No pending items in this feed':'No matching transactions';
+    count.textContent = results.length ? (more.hidden?'':shown+' of ')+results.length+(results.length===1?' transaction':' transactions') : empty;
     content.innerHTML = groupedActivity(results.slice(0,shown),ui.esc);
   }
   search.oninput = () => {limit=batch;draw()};

@@ -105,6 +105,8 @@ h3 {font-weight:660}
 .pk-cardbase {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:5px 8px;margin-top:25px;font-size:.76rem;color:#eef6ff;line-height:1.25}
 .pk-cardbase b{font-size:.84rem;font-weight:650;color:white;font-variant-numeric:tabular-nums}
 .pk-cardbase span{overflow-wrap:anywhere}
+.pk-feed-time {display:block;min-height:44px;width:100%;padding:7px 4px;border:0;background:transparent;color:#184cae;font-size:.83rem;font-weight:600;line-height:1.4;text-align:center;text-wrap:balance}
+.pk-feed-time:hover{text-decoration:underline}
 .pk-prompt,.pk-group,.pk-more-grid>div>.pk-row,fieldset.pk-group {background:white;border-radius:24px;box-shadow:var(--pk-shadow);border:1px solid white}
 .pk-prompt{padding:13px 17px 16px;margin-top:14px;background:linear-gradient(114deg,#fffffffc 25%,#fbfbff 100%)}
 .pk-focus>.pk-prompt:first-child{margin:0 0 12px}

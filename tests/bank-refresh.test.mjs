@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {bankLifetime, canUpdate, retryDelay, holdForUpdate, bankUpdateMessage, chatUpdateLabel} from "../public/bank-refresh.mjs";
+import {bankCheckMessage, bankLifetime, canUpdate, retryDelay, holdForUpdate, bankUpdateMessage, chatUpdateLabel} from "../public/bank-refresh.mjs";
 
 const minute=60000, now=Date.parse("2026-12-13T18:00:00Z");
 const stamp=(elapsed=0)=>new Date(now-elapsed).toISOString();
@@ -82,4 +82,21 @@ test("chat shows a single short status during a routine update and keeps connect
   }
   assert.equal(chatUpdateLabel(feed,{...waiting,enabled:false},now),'');
   assert.match(bankUpdateMessage({...feed,historyTooLarge:true},{enabled:false},now),/storage limit/);
+});
+
+test('manual check compares bank rows independently of dates, order, count and balance',()=>{
+  const first={id:'one',accountId:'c',merchant:'Cafe',date:'2026-12-11',amountCents:340,pending:true};
+  const other={...first,id:'two',pending:false};
+  const before={...feed,payday:{accountId:'c'},transactions:[first,other]};
+  const after={...before,asOf:stamp(),providerUpdatedAt:stamp(minute),transactions:[other,{...first}]};
+  assert.match(bankCheckMessage(before,after,'America/New_York'),/No transaction changes.*Dec 13.*12:59 PM/);
+  for(const patch of [{pending:false},{amountCents:349},{date:'2026-12-12'},{id:'posted'},{merchant:'Cafe & Bakery'},{accountId:'s'}]) {
+    assert.match(bankCheckMessage(before,{...before,transactions:[{...first,...patch},other]}),/Transaction list changed/);
+  }
+  assert.match(bankCheckMessage(before,{...before,transactions:[other]}),/Transaction list changed/);
+  assert.match(bankCheckMessage({...before,transactions:[]},before),/Transaction list changed/);
+  for(const prior of [null,{...before,source:'plaid'},{...before,connected:false},{...before,payday:{accountId:'d'}}])
+    assert.match(bankCheckMessage(prior,after),/Transactions checked/);
+  assert.doesNotMatch(bankCheckMessage(before,{...after,providerUpdatedAt:null}),/Plaid|Invalid/);
+  assert.equal(bankCheckMessage(before,{source:'sample'}),'Sample plan recalculated.');
 });

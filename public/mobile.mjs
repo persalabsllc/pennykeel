@@ -1,3 +1,5 @@
+import {transactionTiming} from './bank-refresh.mjs';
+
 // The same tab bar stays in reach while secondary tools have stable deep links.
 const paths = {
   plan:'M3 10 12 2.5 21 10v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',
@@ -214,8 +216,12 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
   const mainAction=focus && (focus.to?nav(focus.to,focus.label,'pk-query pk-priority'):
     action(focus.due?'due-now':'bill',focus.label,'pk-query pk-priority',focus.billId?'data-id="'+esc(focus.billId)+'"':''));
   const showChecking=ready && Number.isSafeInteger(p.availableCents);
-  const stamp=p.observedAt?(waiting?'Last ':'Updated ')+esc(when(p.observedAt,
-    {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):'No balance yet';
+  const timeZone=state.profile?.timeZone || 'UTC';
+  const stamp=p.observedAt?(waiting?'Last balance · ':'Balance · ')+esc(when(p.observedAt,
+    {timeZone,month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})):'No balance yet';
+  const lag=!waiting && bank?.source==='live' && bank.connected && transactionTiming(bank,timeZone).previousDay;
+  const feedLink=lag?nav('activity','Transactions may lag · Plaid updated '+when(bank.providerUpdatedAt,
+    {timeZone,month:'short',day:'numeric'})+' →','pk-feed-time'):'';
   const card=`<button type="button" data-action="nav" data-view="${ready?'budget':detail}" class="pk-cash">
       ${sunset}<span class="pk-label">Safe to spend ${icon('next',16)}</span>
       <strong class="pk-money pk-${amountSize}">${esc(amount)}</strong>
@@ -223,7 +229,7 @@ export function todayPage({state,plan:p,bank,billRows,ready,waiting,refreshing,c
       <span class="pk-cardbase">${showChecking?
         `<span>Checking <b>${usd(p.availableCents)}</b></span><span class="sr-only">See breakdown</span>`:
         `<b>${ready?'See breakdown':'Take a look'}</b>`}
-      <span>${stamp}</span></span></button>`;
+      <span>${stamp}</span></span></button>`+feedLink;
   const briefing=ready && canBrief?`<button type="button" data-action="analyst" class="pk-brief" aria-haspopup="dialog">My briefing ${icon('next',14)}</button>`:'';
   const queries=focus?'':
     waiting?nav('payday','Payday manager','pk-query')+nav('bills','Show my bills','pk-query'):

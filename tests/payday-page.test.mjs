@@ -144,3 +144,10 @@ test('data and early-pay holds survive confirmation until resolved',()=>{
   assert.match(page(),/Confirm next payday/);
   assert.doesNotMatch(page(),/test-pay|Safe to spend/);
 });
+
+test('saved payroll history uses the transaction update time even after a later planner check',()=>{
+  const {p,bank,page}=setup();
+  p.providerUpdatedAt=bank.providerUpdatedAt='2026-12-12T21:30:00Z';
+  bank.connected=false;
+  assert.match(page(),/Saved activity as of 2026-12-12T21:30:00Z/);
+});

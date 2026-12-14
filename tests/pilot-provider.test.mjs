@@ -174,3 +174,24 @@ test('disconnect retries only discard an absent item and errors never echo provi
   handlers['/user/items/get']=()=>({items:[]});
   await removePilot(env,connection);
 });
+
+test('a Plaid update during an import replaces the older pages once across all selected accounts',async()=>{
+  const {env,calls,handlers}=fixture();
+  const ids=(await readPilotAccounts(env,owner,connection)).map(a=>a.id);
+  calls.length=0;
+  const readItem=handlers['/item/get'];
+  let update;
+  handlers['/item/get']=()=>{
+    update=new Date().toISOString();
+    return {...readItem(),status:{transactions:{last_successful_update:update}}};
+  };
+  handlers['/transactions/sync']=({options:{account_id}})=>page({
+    added:[tx(account_id,{account_id,date:day(),pending:!update,amount:update?12:9})]
+  });
+  const result=await pilotFeed(env,owner,connection,ids);
+  assert.equal(result.providerUpdatedAt,update);
+  assert.equal(result.transactions.length,ids.length);
+  assert.ok(result.transactions.every(t=>!t.pending && t.amountCents===1200));
+  assert.deepEqual(calls.map(c=>c.path),['/accounts/get','/transactions/sync','/transactions/sync',
+    '/item/get','/transactions/sync','/transactions/sync']);
+});

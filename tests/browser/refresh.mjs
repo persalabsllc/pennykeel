@@ -88,3 +88,42 @@ test('a second tab refreshes its plan after an edit and closes the household on 
   await page.locator('#auth').waitFor();
   assert.equal(await page.locator('.pk-money,.pn-turn,.bill-entry').count(),0);
 });
+
+test('Check now distinguishes unchanged activity from a later pending debit and preserves the search',async t=>{
+  // All server operations still use the local fictional household. Model the
+  // two independent production timestamps solely in the browser response.
+  let stage=0;
+  const page=await sample(t,{beforeOpen:async page=>{
+    await page.route(workspace,async route=>{
+      const response=await route.fetch();
+      const data=await response.json();
+      const p=data.decision, b=data.workspace.bank;
+      b.source=p.source=data.planning.source='live';
+      b.historyStatus='HISTORICAL_UPDATE_COMPLETE';
+      p.transactionsSyncedAt=b.asOf=p.asOf;
+      p.providerUpdatedAt=b.providerUpdatedAt=new Date(Date.parse(p.asOf)-24*3600000).toISOString();
+      const debit={accountId:data.planning.primaryAccountId,merchant:'Fern Cafe',amountCents:3675,
+        date:b.providerUpdatedAt.slice(0,10),id:'earlier',pending:false,category:'Dining'};
+      b.transactions=[stage===0?debit:{...debit,date:b.payday.through,id:'recent',pending:true}];
+      await route.fulfill({response,json:data});
+    });
+  }});
+  await page.getByRole('button',{name:/Transactions may lag/}).click();
+  await page.getByText(/Today’s transactions may still be missing/).waitFor();
+  assert.equal(await page.locator('.tx-feed dd').count(),3);
+  const filter=page.getByRole('button',{name:'Pending',exact:true});
+  await filter.click();
+  await page.getByText('No pending items in this feed').waitFor();
+  const check=page.getByRole('button',{name:'Check now',exact:true});
+  await check.click();
+  await page.locator('#notice').filter({hasText:'No transaction changes'}).waitFor();
+  assert.equal(await filter.getAttribute('aria-pressed'),'true');
+  const search=page.getByRole('searchbox');
+  await search.fill('fern');
+  stage=1;
+  await check.click();
+  await page.locator('#notice').filter({hasText:'Transaction list changed'}).waitFor();
+  assert.equal(await search.inputValue(),'fern');
+  assert.equal(await filter.getAttribute('aria-pressed'),'true');
+  assert.match(await page.locator('.tx-list summary').innerText(),/Fern Cafe[\s\S]*36\.75[\s\S]*Pending/);
+});

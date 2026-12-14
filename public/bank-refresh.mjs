@@ -1,3 +1,34 @@
+import {localDate} from './saving.mjs';
+
+// The bank can replace a pending row, edit a charge or drop an old record
+// without changing the length of the list or the item update timestamp.
+function sameTransactions(before,after) {
+  if(before.length!==after.length) return false;
+  const rows=new Map(before.map(tx=>[tx.id,tx]));
+  const fields=['accountId','date','amountCents','merchant','pending','pendingTransactionId','category','transfer'];
+  for(const tx of after) {
+    const old=rows.get(tx.id);
+    if(!old || fields.some(key=>old[key]!==tx[key])) return false;
+    rows.delete(tx.id);
+  }
+  return !rows.size;
+}
+
+export function bankCheckMessage(before,feed,timeZone='UTC') {
+  if(feed?.source==='sample') return 'Sample plan recalculated.';
+  const complete=b=>b?.connected && b.asOf && b.historyStatus==='HISTORICAL_UPDATE_COMPLETE' &&
+    b.payday?.accountId && Array.isArray(b.transactions);
+  if(!complete(feed)) return 'Waiting for complete transaction history.';
+  const comparable=complete(before) && before.source===feed.source && before.payday.accountId===feed.payday.accountId;
+  const change=!comparable ? 'Transactions checked.' :
+    sameTransactions(before.transactions,feed.transactions) ? 'No transaction changes.' : 'Transaction list changed.';
+  const at=Date.parse(feed.providerUpdatedAt);
+  const stamp=Number.isFinite(at) ? ' Plaid last updated transactions '+new Intl.DateTimeFormat('en-US',{
+    timeZone:timeZone || 'UTC',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'
+  }).format(at)+'.' : '';
+  return 'Balance checked. '+change+stamp;
+}
+
 // Keep the server and the visible tab on the same bank update schedule.
 // A missing budget or payday is a setup issue. It never triggers more bank reads.
 const minute = 60000;
@@ -107,4 +138,17 @@ export function holdForUpdate(p,allowPreview) {
   if(!p) return p;
   return {...holdGuidance(p,"Waiting for current bank data."), issues:p.issues,previewOnly:true,
     previewForecast:allowPreview ? p.previewForecast ?? p.forecast : null};
+}
+
+// A check can succeed without a newer Plaid update. Neither timestamp is
+// the date of the latest transaction in the selected accounts.
+export function transactionTiming(bank,timeZone='UTC') {
+  const updated=Date.parse(bank?.providerUpdatedAt);
+  const today=bank?.payday?.through || localDate({timeZone});
+  const previousDay=Number.isFinite(updated) && localDate({timeZone},updated)<today;
+  let latestDate=null;
+  for(const tx of bank?.transactions || []) {
+    if(tx.date && (!latestDate || tx.date>latestDate)) latestDate=tx.date;
+  }
+  return {previousDay,latestDate};
 }

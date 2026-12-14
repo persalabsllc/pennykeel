@@ -19,7 +19,7 @@ import {coachEditor,wireCoachEditor,coachValues} from "./coach-editor.mjs";
 import {address,paycheckBrief} from "./coach-voice.mjs";
 import {pilotPage} from "./pilot.mjs";
 import {livePanel,picker} from "./live-setup.mjs";
-import {canUpdate,bankLifetime,planLifetime,bankAligned,holdForUpdate,retryDelay,bankUpdateMessage,chatUpdateLabel} from "./bank-refresh.mjs";
+import {canUpdate,bankLifetime,planLifetime,bankAligned,holdForUpdate,retryDelay,bankUpdateMessage,chatUpdateLabel,bankCheckMessage,transactionTiming} from "./bank-refresh.mjs";
 import {forecastPage,wireForecast,applyPurchase,captureForecast,restoreForecast} from "./forecast.mjs";
 import {spendingPage,wireSpending,alreadyTracked} from "./spending.mjs";
 
@@ -161,6 +161,7 @@ let expiresAt = Infinity, retryAt = 0, failures = 0, waiting = false;
 let reloadSaved = false, dayRollover = false;
 let penneyOwner;
 const accountKey = () => JSON.stringify([user?.id, state?.planning?.source, state?.planning?.primaryAccountId]);
+const activityKey = () => JSON.stringify([accountKey(),[...(state?.planning?.savingsAccountIds || [])].sort()]);
 function resetUpdates() {
   clearTimeout(updateTimer);
   expiresAt = Infinity;
@@ -864,7 +865,7 @@ function spendingContext() {
   const templates = (state.billTemplates || []).filter(t =>
     t.bankSource === source() || (isSample() && !t.bankSource));
   return {intro, section, action, nav, note, when, usd, esc, accountName, source:source(),
-    primary:state.planning?.primaryAccountId, tracked:[...visibleBills(), ...templates]};
+    timeZone:state.profile?.timeZone, primary:state.planning?.primaryAccountId, tracked:[...visibleBills(), ...templates]};
 }
 function txPage() {
   return activityPage(bank,bankError,spendingContext());
@@ -885,7 +886,10 @@ function evidenceHtml(b) {
     .join("");
   const assigned = evidenceRows(m.assignedIds || [], true);
   const reviews = evidenceRows((m.reviewIds || []).filter(id=>!m.assignedIds?.includes(id)), false);
-  return timeline + `<div class="bill-totals">${line("Net posted", usd(m.postedCents))}${line("Pending", usd(m.pendingCents))}${line(m.status === "review" ? "Amount under review" : "Still unmatched", usd(m.remainingCents))}
+  const paid=b.status==="paid" && m.status==="open" && m.remainingCents>0;
+  const lag=paid && bank?.source==="live" && bank.connected && transactionTiming(bank,state.profile?.timeZone).previousDay;
+  return timeline + `<div class="bill-totals">${line("Net posted", usd(m.postedCents))}${line("Pending", usd(m.pendingCents))}${line(m.status === "review" ? "Amount under review" : paid ? "Awaiting bank match" : "Still unmatched", usd(m.remainingCents))}
+    ${lag ? '<p class="small">Plaid’s last transaction update was before today. A payment may still be missing from this list. Check with your bank before paying again.</p>' : ""}
     ${assigned ? '<p class="small">' + (m.staleAssignment ? "A saved match needs review. Undo the incorrect match to check this bill again." : "Matches you confirmed") + '</p><ul class="evidence-list">' + assigned + "</ul>" : ""}
     ${reviews ? '<p class="small">Choose a transaction only if it belongs to this bill.</p><ul class="evidence-list">' + reviews + "</ul>" : ""}
     </div>`;
@@ -1521,6 +1525,11 @@ function render() {
     mode: app.querySelector('[data-mode][aria-pressed="true"]')?.dataset.mode,
     month: app.querySelector('[data-month][aria-pressed="true"]')?.dataset.month,
   } : null;
+  const activity=view==="activity" && app.querySelector("[data-activity]");
+  const filters=activity && activity.dataset.account===activityKey() ? {
+    mode:activity.querySelector('[data-tx-filter][aria-pressed="true"]')?.dataset.txFilter,
+    query:activity.querySelector("input")?.value
+  } : null;
   app.innerHTML = shell({
       plan: today,
       details: planPage,
@@ -1547,7 +1556,7 @@ function render() {
     }[view](),
   );
   updateStatus();
-  if(view==="activity") wireActivity(app,bank,spendingContext());
+  if(view==="activity") wireActivity(app,bank,spendingContext(),activityKey(),filters);
   if(view==="budget") wireBudget(app,plan,{esc,when,usd});
   if(view==="outlook") wireOutlook(app);
   if(view==="penney") wirePenney(app,penneyContext);
@@ -1954,6 +1963,7 @@ const commands = {
   },
   sync: async () => {
     if (inFlight) return;
+    const before=bank, key=activityKey();
     clearTimeout(updateTimer);
     // Discard any older inbox read, even if the manual refresh fails.
     const version=++loadVersion;
@@ -1982,7 +1992,7 @@ const commands = {
         scheduleUpdate();
       }
     }
-    if(!waiting) announce(planReady() ? "Bank data refreshed and plan recalculated." :
+    if(!waiting) announce(planReady() ? bankCheckMessage(key===activityKey()?before:null,bank,state.profile?.timeZone) :
       plan?.paycheckHold || (plan?.paydayReview ? "Review the latest deposit in Payday manager." :
       plan?.issues?.[0] || plan?.creditHoldReasons?.[0] || "Check the full cash plan before spending."));
   },

@@ -58,7 +58,7 @@ function provider(){
         modified:[],removed:[],has_more:false,transactions_update_status:bank.status
       });
       case '/item/get':return Response.json({item,status:{transactions:{
-        last_successful_update:new Date(Date.now()-(bank.stale?4*day:60000))
+        last_successful_update:bank.transactionUpdate??new Date(Date.now()-(bank.stale?4*day:60000))
       }}});
       case '/item/remove':return bank.failRemove?Response.json({message:'raw-provider-error'},{status:503}):Response.json({});
       default:throw Error('Unexpected provider endpoint '+path);
@@ -881,6 +881,53 @@ test('private review seals its AI choice, suppresses replies after revocation an
   assert.equal(disabled.mode,'off');
   assert.equal((await save('ask',disabled.scope)).status,200);
   assert.equal(env.FETCH.mock.callCount(),1);
+});
+
+test('manual live checks keep a changed balance separate from delayed cash and pending activity',async t=>{
+  const {ok,bank,enroll}=await fixture(t);
+  bank.transactionUpdate='2027-03-06T21:10:00.000Z';
+  Object.assign(bank.debit,{date:'2027-03-05',name:'Fixture shop',pending:false});
+  await enroll();
+  await ok('pilot/start',start);
+  const activity=()=>ok('bank/feed?source=live');
+  const before=await activity();
+  bank.calls.length=0;
+  t.mock.timers.tick(5*60000);
+  bank.accounts[0].balances.available=2230;
+  const first=(await ok('run',{})).decision;
+  const delayed=await activity();
+  assert.equal(first.availableCents,223000);
+  assert.equal(first.pendingOutflowCents,0);
+  assert.equal(delayed.providerUpdatedAt,bank.transactionUpdate);
+  assert.equal(first.providerUpdatedAt,delayed.providerUpdatedAt);
+  assert.equal(first.transactionsSyncedAt,delayed.asOf);
+  assert.ok(delayed.asOf>before.asOf);
+  assert.deepEqual(delayed.transactions,before.transactions);
+  assert.deepEqual(delayed.payday.newIds,[]);
+
+  // Only the next import contains the actual rows. The Item timestamp alone
+  // must never suppress new evidence or create a second copy of the deposit.
+  bank.activity.push(
+    {...bank.debit,transaction_id:'raw-provider-cash',date:'2027-03-07',name:'Cash deposit',amount:-730},
+    {...bank.debit,transaction_id:'raw-provider-cafe',date:'2027-03-07',name:'Fixture cafe',amount:38.65,pending:true}
+  );
+  for(let i=0;i<2;i++) {
+    t.mock.timers.tick(5*60000);
+    const plan=(await ok('run',{})).decision;
+    const feed=await activity();
+    assert.equal(feed.providerUpdatedAt,delayed.providerUpdatedAt);
+    assert.ok(feed.asOf>delayed.asOf);
+    assert.equal(feed.transactions.length,3);
+    const today=feed.transactions.filter(tx=>tx.date==='2027-03-07');
+    assert.deepEqual(today.map(tx=>[tx.amountCents,tx.pending]).sort(),[[-73000,false],[3865,true]]);
+    assert.deepEqual(feed.payday.sources,[]);
+    assert.deepEqual(feed.payday.newIds,[]);
+    assert.equal(plan.availableCents,223000);
+    assert.equal(plan.pendingOutflowCents,3865);
+    assert.equal(plan.forecast.openingCents,223000-3865);
+  }
+  assert.equal(bank.calls.filter(path=>path==='/accounts/balance/get').length,3);
+  assert.equal(bank.calls.includes('/transactions/refresh'),false);
 });
 
 test('live matching protects pending bills, recognizes posting and pauses spending on stale reads',async t=>{

@@ -50,9 +50,9 @@ function latestDeposits(pay,review) {
     .map(d=>({...d,label:s.label}))).sort((a,b)=>b.date.localeCompare(a.date));
 }
 
-function posted({pay,saved,partial},bank,{esc,usd,when,nav}) {
+function posted({pay,saved,partial},bank,{esc,usd,when,nav},timeZone) {
   const latest = pay.sources[0];
-  const stamp=when(bank.asOf,{...full,hour:"numeric",minute:"2-digit"});
+  const stamp=when(bank.providerUpdatedAt || bank.asOf,{...full,timeZone:timeZone || "UTC",hour:"numeric",minute:"2-digit"});
   const coverage=partial ? "More transactions may arrive. " : !bank.connected ? "The last update failed. " : "";
   const foot=saved ? '<div class="source-stamp">'+esc(coverage+"Saved activity as of "+stamp)+'.</div>' : "";
   if(!latest) return `<section class="hero pd-post"><span class="eyebrow">Pay history</span>
@@ -279,7 +279,7 @@ export function paydayPage(p,bank,state,ui) {
   const outlook=saved ? null : monthlyPayHistory({plan:p,bank,state});
   const preview=!saved && snapshot.status==="ready" ? p : {...p,paycheck:null,previewOnly:true};
   return title+`<div class="pd-grid">
-    <div class="stack pd-main">${reportCard(state.paydayReport,snapshot,bank,p,ui)||posted(snapshot,bank,ui)}${schedule}
+    <div class="stack pd-main">${reportCard(state.paydayReport,snapshot,bank,p,ui)||posted(snapshot,bank,ui,state.profile.timeZone)}${schedule}
       ${monthlyForecast(outlook,ui)}${paycheckPanel(preview,state,ui)}</div>
     ${split}${pay.sources.length||pay.hasReversal ? history(snapshot,ui):""}
   </div>`;

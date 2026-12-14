@@ -199,7 +199,7 @@ async function normalize(tx,accountId,hash) {
 export async function pilotFeed(env,owner,connection,selectedIds,checkWindow=()=>{}) {
   const ids=selectedIds instanceof Set?[...selectedIds]:selectedIds;
   check(Array.isArray(ids)&&ids.length>0&&ids.length<=16&&new Set(ids).size===ids.length,400,'Select the accounts for this pilot.');
-  // One extra read across the entire import, even with several accounts or
+  // One transport retry across the entire import, even with several accounts or
   // pages. Repeat only the interrupted request, never a paid balance check,
   // Link exchange or other change. Leave time to finish the rest of the run.
   let retryAvailable=true;
@@ -224,23 +224,34 @@ export async function pilotFeed(env,owner,connection,selectedIds,checkWindow=()=
   const from=new Date(Date.now()-PAY_HISTORY_DAYS*86400000).toISOString().slice(0,10);
   const latest=new Date().toISOString().slice(0,10);
   const hash=id=>scoped(owner,connection.itemId,'transaction',id);
-  let status=statuses.length-1;
-  const transactions=[];
-  for(const id of ids) {
-    const page=await stream(read,connection,accounts.get(id).account_id,checkWindow);
-    status=Math.min(status,page.status);
-    for(const tx of page.rows.values()) {
-      check(typeof tx.date==='string'&&/^\d{4}-\d\d-\d\d$/.test(tx.date)&&timestamp(tx.date)?.slice(0,10)===tx.date);
-      if(tx.date<from||tx.date>latest) continue;
-      check(tx.iso_currency_code==='USD');
-      transactions.push(await normalize(tx,id,hash));
+  async function collect() {
+    let status=statuses.length-1;
+    const transactions=[];
+    for(const id of ids) {
+      const page=await stream(read,connection,accounts.get(id).account_id,checkWindow);
+      status=Math.min(status,page.status);
+      for(const tx of page.rows.values()) {
+        check(typeof tx.date==='string'&&/^\d{4}-\d\d-\d\d$/.test(tx.date)&&timestamp(tx.date)?.slice(0,10)===tx.date);
+        if(tx.date<from||tx.date>latest) continue;
+        check(tx.iso_currency_code==='USD');
+        transactions.push(await normalize(tx,id,hash));
+      }
     }
+    return {transactions,status};
   }
+  const started=Date.now();
+  let {transactions,status}=await collect();
   checkWindow();
   const info=await read('/item/get',access(connection));
   check(info.item?.item_id===connection.itemId&&!info.item.error);
   const providerUpdatedAt=timestamp(info.status?.transactions?.last_successful_update);
   if(!providerUpdatedAt) status=0;
+  // An Item update can land between reading the first account and getting
+  // its timestamp. Re-read the selected accounts once within the original
+  // deadline so the new timestamp doesn't describe the older set of rows.
+  else if(Date.parse(providerUpdatedAt)>=started && Date.parse(providerUpdatedAt)<=Date.now()) {
+    ({transactions,status}=await collect());
+  }
   const posted=new Set(transactions.filter(t=>!t.pending&&t.pendingTransactionId).map(t=>t.pendingTransactionId));
   return {transactions:status<2?[]:transactions.filter(t=>!posted.has(t.id)).sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id)),
     asOf:new Date().toISOString(),providerUpdatedAt,historyStatus:statuses[status]};

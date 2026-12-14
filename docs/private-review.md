@@ -40,6 +40,8 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 
 The daily job is scheduled for 18:00 UTC (1 PM Eastern standard time, 2 PM Eastern daylight time). The private review runs independently of the sample queue. Check deployment logs for successful cron requests and **More → 60-day review** for gaps. Opening the app also updates stale or missing data. A successful check can fill today's entry. A household can choose **Check now** to request an extra update. An outage can leave a missed day. PennyKeel never fills a past day with a later balance. After 15 minutes the current spending plan needs fresh data. A provider transaction update older than 48 hours, missing balance or incomplete history puts the live plan on hold.
 
+**Check now** reads the available balance and imports the transactions Plaid has already received. It leaves Plaid’s paid on-demand transaction pull off. In **Transactions**, compare the newest transaction date, the time Plaid updated its feed and the time PennyKeel checked. Balances can change before deposits or debits appear. A check with unchanged activity leaves the list alone. When Plaid updates during a multi-account import, PennyKeel reads those transactions again once within the original time limit. A missing debit alone cannot confirm whether a bill was paid.
+
 | When | Review |
 | --- | --- |
 | Day 1 | Compare balances and every known commitment. Record any missing reserve or double count. |
