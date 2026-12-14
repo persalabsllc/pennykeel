@@ -2,6 +2,7 @@
 // Chat interpretation is optional. All amounts, dates, and payment evidence
 // come from the local plan. Briefings are a separate permission.
 import {householdAnswer,payReportAnswer} from './household-chat.mjs';
+import {payHistoryQuestion,purchaseHistory,withoutLookback} from './pay-history-chat.mjs';
 import {orb} from './mobile.mjs';
 import {purchaseAmount,datedPurchase,paycheckMention,project as projectPurchase,oneCheck,absentPay,priceEdit,revisedPrice} from './purchase.mjs';
 import {simulate} from './projection.mjs';
@@ -22,7 +23,7 @@ const norm = s => String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const reply = (text,view,cta,extra) => ({text,view,cta,...extra});
 const budget = (text,extra) => reply(text,'budget','View budget',extra);
-const prompts = {weekend:'What can I spend this weekend?',savings:'How much should I save?',outlook:'Will I be better off next month?',priorities:'What should I protect first?',goal:'Help me set a savings goal',
+const prompts = {monthlyPay:'Estimate my income next month',assumptions:'What are you assuming?',weekend:'What can I spend this weekend?',savings:'How much should I save?',outlook:'Will I be better off next month?',priorities:'What should I protect first?',goal:'Help me set a savings goal',
   noPay:'What if there are no deposits?',math:'Show the math',onTime:'What if it’s on time?',spend:'What can I spend?',bills:'Any bills due?',pay:'When is payday?',late:'What if pay is late?',
   food:'Gas and groceries?',buy:'Can I spend $40?',explain:'Show the math',month:'What about last month?',dining:'Dining this month?',today:'How am I doing?'};
 
@@ -264,11 +265,11 @@ export function answerPenney(question,c,prior={},intent='',analysis={}) {
 function resolveQuestion(question,c,prior,intent,analysis) {
   const raw=String(question||'').trim().slice(0,320), q=norm(raw), p=c.plan;
   const checkHistory=/\b(did i|did we|have i|have we|did you|was|were)\b/.test(q);
-  const describingPay=/\b(?:my|our|next|expected|take home) pay\b|\bpay (?:is|comes|will be|ends up)\b/.test(q);
+  const describingPay=/\b(?:my|our|next|expected|take home) pay\b|\bpay (?:is|comes|will be|ends up|forecast|estimate|history|projection)\b/.test(q);
   const checkingCost=/\b(?:can|could|should) (?:i|we) (?:afford to )?pay\b|\b(?:enough|on track|afford) to pay\b/.test(q);
   if(!checkHistory && (/\b(send|submit|transfer|wire|move money|make a payment|set up autopay|schedule a|autopay|cancel)\b/.test(q) ||
     /\bschedule\b.*\d/.test(q) || !checkingCost && (/\bpay (my|the|this|it|now)\b/.test(q) ||
-      !describingPay && (/^pay\b/.test(q) || /\bpay\b.*\d/.test(q)))))
+      !describingPay && (/^pay\b/.test(q) || /\bpay\b.*\d/.test(withoutLookback(q).replace(/\b(?:next|in|over) (?:30|60|90) days\b/,''))))))
     return reply('I can check a payment or show you a bill. I can’t send, schedule or change payments here.','bills','View bills');
   if(/\b(privacy|share|openai|sharing)\b/.test(q))
     return reply(c.askAI?'With chat enabled, OpenAI gets your message, up to two earlier shared questions and your tone.'+
@@ -276,6 +277,13 @@ function resolveQuestion(question,c,prior,intent,analysis) {
       ' I calculate the numbers here.':'Your questions stay in this tab. Chat sharing and OpenAI briefings have separate controls.','privacy','AI privacy');
   const offline=bankHold(c);
   if(offline)return recordedPay(c,q,offline) || offline;
+  const held=planHold(c);
+  const history=!held && payHistoryQuestion(raw,q,c,prior);
+  if(history && history!=='outlook')return history;
+  if(history==='outlook'){
+    const comparison=householdAnswer(withoutLookback(raw),withoutLookback(q),c,prior,'outlook',analysis);
+    if(comparison)return comparison;
+  }
   const payroll=/\b(paycheck|payday|payroll|direct deposit|my check|my deposit|last check|last pay)\b/.test(q);
   const previousPay=payroll && /\b(last|previous|most recent)\b/.test(q) || /\bwhen (?:was i|did i get) paid\b/.test(q);
   const absence=absentPay(raw);
@@ -284,7 +292,6 @@ function resolveQuestion(question,c,prior,intent,analysis) {
     const receipt=payReportAnswer(c);
     if(receipt)return receipt;
   }
-  const held=planHold(c);
   const fact=recordedPay(c,q,held);
   if(fact)return fact;
   const spending=spendingAnswer(c,q,prior,intent);
@@ -304,6 +311,7 @@ function resolveQuestion(question,c,prior,intent,analysis) {
     const untilPayday=/\b(?:before|until|through|by) (?:my |our |the )?(?:next )?(?:payday|paycheck|i get paid)\b/.test(q);
     const generalLimit=untilPayday && !/\d/.test(q) && /\b(?:how much|what) (?:can|could|should) (?:i|we) (?:afford|spend)\b/.test(q);
     const projected=!generalLimit && datedPurchase(raw,p,prior,intent);
+    if(projected?.projection && projected.context?.awaitingPay)return purchaseHistory(c,q,projected.context) || projected;
     if(projected)return projected;
   }
   const pay=intent==='income_estimate' || /\b(paychecks?|payday|pay day|payroll|deposits?|income|salary|commission|pay check|get paid|got paid|my check|pay is|pay comes)\b/.test(q);
@@ -478,7 +486,7 @@ const jump=answer=>answer.goalDraft?
   `<button type="button" class="pn-link" data-action="purchase-forecast" data-amount="${answer.projection.amount}" data-date="${esc(answer.projection.date)}" data-scenario="${esc(answer.projection.scenario)}" data-test-pay="${answer.projection.testPay||''}" data-test-pay-date="${esc(answer.projection.testPayDate)}">${esc(answer.cta)}${icon('forward',15)}</button>`:
   !answer.view?'':`<button class="pn-link" type="button" data-action="nav" data-view="${esc(answer.view)}">${esc(answer.cta)}${icon('forward',15)}</button>`;
 function message(answer) {
-  const summary=answer.parts?.map(([key,amount])=>`<div>${card(key,usd(amount))}</div>`).join('');
+  const summary=answer.parts?.map(([key,amount,detail])=>`<div>${card(key,usd(amount),detail)}</div>`).join('');
   const estimate=answer.context?.testPayday && !answer.context.testPayDate?answer.context.testPay:'';
   const items=answer.items?.map(b=>`<button type="button" data-action="bill" data-id="${esc(b.id)}">${card(b.label,usd(b.amount),b.status.label+' · Due '+(Number.isFinite(Date.parse(b.due))?billDate.format(new Date(b.due)):'unknown'))}${icon('forward',16)}</button>`).join('');
   return `<div class="pn-answer"><div class="pn-text">${esc(answer.text)}</div>

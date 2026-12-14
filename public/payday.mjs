@@ -1,5 +1,6 @@
 import {budgetParts} from "./budget.mjs";
 import {paycheckPanel} from "./paycheck.mjs";
+import {monthlyPayHistory} from "./pay-history.mjs";
 const cadence = {weekly:"Weekly",biweekly:"Every two weeks",semimonthly:"Twice a month",monthly:"Monthly"};
 const plus = (date,days) => new Date(Date.parse(date)+days*86400000).toISOString().slice(0,10);
 const full = {month:"short",day:"numeric",year:"numeric"};
@@ -202,6 +203,28 @@ function cash(p,{esc,when,usd,nav,line,note,action,actionRow}) {
   </section>`;
 }
 
+function monthlyForecast(pay,{esc,when,usd}) {
+  if(!pay) return "";
+  const month=when(pay.month,{month:"long",year:"numeric"});
+  const count=(n,word)=>esc(n)+" "+word+(n===1?"":"s");
+  const row=(label,n)=>`<div><dt>${label}</dt><dd>${esc(usd(n))}</dd></div>`;
+  return `<section class="panel pd-month">
+    <h2>${esc(month)} pay forecast</h2>
+    <dl>
+      ${row("Conservative",pay.conservative)}
+      ${row("Typical",pay.typical)}
+      ${row("Optimistic",pay.optimistic)}
+    </dl>
+    <p>These are monthly take-home estimates. Pay stays out of your spending limit until it posts.</p>
+    ${pay.warning?`<p class="pd-caution">${esc(pay.warning)}</p>`:""}
+    <details><summary>How Penney estimated pay</summary>
+      <p>${esc(when(pay.start,full))} – ${esc(when(pay.end,full))}</p>
+      <p>You received ${esc(usd(pay.totalCents))} in ${count(pay.depositCount,"payroll deposit")} on ${count(pay.dayCount,"date")}.</p>
+      <p>Penney groups same-day deposits and compares rolling one-month totals. These estimates mark the 25th, 50th and 75th percentiles. Actual pay and timing can vary.</p>
+    </details>
+  </section>`;
+}
+
 function history({pay,saved,testable:calendar},{esc,when,usd,action,line,nav}) {
   const testable=calendar && calendar.nextPayday<=calendar.days.at(-1).date;
   const rows=pay.sources.map((s,i)=>{
@@ -216,7 +239,7 @@ function history({pay,saved,testable:calendar},{esc,when,usd,action,line,nav}) {
     </article>`;
   }).join("");
   return `<details class="panel pd-history"${pay.hasReversal||pay.newIds.length?" open":""}><summary>Pay by source · ${pay.sources.length===1?"1 source":pay.sources.length+" sources"}</summary>
-    <p class="panelintro">Up to 120 days of posted payroll in checking. Estimates need at least three checks on a regular schedule.</p>
+    <p class="panelintro">Up to 120 days of posted payroll in checking. Predicting a payday requires at least three checks on a regular schedule.</p>
     ${pay.hasReversal?'<p class="issues">A possible payroll reversal was excluded. Check the original transactions.</p>':""}
     ${testable && pay.sources.some(s=>s.deposits.length>1)?`<p class="small">${saved?"Preview only · using your saved balance. ":""}Test one check on ${when(calendar.nextPayday)} in Forecast. Tests never change your plan.</p>`:""}
     ${rows}${nav("activity","View transactions →")}
@@ -241,8 +264,10 @@ export function paydayPage(p,bank,state,ui) {
     ${nav("plan","Review your plan →")}</section>` : cash(p,ui);
   const compact=date>pay.through && !p.paydayReview && !p.paycheckHold && !pay.newIds.length && !saved;
   const schedule=compact?`<details class="panel pd-schedule"><summary>Next payday · ${ui.when(date,full)} · Edit</summary>${next}</details>`:next;
+  const outlook=saved ? null : monthlyPayHistory({plan:p,bank,state});
   return title+`<div class="pd-grid">
-    <div class="stack pd-main">${reportCard(state.paydayReport,snapshot,bank,p,ui)||posted(snapshot,bank,ui)}${schedule}${paycheckPanel(p,state,ui)}</div>
+    <div class="stack pd-main">${reportCard(state.paydayReport,snapshot,bank,p,ui)||posted(snapshot,bank,ui)}${schedule}
+      ${monthlyForecast(outlook,ui)}${paycheckPanel(p,state,ui)}</div>
     ${split}${pay.sources.length||pay.hasReversal ? history(snapshot,ui):""}
   </div>`;
 }

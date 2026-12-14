@@ -18,6 +18,16 @@ The manager groups likely checks by employer and shows amounts and dates separat
 
 New payroll pauses the allowance and optional set-asides. Confirming the next date acknowledges the displayed deposits and recalculates from available checking without adding those deposits again. A separate early-pay or data-quality hold can still apply. Testing a low or median amount sends a single hypothetical check to the browser's forecast. It never updates income, sends a payment, or changes the review period.
 
+## Pay ranges from recent deposits
+
+Penney and Payday manager use up to 120 calendar dates of posted payroll ending today. The start is limited to the earliest observed activity in the selected checking account. Payroll must match the reconciled report by ID, date and amount. Transfers, pending credits, unrelated deposits and reversals stay out. Draws and commissions can both count. Split checks on one date count as a single payday. Past employers may still affect the range, especially during a job change.
+
+Penney ranks overlapping complete one-month totals, including quiet periods, and interpolates the 25th, 50th and 75th percentiles to the nearest cent. These are conservative, typical and optimistic scenarios. They describe observed variation and carry no guarantee. At least two pay dates and seven complete window end dates are required. For a specific period of 28–90 days, the same calculation uses windows of that length. Per-payday ranges require at least three pay dates.
+
+Next month's income is separate from the change in checking through the same date next month. A comparison starts with the cash plan's opening amount, subtracts bills and essentials and adds each scenario total once. Saved and calendar pay are never added on top. A user-supplied trial total replaces the assumption. A purchase without dated pay can show a closing range after subtracting the price and protected goals. None of these estimates establishes an intraday minimum or approves spending.
+
+The calculation runs locally with the existing synchronized data. It cannot increase spending limits or savings, fund bills, edit income or send payroll history to chat. Recognized pending payroll pauses cash guidance even if a bank includes it in available checking. New posted payroll still goes through the usual review.
+
 ## Forecast and purchase simulation
 
 Each forecast starts today in the household's time zone and covers 90 days. It includes one-time and monthly bills, respects skipped and rescheduled months, and rounds up cumulative essential costs to whole cents. The forecast generates missing future occurrences in memory. A bill due on payday reduces the daily low before that day's pay arrives.

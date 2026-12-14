@@ -1,3 +1,4 @@
+import {pendingPayroll} from '../public/pay-history.mjs';
 import {householdDay} from './recurring.mjs';
 import {cashCalendar,futureBills,PAY_DELAY_DAYS} from './forecast.mjs';
 import {assumptions,simulate} from '../public/projection.mjs';
@@ -219,7 +220,8 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
   if(calendar && newPay) calendar.confirmPayday=true;
   const personal=state.coach?.personal;
   const manualPay=!!(state.coach?.income || personal?.changingJobs || personal?.payType && personal.payType!=='regular');
-  if(calendar && !manualPay && historicalPayOverlap(calendar,feed,primary.id)) calendar.incomeHold=true;
+  const pendingPay=pendingPayroll(feed?.transactions,primary?.id,today);
+  if(calendar && (pendingPay || !manualPay && historicalPayOverlap(calendar,feed,primary.id))) calendar.incomeHold=true;
   const pay=calendar && assumptions(calendar);
   const forecast=recency.length ? null : calendar;
   issues.push(...recency);
@@ -240,7 +242,8 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
     availableCents:amountAvailable,forecast,paydayReview,creditHoldReasons,issues};
   if(overlap && !overlap.confirmed) plan.paydayOverlap={date:overlap.date,lastDate:overlap.lastDate};
   let previewStress;
-  if(calendar?.incomeHold) plan.paycheckHold=overlapMessage;
+  if(calendar?.incomeHold) plan.paycheckHold=pendingPay?
+    'A payroll deposit is pending. I’ll wait for it to post before updating spending guidance.':overlapMessage;
   else if(forecast && !paydayReview) {
     const preview=paycheckPlan(plan,state,feed,message=>{
       plan.paycheckHold=message;
@@ -276,7 +279,9 @@ export async function buildAdvice({state,accounts,feed,credit,now}) {
     obligations.filter(a=>a.inFlight || a.decision!=='pay' && a.dueDate<=end).reduce((n,a)=>n+a.reservedCents,0));
   for(const a of [...actions].sort((a,b)=>(a.priority==='essential'?0:1)-(b.priority==='essential'?0:1)||a.dueDate.localeCompare(b.dueDate))) {
     if(a.decision!=='pay') continue;
-    if(issues.length || a.dueDate>end || a.reservedCents>budget || (surplus<0 && a.priority!=='essential')) {
+    if(pendingPay) {
+      a.decision='wait';a.reason='Wait for the pending deposit to post or verify cleared funds with your bank.';
+    } else if(issues.length || a.dueDate>end || a.reservedCents>budget || (surplus<0 && a.priority!=='essential')) {
       a.decision='wait';a.reason=issues.length?'Payment guidance is on hold until your plan is current.':
         a.dueDate>end?'Recheck this bill on payday. Allow time for the payment to arrive.':'Protected cash is insufficient for this payment.';
     } else budget-=a.reservedCents;

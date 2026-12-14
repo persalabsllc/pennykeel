@@ -1,3 +1,4 @@
+import {historyComparison} from './pay-history-chat.mjs';
 import {outlookData} from './outlook.mjs';
 import {roadmapData} from './roadmap.mjs';
 import {priorityAnswer} from './priority-chat.mjs';
@@ -15,7 +16,7 @@ const sum=(rows,field)=>rows.reduce((n,d)=>n+d[field],0);
 const lowest=rows=>rows.reduce((a,b)=>a.lowCents<=b.lowCents?a:b);
 const outlookLink={view:'outlook',cta:'See breathing room'};
 const follow=/\b(what if|what about|how about|and if|instead|how come|why|explain|show the math|on time|late|without pay|no pay)\b/;
-const income=/\b(deposits?|paychecks?|next payday|income|take home|paid|commission|payroll|expect|net pay|checks?|coming in)\b/;
+const income=/\b(deposits?|paychecks?|next payday|income|take home|paid|commission|payroll|expect|net pay|checks?|coming in|(?:i|we) (?:get|make|receive|earn|bring home))\b/;
 const spent=/\b(did i|last month|spent|have i|have we|transactions?|paid for)\b/;
 const price=/\b(buy|price|afford|purchase|spend|cost)\b/;
 const worried=/\b(broke|struggling|stressed|stressful|tired|worried|scared|anxious|barely|rough|panicking|overwhelmed|sick of)\b/;
@@ -109,6 +110,12 @@ function comparison(raw,q,c,previous,a,prior) {
   const context={outlook:{through,mode,concern,estimate}};
   const singleTrial=mode==='expected' && estimate?.single && estimate.date===c.plan.forecast.nextPayday;
   if(singleTrial)Object.assign(context,{testPay:estimate.cents,testPayday:estimate.date});
+  if(!estimate && mode==='expected' && !/\b(?:on time|scheduled|as planned)\b/.test(q)){
+    if(previous?.history)context.outlook.history=previous.history;
+    const modeled=historyComparison(c,q,through,context);
+    if(modeled)return modeled;
+    delete context.outlook.history;
+  }
   const rows=d.series.filter(r=>r.date<=through), low=lowest(rows), end=rows.at(-1);
   const deposits=rows.filter(r=>r.payCents>0), total=sum(deposits,'payCents');
   const bills=sum(rows,'billsCents'), living=sum(rows,'essentialsCents');
@@ -299,7 +306,8 @@ export function householdAnswer(raw,q,c,prior,intent,a={}) {
   const week=/\bweekend\b/.test(q) && !spent.test(q) && !/\bwhat bills|bills due|which bills\b/.test(q);
   if(week || prior.weekend && /\d/.test(q) && /^(?:how about |what about |and |instead )?[\d ]+$/.test(q) ||
      intent==='weekend' && !dated && !spent.test(q) && !prior.amount)return weekend(raw,q,ctx,a);
-  if(wantsOutlook || continued)return comparison(raw,q,ctx,continued?previous:null,a,prior);
+  const scenarioFollow=previous?.history && intent==='outlook' && /\b(?:conservative|typical|optimistic|assum|basis|math|why|explain|how did|how do)\w*/.test(q);
+  if(wantsOutlook || continued || scenarioFollow)return comparison(raw,q,ctx,continued||scenarioFollow?previous:null,a,prior);
   const goal=goalAnswer(raw,ctx,prior,intent,a);
   if(goal)return goal;
   const pastBill=/\b(did|have i|has|cleared|posted|paid|pending|go through)\b/.test(q) &&

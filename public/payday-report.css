@@ -52,6 +52,35 @@
 .pr-card details {border-block:1px solid var(--line)}
 .pr-card details .pr-row {margin-bottom:.52rem}
 .pr-card .quiet {justify-self:start}
+.pd-main .pd-month {padding-bottom:.65rem}
+.pd-month :is(h2,dl,dd,p) {margin:0}
+.pd-month dl {margin:.65rem -.45rem .45rem}
+.pd-month dl>div {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  gap:.12rem .5rem;
+  padding:.4rem .45rem;
+  font-size:.94rem;
+}
+.pd-month dl>div:nth-child(2) {
+  background:linear-gradient(108deg,#edf5ff,#eeefff);
+  color:var(--deep);
+  font-weight:650;
+  border-radius:12px;
+}
+.pd-month dd {
+  margin-inline-start:auto;
+  text-align:right;
+  font-size:1.05rem;
+  font-weight:700;
+  font-variant-numeric:tabular-nums;
+}
+.pd-month p {font-size:.88rem;line-height:1.43;color:var(--muted)}
+.pd-month .pd-caution {margin-top:.5rem;color:#88400f}
+.pd-month details {border-top:1px solid var(--line);margin-top:.7rem}
+.pd-month summary {min-height:44px}
+.pd-month details p {margin-bottom:.5rem}
 @media(max-width:355px) {
   .pr-card .pr-compare {grid-template-columns:1fr;gap:.75rem}
   .pr-compare>div+div {border:0;padding:0}

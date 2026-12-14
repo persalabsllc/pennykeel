@@ -3,7 +3,7 @@ import {cleanTransactions} from './matches.mjs';
 const day = iso => Date.parse(iso + 'T00:00:00Z') / 86_400_000;
 const normalize = value => String(value ?? '').normalize('NFKC').toLowerCase()
   .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-const payroll = /\b(?:payroll|paycheck|salary|wages)\b/;
+const payroll = /\b(?:payroll|pay ?checks?|salary|wages?)(?=\b|\d)/;
 const returned = /\b(?:return(?:ed)?|reversal|reversed|refund|chargeback)\b/;
 const reference = tx => tx.reversalOf || tx.refundedTransactionId;
 const category = tx => normalize(tx.category?.detailed || tx.category?.primary || tx.category);
@@ -85,14 +85,14 @@ export function detectPayPattern(transactions, accountId, today, through) {
 
 // The authenticated payday screen can show evidence for more than one payer.
 // It never promotes these more permissive groups into a funded cash plan.
-const otherCredit = /\b(?:transfer|xfer|p2p|venmo|zelle|cash app|cash deposit|loan|reimbursement|rebate|interest|dividends?|rewards?|(?:payroll|paycheck|salary|wages|cash) advance)\b/;
+const otherCredit = /\b(?:transfer|xfer|p2p|venmo|zelle|cash app|cash deposit|loan|reimbursement|rebate|interest|dividends?|rewards?|(?:payroll|pay ?checks?|salary|wages?|cash) advance)\b/;
 const bankLabel = /^(?:ach|deposit|credit|income|direct|ppd|unknown|employer|adp|paychex|gusto|paylocity|paycom|workday)$/;
 function payerName(merchant) {
   // A bank may append a trace number, posting date and employee's name after
   // PAYROLL. Keep only the employer prefix. A bare processor is ambiguous.
   const label = merchant.normalize('NFKC').replace(/[_\s]+/g,' ').trim()
     .replace(/^(?:(?:ach(?: credit)?|ppd|direct deposit|dir dep|reversal|return)\s+)+/i,'')
-    .split(/\b(?:payroll|paycheck|salary|wages|commissions?|bonus|direct deposit|dir dep|ppd|trace|ref(?:erence)?|reversal|return)(?:\b|(?=\d))|#|\b\w*\d{5}/i,1)[0]
+    .split(/\b(?:payroll|pay[ -]?checks?|salary|wages?|commissions?|bonus|direct deposit|dir dep|ppd|trace|ref(?:erence)?|reversal|return)(?:\b|(?=\d))|#|\b\w*\d{5}/i,1)[0]
     .replace(/[^\p{L}\p{N} &'.-]+/gu,' ').replace(/[ .-]+$/,'').trim();
   const key = normalize(label);
   return !/\p{L}/u.test(key) || bankLabel.test(key) ? '' : label;
@@ -146,7 +146,7 @@ function summarizePaydays(rows,today,{includeToday=false}={}) {
     if (tx.amountCents >= 0 || -tx.amountCents > 1e11 || tx.transfer || reference(tx)) continue;
     const name = normalize(tx.merchant), kind = category(tx), evidence = kind+' '+name;
     if (!name || returned.test(evidence) || otherCredit.test(kind) || otherCredit.test(name)) continue;
-    if (!payroll.test(evidence) && !(/^income\b/.test(kind) && /\b(?:commissions?|bonus)\b/.test(name))) continue;
+    if (!payroll.test(evidence) && !(/^income\b/.test(kind) && /\b(?:commissions?|bonus)(?=\b|\d)/.test(name))) continue;
     const label = payerName(tx.merchant);
     const credit = {tx,label,key:normalize(label)};
     if (!byAmount.has(-tx.amountCents)) byAmount.set(-tx.amountCents,[]);

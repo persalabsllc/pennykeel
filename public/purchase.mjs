@@ -244,7 +244,7 @@ export function datedPurchase(raw,p,prior={},intent='') {
   const normalized=parsed?.text??raw;
   const hasNumber=/\d/.test(normalized);
   let n=purchaseAmount(normalized.replace(/take-home/ig,'take home'));
-  if(!n && /\b(how much|what) (?:can|could|do|should) (?:i|we) (?:afford|spend)\b/.test(q) &&
+  if(!n && /\b(how much(?: money)?|what) (?:can|could|do|should) (?:i|we) (?:afford|spend)\b/.test(q) &&
      (!parsed || parsed.date===today || parsed.month===today.slice(0,7)))return null;
   // Resolve what the number describes before applying a price or date edit.
   // An income date is independent of the purchase date, even when they match.

@@ -100,7 +100,8 @@ export function alertCandidates({state,plan,feed,now}) {
   // A transaction can be verifiable even when the plan still needs a fresh
   // balance or a payday confirmation. Hold every cash-dependent suggestion.
   if(plan.status!=='ready' || plan.previewOnly || plan.paydayReview || payday.newIds.length ||
-    plan.creditHoldReasons?.length || plan.issues?.length || plan.forecast?.days?.[0]?.date!==today ||
+    plan.paycheckHold || plan.forecast?.incomeHold || plan.creditHoldReasons?.length ||
+    plan.issues?.length || plan.forecast?.days?.[0]?.date!==today ||
     !bankLifetime({...plan,asOf:now},feed)) return alerts;
 
   if(positive(plan.shortfallCents)) {
